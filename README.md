@@ -12,6 +12,13 @@
 
 </div>
 
+
+<p align="center">
+  <img src="docs/screenshots/jarvis-listening.png" alt="Jarvis HUD while listening, showing the live transcript" width="640"><br>
+  <img src="docs/screenshots/jarvis-speaking.png" alt="Jarvis HUD while speaking" width="640">
+</p>
+<p align="center"><sub>The floating HUD while listening (top) and speaking (bottom).</sub></p>
+
 ## Why
 
 Typing a request into a chat window is slow when you only want a timer, the weather or a song. Jarvis listens through your laptop microphone, does the task, and talks back through your speakers. Speech recognition and the voice run on your own machine. Only the text of your request goes to the language model you choose.
