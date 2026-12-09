@@ -1,0 +1,138 @@
+"""
+main.py: starts everything. This is what runs at login.
+
+  python main.py            voice ("Jarvis" / "Hey Jarvis") + reminders clock
+  python main.py --server   also the web API (server.py) on 127.0.0.1:8000
+  python main.py --no-voice reminders (+ server) only, no microphone
+
+When started at login there is no terminal window, so everything Jarvis
+prints also goes to data/jarvis.log. Open that file to see what it heard,
+which tools it used, how long each step took, and any errors.
+
+Only ONE copy may run (two would both answer "Jarvis" and fight over the
+mic); a second copy writes a line to the log and exits.
+"""
+
+import argparse
+import ctypes
+import os
+import sys
+import threading
+import time
+
+from jarvis import config
+
+LOG_PATH = config.DATA_DIR / "jarvis.log"
+# When the log passes this size it is renamed to jarvis.log.1 (replacing the
+# older one) and a fresh log starts, so it never grows without limit.
+LOG_MAX_BYTES = 5 * 1024 * 1024
+
+# --- single instance --------------------------------------------------------
+# A "named mutex" is a Windows lock that any program can look up by name.
+# The first copy of Jarvis creates it; Windows then tells a second copy
+# "already exists" (error 183), and that copy quits. Windows removes the
+# lock by itself when the first copy exits, even if it crashes.
+_ERROR_ALREADY_EXISTS = 183
+_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\JarvisVoiceAssistant")
+if ctypes.windll.kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
+    message = "[jarvis] another copy is already running; this one exits.\n"
+    with open(LOG_PATH, "a", encoding="utf-8") as f:
+        f.write(message)
+    if sys.stdout:  # None under pythonw (no window)
+        sys.stdout.write(message)
+    sys.exit(1)
+
+# --- log file ---------------------------------------------------------------
+if LOG_PATH.exists() and LOG_PATH.stat().st_size > LOG_MAX_BYTES:
+    os.replace(LOG_PATH, LOG_PATH.with_name("jarvis.log.1"))
+
+
+class _Tee:
+    """Write everything to both the console (if any) and the timestamped log file."""
+
+    # Some libraries inspect sys.stdout.encoding or isatty() before printing.
+    encoding = "utf-8"
+
+    def __init__(self, stream, log):
+        self.stream, self.log = stream, log
+        self._lock = threading.Lock()
+        self._at_line_start = True  # tracks whether the next char starts a new log line
+
+    def isatty(self) -> bool:
+        return False
+
+    def write(self, text: str) -> int:
+        if not text:
+            return 0
+        with self._lock:
+            if self.stream:
+                self.stream.write(text)
+            # Prefix every new line in data/jarvis.log with [HH:MM:SS] so timing
+            # gaps and background errors can be matched to the exact wall-clock time.
+            stamp = time.strftime("[%H:%M:%S] ")
+            out_parts = []
+            for part in text.splitlines(keepends=True):
+                if self._at_line_start:
+                    out_parts.append(stamp)
+                out_parts.append(part)
+                self._at_line_start = part.endswith(("\n", "\r"))
+            self.log.write("".join(out_parts))
+            self.log.flush()
+        return len(text)
+
+    def flush(self) -> None:
+        with self._lock:
+            if self.stream:
+                self.stream.flush()
+            self.log.flush()
+
+
+log = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+# Under pythonw.exe (no window) sys.stdout is None; _Tee handles that.
+sys.stdout = _Tee(sys.stdout, log)
+sys.stderr = _Tee(sys.stderr, log)
+
+parser = argparse.ArgumentParser(description="Jarvis")
+parser.add_argument("--server", action="store_true", help="also run the web API (server.py)")
+parser.add_argument("--no-voice", action="store_true", help="don't use the microphone")
+args = parser.parse_args()
+
+from jarvis import brain, tray  # noqa: E402  (brain loads tools; prints which are on)
+from jarvis.tools import reminders  # noqa: E402
+
+tray.start()  # tray icon: click = Stop, right-click = Stop / Quit Jarvis
+
+reminders.start_scheduler()
+brain.warm_up()  # one tiny request now, so your first command isn't the slow one
+if config.ALLOW_DESKTOP:
+    from jarvis.tools import browse
+
+    browse.warm_up()  # connect to OpenCode Browse now (~4 s), not on the first search
+
+if config.CLAUDE_CONNECTORS:
+    from jarvis.tools import claude_connectors  # noqa: E402
+
+    claude_connectors.warm_up()  # boot the hidden Claude Code process now, not on first use
+
+if args.server:
+    import uvicorn  # noqa: E402
+
+    import server  # noqa: E402
+
+    threading.Thread(
+        target=uvicorn.run, args=(server.app,), kwargs={"host": "127.0.0.1", "port": 8000},
+        daemon=True, name="server",
+    ).start()
+
+if args.no_voice:
+    threading.Event().wait()  # keep the program alive for reminders/server
+else:
+    from jarvis.voice import indicator, listener as listener_mod  # noqa: E402
+    from jarvis.voice.listener import Listener  # noqa: E402
+
+    # Let the tray menu pause/resume microphone listening without importing
+    # listener.py from tray.py (avoids circular imports and GPU init in --no-voice).
+    tray.set_pause_toggle(listener_mod.is_paused, listener_mod.set_paused)
+    if config.INDICATOR:
+        indicator.start()  # the on-screen badge with the waveform
+    Listener().run()

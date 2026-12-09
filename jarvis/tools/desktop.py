@@ -1,0 +1,574 @@
+"""
+desktop.py: lets Jarvis see and operate your Windows apps.
+
+Fast native Win32 paths (tens of milliseconds):
+  - open_app(name): Start-menu lookup + os.startfile + foreground focus
+  - type_text(text): atomic SendInput with UTF-16LE Unicode + Enter/Tab keys
+  - press_keys(keys): atomic SendInput shortcuts (ctrl+s, alt+tab, enter...)
+  - open_website(url, keep_scrolling, seconds): Brave + foreground + autoscroll
+
+General UI automation fallback:
+  - desktop(args): agent-desktop CLI with stop-pollable Popen tree kill.
+"""
+
+import ctypes
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+import webbrowser
+from urllib.parse import urlparse
+
+import psutil
+
+from jarvis import stop
+from jarvis.tools.schema import tool
+from jarvis.tools.screen import front_window_title
+
+
+def _find(name: str) -> str:
+    path = shutil.which(name)
+    if not path:
+        raise SystemExit(f"JARVIS_ALLOW_DESKTOP is on but {name} is not installed (npm i -g {name}).")
+    return path
+
+
+_DESKTOP_EXE = _find("agent-desktop")
+_BROWSER_PROGRAM = "brave.exe"
+_MAX_OUTPUT_CHARS = 6000
+
+# --- 64-bit Win32 signatures -------------------------------------------------
+_user32 = ctypes.windll.user32
+_kernel32 = ctypes.windll.kernel32
+
+_kernel32.GetCurrentThreadId.argtypes = []
+_kernel32.GetCurrentThreadId.restype = ctypes.c_uint32
+
+_user32.GetForegroundWindow.argtypes = []
+_user32.GetForegroundWindow.restype = ctypes.c_void_p
+_user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+_user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+_user32.AttachThreadInput.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_bool]
+_user32.AttachThreadInput.restype = ctypes.c_bool
+_user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+_user32.SetForegroundWindow.restype = ctypes.c_bool
+_user32.BringWindowToTop.argtypes = [ctypes.c_void_p]
+_user32.BringWindowToTop.restype = ctypes.c_bool
+_user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_user32.ShowWindow.restype = ctypes.c_bool
+_user32.IsIconic.argtypes = [ctypes.c_void_p]
+_user32.IsIconic.restype = ctypes.c_bool
+_user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+_user32.IsWindowVisible.restype = ctypes.c_bool
+_user32.GetWindowTextLengthW.argtypes = [ctypes.c_void_p]
+_user32.GetWindowTextLengthW.restype = ctypes.c_int
+_user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+_user32.GetWindowTextW.restype = ctypes.c_int
+_user32.EnumWindows.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+_user32.EnumWindows.restype = ctypes.c_bool
+_user32.keybd_event.argtypes = [ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint32, ctypes.c_size_t]
+_user32.keybd_event.restype = None
+
+
+def _kill_tree(pid: int) -> None:
+    try:
+        parent = psutil.Process(pid)
+        for process in parent.children(recursive=True) + [parent]:
+            process.kill()
+    except psutil.NoSuchProcess:
+        pass
+
+
+def _run(exe: str, args: list[str], timeout_s: float = 90.0) -> str:
+    """
+    Run agent-desktop via Popen and poll stop.requested() every 0.1 s so pressing
+    Stop kills the subprocess tree immediately instead of blocking for 90 s.
+    """
+    process = subprocess.Popen(
+        [exe, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    deadline = time.monotonic() + timeout_s
+    while process.poll() is None:
+        if stop.requested():
+            _kill_tree(process.pid)
+            return "Stopped by the user."
+        if time.monotonic() > deadline:
+            _kill_tree(process.pid)
+            raise RuntimeError(f"agent-desktop timed out after {timeout_s:.0f} s.")
+        time.sleep(0.1)
+    stdout, stderr = process.communicate()
+    output = (stdout or "") + (stderr or "")
+    return output[:_MAX_OUTPUT_CHARS]
+
+
+def desktop(args: list[str]) -> str:
+    """Run one agent-desktop command, e.g. ['snapshot', '--app', 'Spotify', '-i', '--compact']."""
+    return _run(_DESKTOP_EXE, args)
+
+
+# --- Websites & autoscroll --------------------------------------------------
+_SITE_ALIASES = {"x": "x", "youtu": "youtube", "t": "x"}
+_STRIP_SUBDOMAINS = ("www.", "m.", "open.", "app.", "web.", "mail.", "docs.", "music.", "play.", "mobile.")
+
+
+def _site_hint(url: str) -> str:
+    """Extract a clean site keyword from a URL for window matching (e.g. 'instagram', 'youtube')."""
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    host = urlparse(url).netloc.lower()
+    for prefix in _STRIP_SUBDOMAINS:
+        if host.startswith(prefix):
+            host = host[len(prefix):]
+    token = host.split(".")[0] if host else ""
+    return _SITE_ALIASES.get(token, token)
+
+
+def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10) -> str:
+    """
+    Open a web page in your default browser (Brave), bring it to the front,
+    and optionally start autoscroll in the same call.
+    """
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    webbrowser.open(url)
+    site = _site_hint(url)
+
+    # First try matching a Brave window whose title includes the site name (4 s).
+    # If the page title omits the domain (e.g. GitHub repos, Google Docs, or
+    # web apps), fall back to the topmost visible Brave window (up to 2 s more).
+    deadline = time.monotonic() + 4.0
+    hwnd = None
+    while time.monotonic() < deadline:
+        hwnd = _find_window(site, program=_BROWSER_PROGRAM) if site else None
+        if hwnd:
+            break
+        time.sleep(0.15)
+
+    if hwnd is None:
+        fallback_deadline = time.monotonic() + 2.0
+        while time.monotonic() < fallback_deadline:
+            hwnd = _find_window("", program=_BROWSER_PROGRAM)
+            if hwnd:
+                break
+            time.sleep(0.15)
+
+    if hwnd is None:
+        raise RuntimeError(f"Opened {url}, but no Brave window appeared within 6 s.")
+
+    _bring_to_front(hwnd)
+    if not keep_scrolling:
+        return f"Opened {url}; its Brave window ('{front_window_title()}') is in front."
+
+    # Use the site hint if it appears in the active window title; else 'brave'.
+    title = front_window_title()
+    scroll_token = site if (site and site in title.lower()) else "brave"
+    return f"Opened {url} in front. " + autoscroll(window=scroll_token, seconds=seconds)
+
+
+_KEYS = {"down": 0x28, "pagedown": 0x22, "space": 0x20}
+_KEYUP = 0x0002
+_scroll_stop = threading.Event()
+_scroll_thread: threading.Thread | None = None
+_front_window_title = front_window_title
+
+
+def _press(key_code: int) -> None:
+    _user32.keybd_event(key_code, 0, 0, 0)
+    _user32.keybd_event(key_code, 0, _KEYUP, 0)
+
+
+def _scroll_loop(window: str, seconds: float, key_code: int, minutes: float) -> None:
+    deadline = time.monotonic() + minutes * 60
+    presses = 0
+    paused = False
+    while not _scroll_stop.wait(seconds) and time.monotonic() < deadline:
+        front = _front_window_title()
+        if window.lower() in front.lower():
+            _press(key_code)
+            presses += 1
+            paused = False
+        elif not paused:
+            print(f"[jarvis] autoscroll paused: '{front}' is in front, not {window}")
+            paused = True
+    print(f"[jarvis] autoscroll stopped after {presses} presses")
+
+
+def autoscroll(window: str = "Instagram", seconds: float = 10, key: str = "down", minutes: float = 30) -> str:
+    """Press a key every few seconds while a window is in front (next Reel / Short)."""
+    global _scroll_thread
+    stop_autoscroll()
+    if key not in _KEYS:
+        return f"Unknown key {key}. Use one of {', '.join(_KEYS)}."
+    _scroll_stop.clear()
+    _scroll_thread = threading.Thread(
+        target=_scroll_loop, args=(window, max(2.0, seconds), _KEYS[key], minutes), daemon=True
+    )
+    _scroll_thread.start()
+    return f"Scrolling every {seconds:g} seconds while a '{window}' window is in front, for up to {minutes:g} minutes."
+
+
+def stop_autoscroll() -> str:
+    _scroll_stop.set()
+    if _scroll_thread and _scroll_thread.is_alive():
+        _scroll_thread.join(timeout=2)
+        return "Stopped scrolling."
+    return "Autoscroll wasn't running."
+
+
+stop.on_stop(stop_autoscroll)
+
+
+# --- Opening apps, typing, and key shortcuts (fast Win32 paths) -------------
+_apps: dict[str, str] = {}
+_apps_ready = threading.Event()
+_GENERIC_APP_WORDS = {"microsoft", "windows", "the", "app", "for"}
+
+
+def _load_apps() -> None:
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"],
+            capture_output=True, text=True, encoding="utf-8", timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout.strip()
+        if out:
+            parsed = json.loads(out)
+            items = [parsed] if isinstance(parsed, dict) else parsed
+            _apps.update({a["Name"].lower(): a["AppID"] for a in items if a.get("Name") and a.get("AppID")})
+    except Exception as e:
+        print(f"[jarvis] failed to index Start-menu apps: {e}")
+    finally:
+        _apps_ready.set()
+
+
+threading.Thread(target=_load_apps, daemon=True, name="load-apps").start()
+
+
+def _match_app(name: str) -> str | None:
+    """Best Start-menu name for what you said: exact, starts-with, then contains."""
+    wanted = name.strip().lower()
+    for test in (lambda n: n == wanted, lambda n: n.startswith(wanted), lambda n: wanted in n):
+        hits = sorted((n for n in _apps if test(n)), key=len)
+        if hits:
+            return hits[0]
+    return None
+
+
+def _visible_windows() -> set[int]:
+    """Return HWNDs of all currently visible titled top-level windows."""
+    handles: set[int] = set()
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def collect(hwnd, _):
+        if _user32.GetWindowTextLengthW(hwnd) and _user32.IsWindowVisible(hwnd):
+            handles.add(int(hwnd))
+        return True
+
+    _user32.EnumWindows(collect, 0)
+    return handles
+
+
+def _program_name(hwnd: int) -> str:
+    """Lower-case executable name (e.g. 'gridcraft.exe') owning a window."""
+    pid = ctypes.c_ulong()
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    try:
+        return psutil.Process(pid.value).name().lower()
+    except psutil.Error:
+        return ""
+
+
+def _find_window(word: str, program: str | None = None, prefer_new: set[int] | None = None) -> int | None:
+    """
+    Find a visible top-level window matching `word` (in title or executable name)
+    or belonging to `program` (empty `word` matches any visible window of `program`).
+    If `prefer_new` (existing HWNDs before launch) is passed, newly opened
+    matching windows win over older ones.
+    """
+    needle = word.lower()
+    matches: list[int] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def check(hwnd, _):
+        length = _user32.GetWindowTextLengthW(hwnd)
+        if length and _user32.IsWindowVisible(hwnd):
+            buffer = ctypes.create_unicode_buffer(length + 1)
+            _user32.GetWindowTextW(hwnd, buffer, length + 1)
+            title = buffer.value.lower()
+            if program:
+                hit = _program_name(hwnd) == program and (not needle or needle in title)
+            else:
+                hit = needle in title or needle in _program_name(hwnd)
+            if hit:
+                matches.append(int(hwnd))
+        return True
+
+    _user32.EnumWindows(check, 0)
+    if not matches:
+        return None
+    if prefer_new is not None:
+        for h in matches:
+            if h not in prefer_new:
+                return h
+    return matches[0]
+
+
+_SW_RESTORE = 9
+
+
+def _bring_to_front(hwnd: int) -> None:
+    front_hwnd = _user32.GetForegroundWindow()
+    our_thread = _kernel32.GetCurrentThreadId()
+    front_thread = _user32.GetWindowThreadProcessId(front_hwnd, None) if front_hwnd else 0
+    attached = False
+    if front_thread and front_thread != our_thread:
+        attached = bool(_user32.AttachThreadInput(our_thread, front_thread, True))
+    try:
+        if _user32.IsIconic(hwnd):
+            _user32.ShowWindow(hwnd, _SW_RESTORE)
+        _user32.BringWindowToTop(hwnd)
+        _user32.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            _user32.AttachThreadInput(our_thread, front_thread, False)
+
+
+def open_app(name: str) -> str:
+    """Open an app by name and wait (up to 6 s) until its window is in front."""
+    _apps_ready.wait(timeout=30)
+    match = _match_app(name)
+    if match is None:
+        return f"No app called '{name}' in the Start menu."
+
+    before = _visible_windows()
+    os.startfile("shell:AppsFolder\\" + _apps[match])
+
+    tokens = [w for w in match.split() if w not in _GENERIC_APP_WORDS]
+    word = tokens[0] if tokens else match.split()[0]
+
+    deadline = time.monotonic() + 6.0
+    while time.monotonic() < deadline:
+        hwnd = _find_window(word, prefer_new=before)
+        if hwnd:
+            _bring_to_front(hwnd)
+            if _user32.GetForegroundWindow() == hwnd:
+                return f"Opened {match}; its window ('{_front_window_title()}') is in front."
+        time.sleep(0.1)
+    raise RuntimeError(f"Started {match}, but couldn't bring its window to the front within 6 s.")
+
+
+# --- SendInput structs & text/key sending ------------------------------------
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", ctypes.c_ushort),
+        ("wScan", ctypes.c_ushort),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _INPUT(ctypes.Structure):
+    class _U(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+
+    _anonymous_ = ("u",)
+    _fields_ = [("type", ctypes.c_ulong), ("u", _U)]
+
+
+_user32.SendInput.argtypes = [ctypes.c_uint, ctypes.POINTER(_INPUT), ctypes.c_int]
+_user32.SendInput.restype = ctypes.c_uint
+
+_INPUT_KEYBOARD = 1
+_KEYEVENTF_UNICODE = 0x0004
+_VK_RETURN = 0x0D
+_VK_TAB = 0x09
+
+
+def _build_type_events(text: str) -> list[_INPUT]:
+    """
+    Build Win32 INPUT events for text: real VK_RETURN / VK_TAB for newlines &
+    tabs, and UTF-16LE code units for all other characters (supports emoji
+    and surrogate pairs safely without overflowing c_ushort).
+    """
+    events: list[_INPUT] = []
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    for char in normalized:
+        if char == "\n":
+            for flags in (0, _KEYUP):
+                events.append(_INPUT(type=_INPUT_KEYBOARD, ki=_KEYBDINPUT(_VK_RETURN, 0, flags, 0, 0)))
+        elif char == "\t":
+            for flags in (0, _KEYUP):
+                events.append(_INPUT(type=_INPUT_KEYBOARD, ki=_KEYBDINPUT(_VK_TAB, 0, flags, 0, 0)))
+        else:
+            raw = char.encode("utf-16-le")
+            for idx in range(0, len(raw), 2):
+                code_unit = int.from_bytes(raw[idx : idx + 2], "little")
+                for flags in (_KEYEVENTF_UNICODE, _KEYEVENTF_UNICODE | _KEYUP):
+                    events.append(_INPUT(type=_INPUT_KEYBOARD, ki=_KEYBDINPUT(0, code_unit, flags, 0, 0)))
+    return events
+
+
+def type_text(text: str) -> str:
+    """Type text into whichever window is in front (e.g. right after open_app)."""
+    if not text:
+        return "Nothing to type."
+    events = _build_type_events(text)
+    array = (_INPUT * len(events))(*events)
+    sent = _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT))
+    if sent != len(events):
+        raise RuntimeError(f"Windows accepted only {sent} of {len(events)} key events.")
+    return f"Typed {len(text)} characters into '{_front_window_title()}'."
+
+
+_VK_MAP = {
+    "ctrl": 0x11, "control": 0x11,
+    "alt": 0x12, "menu": 0x12,
+    "shift": 0x10,
+    "win": 0x5B, "windows": 0x5B, "super": 0x5B,
+    "enter": 0x0D, "return": 0x0D,
+    "esc": 0x1B, "escape": 0x1B,
+    "space": 0x20,
+    "tab": 0x09,
+    "backspace": 0x08, "back": 0x08,
+    "del": 0x2E, "delete": 0x2E,
+    "insert": 0x2D,
+    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+    "home": 0x24, "end": 0x23,
+    "pageup": 0x21, "pgup": 0x21,
+    "pagedown": 0x22, "pgdn": 0x22,
+    **{f"f{i}": 0x6F + i for i in range(1, 13)},
+}
+
+
+def _parse_key_combo(keys: str) -> list[int]:
+    """Parse a shortcut string like 'ctrl+shift+t' into Windows virtual-key codes."""
+    parts = [p.strip().lower() for p in keys.split("+") if p.strip()]
+    if not parts:
+        raise ValueError("Empty key combination.")
+    vks: list[int] = []
+    for part in parts:
+        if part in _VK_MAP:
+            vks.append(_VK_MAP[part])
+        elif len(part) == 1 and part.isalnum():
+            vks.append(ord(part.upper()))
+        else:
+            raise ValueError(f"Unknown key '{part}' in '{keys}'.")
+    return vks
+
+
+def _build_combo_events(vks: list[int]) -> list[_INPUT]:
+    """Modifiers down -> main key down -> main key up -> modifiers up."""
+    mods, main = vks[:-1], vks[-1]
+    events = [_INPUT(type=_INPUT_KEYBOARD, ki=_KEYBDINPUT(vk, 0, 0, 0, 0)) for vk in mods]
+    events.append(_INPUT(type=_INPUT_KEYBOARD, ki=_KEYBDINPUT(main, 0, 0, 0, 0)))
+    events.append(_INPUT(type=_INPUT_KEYBOARD, ki=_KEYBDINPUT(main, 0, _KEYUP, 0, 0)))
+    for vk in reversed(mods):
+        events.append(_INPUT(type=_INPUT_KEYBOARD, ki=_KEYBDINPUT(vk, 0, _KEYUP, 0, 0)))
+    return events
+
+
+def press_keys(keys: str) -> str:
+    """Press a keyboard shortcut or key (e.g. 'ctrl+s', 'alt+tab', 'enter', 'escape')."""
+    vks = _parse_key_combo(keys)
+    events = _build_combo_events(vks)
+    array = (_INPUT * len(events))(*events)
+    sent = _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT))
+    if sent != len(events):
+        raise RuntimeError(f"Windows accepted only {sent} of {len(events)} key events.")
+    return f"Pressed {keys} in '{_front_window_title()}'."
+
+
+TOOLS = [
+    (
+        tool(
+            "open_app",
+            "Open a Windows app by name (anything in the Start menu: Notepad, Spotify, WhatsApp, "
+            "Calculator...). Fast, and waits until its window is in front. Prefer this over "
+            "desktop ['launch', ...].",
+            {"name": {"type": "string"}},
+            ["name"],
+        ),
+        open_app,
+    ),
+    (
+        tool(
+            "type_text",
+            "Type text into the window that is in front. To write in an app: open_app, then "
+            "type_text, both in the same step. Use \\n for Enter.",
+            {"text": {"type": "string"}},
+            ["text"],
+        ),
+        type_text,
+    ),
+    (
+        tool(
+            "press_keys",
+            "Press a keyboard shortcut or special key into the active window (takes ~5 ms). "
+            "Examples: 'ctrl+s', 'ctrl+c', 'ctrl+v', 'ctrl+w', 'alt+tab', 'enter', 'escape', 'f5'.",
+            {"keys": {"type": "string", "description": "Key or '+' combo like 'ctrl+s' or 'alt+tab'"}},
+            ["keys"],
+        ),
+        press_keys,
+    ),
+    (
+        tool(
+            "desktop",
+            "Operate Windows apps with the agent-desktop CLI, for clicking buttons and reading what is on "
+            "screen (to open an app, type, or press shortcuts, use open_app / type_text / press_keys instead: much faster). "
+            "Pass the arguments as a list. "
+            "Workflow: ['list-apps'] or ['launch','AppName','--activate']; then "
+            "['snapshot','--app','AppName','-i','--compact'] to see elements and their refs "
+            "(like @s1:e5); then ['click','@s1:e5'], ['type','@s1:e5','text'], or "
+            "['press','ctrl+s']; snapshot again to verify. Refs go stale after the UI changes. "
+            "Never close apps or delete things unless the user clearly asked.",
+            {"args": {"type": "array", "items": {"type": "string"}}},
+            ["args"],
+        ),
+        desktop,
+    ),
+    (
+        tool(
+            "open_website",
+            "Open a website in the user's main browser (Brave, signed in to his accounts). "
+            "Use this for anything he wants to look at, e.g. https://www.instagram.com/reels/. "
+            "Set keep_scrolling for 'keep scrolling' requests (Reels, Shorts): it then also "
+            "presses Down every `seconds` seconds, all in this one call. It replaces any scrolling "
+            "already running, so don't call stop_autoscroll first.",
+            {
+                "url": {"type": "string"},
+                "keep_scrolling": {"type": "boolean"},
+                "seconds": {"type": "number", "description": "Seconds between scrolls (default 10)"},
+            },
+            ["url"],
+        ),
+        open_website,
+    ),
+    (
+        tool(
+            "autoscroll",
+            "Keep scrolling for the user: press a key every few seconds while a window whose "
+            "title contains `window` is in front. For Instagram Reels or YouTube Shorts, open the "
+            "page with open_website first, then call this (Down moves to the next one).",
+            {
+                "window": {"type": "string", "description": "Part of the window title, e.g. Instagram or YouTube"},
+                "seconds": {"type": "number", "description": "Seconds between presses (default 10)"},
+                "key": {"type": "string", "enum": ["down", "pagedown", "space"]},
+                "minutes": {"type": "number", "description": "Stop after this long (default 30)"},
+            },
+            [],
+        ),
+        autoscroll,
+    ),
+    (
+        tool("stop_autoscroll", "Stop the automatic scrolling.", {}, []),
+        stop_autoscroll,
+    ),
+]

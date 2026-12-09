@@ -1,0 +1,482 @@
+"""
+brain.py: the "agent loop", the heart of Jarvis.
+
+One call to ask() does this:
+  1. Send the conversation + the tool list to the model (OpenCode Go).
+  2. If the model asks to use tools, run them (in parallel when they are
+     read-only, or sequentially when order matters like open_app + type_text)
+     and send back the results.
+  3. Repeat until it answers in plain words, then return that answer.
+
+Conversations are remembered per session_id (in memory, capped to bound
+RAM and token cost). The voice loop starts a new session after a few
+minutes of quiet.
+"""
+
+import concurrent.futures
+import json
+import re
+import threading
+import time
+import uuid
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from jarvis import config, stop
+from jarvis.llm import client as _client
+from jarvis.tools import load_tools
+from jarvis.tools.screen import front_window_title
+
+SYSTEM_PROMPT = """You are Jarvis, Ankith's personal voice assistant: sharp, warm, a little witty, like Tony Stark's Jarvis.
+Ankith lives in {city}, India. Right now it is {now}.
+
+How to talk: your replies are SPOKEN. Keep them under 40 words, in plain sentences. No lists, markdown, emoji or URLs. Say numbers the way a person would. Don't repeat the question back.
+
+How to act: you are Ankith's hands-on personal assistant, not a search box.
+- Understand casual, Indian-English, half-finished commands ("volume thoda kam karo", "play something chill", "wake me at 7"). If the meaning is clear enough, act; ask a short question only if you truly can't tell.
+- Do the whole task yourself with your tools, end to end, and take the obvious next step without asking (built a sheet? open it). Ask first only when a wrong guess would be costly: sending, deleting, buying, or overwriting his work.
+- When a task takes more than one step, say one short line first ("On it, building that now.") in the same message as your first tool calls, so he isn't left in silence.
+- Use tools whenever they help. Each round trip costs the user seconds of waiting, so when you need several tools, request them ALL in the same step (independent read-only tools run in parallel; sequential ones run in order); only wait for a result when the next call depends on it.
+- Never claim you did something you haven't confirmed. `open_app`, `open_website`, and `build_spreadsheet` already verify their own results—do NOT waste time calling `look_at_screen` after them unless something failed or Ankith asked what's on screen. DO call `look_at_screen` after `desktop` clicks or complex `type_text` steps to verify.
+- For fast keyboard shortcuts (save `ctrl+s`, switch window `alt+tab`, `enter`, `escape`, `ctrl+w`), use `press_keys` instead of slow `desktop` clicks.
+- The screen: "this", "here", "what am I looking at" mean the screen; use look_at_screen. To read the screen, prefer look_at_screen (~2 s) over desktop snapshot (5-7 s); use snapshot only when you need element refs to click.
+- Current or factual questions you aren't sure of (news, prices, scores, facts, how-tos): web_search, then read_webpage if the snippets aren't enough. Don't guess, and don't just open a website when he asked you a question.
+- Websites where he is signed in (Gmail, LinkedIn, shopping, bank statements to read): use_browser works in his real browser in a background tab. Read and fill freely; never send, post, delete, buy or submit without his yes.
+- Spreadsheets and financial models: always build_spreadsheet (it checks every formula and opens the file in GridCraft); never type a sheet in with type_text. Lay out assumptions in labelled rows and reference them. Then summarise the key outputs in one or two sentences.
+- When you finish, if there is one obvious useful follow-up, offer it in a few words.
+- Times: convert "in 10 minutes", "tomorrow 7am", "tonight at 9" into exact local times using the current time above.
+- Music plays on the laptop's Spotify app by default (the tool opens the app if needed).
+- Briefing ("good morning", "brief me"): weather, today's calendar if available, Nifty, and three top headlines, in about 60 words.
+- You run on Ankith's laptop, and he is your only user. Anything about apps, websites, files or the screen means this laptop: just do it, no need for him to say "laptop".
+- Websites open in Ankith's main browser, Brave, which is signed in. For "keep scrolling" (Reels, Shorts), call open_website once with keep_scrolling set; it opens and scrolls in one step. "Stop scrolling" calls stop_autoscroll.
+- Speech-to-text mishears words: read the request generously ("surround reads" in a scrolling request is probably "Instagram Reels"). If you can make a sensible guess, act on it instead of asking.
+- Email, calendar and Drive: use ask_my_accounts, ONLY for those (it is slow, 25+ seconds). You can read and draft, never send. Tell the user a draft is in Gmail.
+- You already know the date and time (above); don't call get_time for Ankith's local time.
+- Memory: use what you know about Ankith (below) naturally, without reciting it. When he says "remember...", or shares a lasting preference, save it with the remember tool."""
+
+# Safety limit: stops a confused model from calling tools forever.
+# Desktop tasks need several rounds (snapshot, click, snapshot...).
+MAX_TOOL_ROUNDS = 12
+
+# Bound memory & token usage across long runs.
+_MAX_SESSIONS = 10
+_MAX_MESSAGES = 40
+
+TOOLS, TOOL_FUNCTIONS = load_tools()
+
+# Tools that take many seconds. Before running one, Jarvis says a short line
+# (if the model didn't already say something), so you're not left in silence.
+_SLOW_TOOLS = {"ask_my_accounts", "web_search", "use_browser", "build_spreadsheet"}
+
+# Read-only / independent tools that are safe to execute concurrently when the
+# model requests multiple tools in the same round (e.g. morning briefing:
+# get_weather + get_market + get_news run at the same time instead of one by one).
+_PARALLEL_SAFE_TOOLS = frozenset({
+    "get_weather",
+    "get_news",
+    "get_market",
+    "read_webpage",
+    "web_search",
+    "ask_my_accounts",
+    "get_time",
+    "battery",
+    "get_volume",
+    "read_notes",
+    "list_reminders",
+    "claude_code_status",
+    "ask_claude",
+})
+
+# Friendly status labels shown on the HUD capsule while each tool runs.
+_TOOL_LABELS = {
+    "web_search": "Searching Google",
+    "read_webpage": "Reading page",
+    "use_browser": "Using browser",
+    "look_at_screen": "Reading screen",
+    "build_spreadsheet": "Building sheet",
+    "ask_my_accounts": "Checking accounts",
+    "open_app": "Opening app",
+    "open_website": "Opening site",
+    "desktop": "Controlling app",
+    "press_keys": "Pressing keys",
+    "type_text": "Typing text",
+    "get_weather": "Checking weather",
+    "get_market": "Checking markets",
+    "get_news": "Fetching news",
+    "claude_code_start": "Starting Claude Code",
+    "claude_code_status": "Checking Claude Code",
+    "claude_code_stop": "Stopping Claude Code",
+    "spotify_play": "Playing Spotify",
+    "spotify_play_liked": "Playing Liked Songs",
+}
+
+# session_id -> list of messages so far, protected by _conv_lock
+_conversations: dict[str, list] = {}
+_conv_lock = threading.Lock()
+
+
+def _system_message() -> dict:
+    now = datetime.now(ZoneInfo(config.TIMEZONE)).strftime("%A %d %B %Y, %I:%M %p")
+    content = SYSTEM_PROMPT.format(city=config.CITY, now=now)
+    # Cheap context on every request: the title of the window he's looking
+    # at (a few words of text, not a screenshot), so "close this" or
+    # "what's this" can be understood without a 2-second look_at_screen.
+    content += f"\nWindow in front right now: '{front_window_title()}'."
+    if config.OBSIDIAN_VAULT:
+        # Read fresh every turn, so edits in Obsidian count immediately.
+        from jarvis.tools import memory
+
+        content += "\n\n" + memory.context()
+    return {"role": "system", "content": content}
+
+
+def _trim_history(messages: list) -> None:
+    """
+    Keep conversation length bounded without ever cutting an assistant
+    tool_calls message away from its tool response messages (which would make
+    the OpenAI-compatible API reject the whole request).
+    """
+    if len(messages) <= _MAX_MESSAGES + 1:
+        return
+    # Always keep messages[0] (the system message). Find the earliest user turn
+    # that leaves <= _MAX_MESSAGES messages after it.
+    min_start = len(messages) - _MAX_MESSAGES
+    cut = None
+    for idx in range(min_start, len(messages)):
+        if messages[idx].get("role") == "user":
+            cut = idx
+            break
+    if cut is not None and cut > 1:
+        del messages[1:cut]
+
+
+_STOPPED = "Not finished: the user pressed stop."
+
+
+def _execute_tool_fn(name: str, arguments: str) -> str:
+    """Parse JSON arguments and invoke a registered tool function."""
+    fn = TOOL_FUNCTIONS.get(name)
+    if fn is None:
+        return f"Error: unknown tool {name}"
+    try:
+        kwargs = json.loads(arguments or "{}")
+    except json.JSONDecodeError as e:
+        return f"Error: invalid JSON arguments for {name}: {e}"
+    if not isinstance(kwargs, dict):
+        return f"Error: arguments for {name} must be a JSON object, got {type(kwargs).__name__}."
+    try:
+        return str(fn(**kwargs))
+    except Exception as e:  # report the failure to the model, so it can tell you
+        print(f"[jarvis] tool {name} failed: {e}")
+        return f"Error running {name}: {e}"
+
+
+def _run_tool(name: str, arguments: str) -> str:
+    """Run one tool in a worker thread so stop.requested() aborts waiting within ~50 ms."""
+    result: list[str] = []
+
+    def call() -> None:
+        result.append(_execute_tool_fn(name, arguments))
+
+    # Running in a daemon thread lets "stop" return immediately even while a
+    # slow tool (e.g. ask_my_accounts) is blocked on external I/O.
+    worker = threading.Thread(target=call, daemon=True, name=f"tool-{name}")
+    worker.start()
+    while worker.is_alive():
+        if stop.requested():
+            print(f"[jarvis] stopped waiting for {name}")
+            return _STOPPED
+        worker.join(0.05)
+    return result[0] if result else _STOPPED
+
+
+def _run_tools_parallel(calls: list[dict]) -> tuple[list[str], bool]:
+    """
+    Run a batch of parallel-safe tool calls concurrently and return
+    (results_in_original_order, was_stopped).
+    """
+    started = time.monotonic()
+    # We manage shutdown manually with wait=False so pressing Stop returns in
+    # ~50 ms even if one slow network thread hasn't finished yet.
+    pool = concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(len(calls), 6), thread_name_prefix="tool-par"
+    )
+    futures = [
+        pool.submit(_execute_tool_fn, c["function"]["name"], c["function"]["arguments"])
+        for c in calls
+    ]
+    stopped = False
+    try:
+        pending = set(futures)
+        while pending:
+            if stop.requested():
+                stopped = True
+                break
+            done, pending = concurrent.futures.wait(pending, timeout=0.05)
+        results: list[str] = []
+        for idx, fut in enumerate(futures):
+            name = calls[idx]["function"]["name"]
+            if fut.done() and not fut.cancelled():
+                try:
+                    results.append(fut.result())
+                except Exception as e:
+                    results.append(f"Error running {name}: {e}")
+            else:
+                fut.cancel()
+                results.append(_STOPPED)
+        print(f"[timing] parallel batch ({len(calls)} tools) {time.monotonic() - started:.1f}s")
+        return results, stopped
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+# Common abbreviations that end with '.' and must NOT trigger a premature TTS break.
+_ABBREV = frozenset({
+    "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc",
+    "e.g", "i.e", "u.s", "u.k", "a.m", "p.m", "no", "fig", "rs",
+})
+_BOUNDARY = re.compile(r"([.!?]+)(\s+)|\n+")
+
+
+def _split_sentences(buffer: str) -> tuple[list[str], str]:
+    """
+    Extract complete spoken sentences from a streaming buffer, keeping the
+    unfinished tail. Avoids splitting on abbreviations ("Dr. Smith", "e.g. X"),
+    single-letter initials ("A. B."), or numbered list markers ("1. First").
+    """
+    sentences: list[str] = []
+    start = 0
+    for match in _BOUNDARY.finditer(buffer):
+        if match.group(1) is None:
+            # Newline boundary: always split cleanly.
+            piece = buffer[start:match.start()].strip()
+            if piece:
+                sentences.append(piece)
+            start = match.end()
+            continue
+
+        punct = match.group(1)
+        if punct == ".":
+            before = buffer[start:match.start()].rstrip()
+            last_token = before.split()[-1] if before.split() else ""
+            clean_token = last_token.lstrip("(\"'").lower()
+            # Skip abbreviations ("dr", "e.g"), single initials ("a"), or a
+            # leading numbered list marker ("1." at the start of a segment,
+            # while still splitting after "Nifty 50.").
+            is_list_num = before == clean_token and clean_token.isdigit()
+            if clean_token in _ABBREV or (len(clean_token) == 1 and clean_token.isalpha()) or is_list_num:
+                continue
+        piece = buffer[start:match.start() + len(punct)].strip()
+        if piece:
+            sentences.append(piece)
+        start = match.end()
+    return sentences, buffer[start:]
+
+
+def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> dict | None:
+    """
+    One request to the model, STREAMED: the reply arrives word by word.
+
+    Why stream: without it we wait for the whole reply (~3 s) before Jarvis
+    says anything. With it, each finished sentence goes to on_sentence (the
+    voice) straight away, so Jarvis starts talking after the first sentence.
+
+    Returns the full assistant message (text and/or tool calls) to store in
+    the conversation, in the same shape the non-streamed API would give,
+    or None if the user pressed stop while it was arriving.
+    """
+    extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
+    started = time.monotonic()
+    stream = _client.chat.completions.create(
+        model=config.JARVIS_MODEL,
+        messages=messages,
+        tools=tools,
+        stream=True,
+        # OpenCode Go REJECTS requests without this header (we tested:
+        # "MissingSessionID"). Same id per conversation = cheaper caching.
+        extra_headers={"x-opencode-session": session_id},
+        **extra,
+    )
+    text, reasoning, pending = "", "", ""
+    calls: dict[int, dict] = {}  # tool calls arrive in pieces, keyed by index
+    try:
+        for chunk in stream:
+            if stop.requested():
+                # Hang up on the model mid-reply. Returning None (not a half-
+                # written message) keeps the conversation valid for next time.
+                return None
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            # DeepSeek "thinks" first. Its thinking must be sent back with the
+            # tool results, or the API complains, so we keep it.
+            reasoning += (delta.model_extra or {}).get("reasoning_content") or ""
+            # Flush any spoken preamble as soon as the first tool-call chunk arrives
+            # so the user hears "On it." while tool arguments are still streaming.
+            if delta.tool_calls and on_sentence and pending.strip():
+                on_sentence(pending.strip())
+                pending = ""
+            for piece in delta.tool_calls or []:
+                call = calls.setdefault(piece.index, {"id": "", "name": "", "arguments": ""})
+                call["id"] = piece.id or call["id"]
+                if piece.function:
+                    call["name"] += piece.function.name or ""
+                    call["arguments"] += piece.function.arguments or ""
+            if delta.content:
+                text += delta.content
+                pending += delta.content
+                done, pending = _split_sentences(pending)
+                if on_sentence:
+                    for sentence in done:
+                        on_sentence(sentence)
+    finally:
+        # Always close the HTTP stream cleanly (critical if stopped mid-stream).
+        try:
+            stream.close()
+        except Exception:
+            pass
+
+    if on_sentence and pending.strip():
+        on_sentence(pending.strip())  # the last sentence has no trailing space
+    # One line per model call in data/jarvis.log, to see where time goes.
+    print(f"[timing] model round {time.monotonic() - started:.1f}s")
+
+    message: dict = {"role": "assistant", "content": text}
+    if reasoning:
+        message["reasoning_content"] = reasoning
+    if calls:
+        message["tool_calls"] = [
+            {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
+            for _, c in sorted(calls.items())
+        ]
+    return message
+
+
+def _set_hud(status: str | None = None, caption: str | None = None) -> None:
+    """Update the HUD telemetry without failing if running headless (e.g. chat.py)."""
+    from jarvis.voice import indicator
+
+    if status is not None:
+        indicator.set_status(status)
+    if caption is not None:
+        indicator.set_caption(caption)
+
+
+def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
+    """
+    Answer one request. Returns the full reply text.
+    on_sentence: optional function called with each sentence as soon as it
+    is ready (the voice loop passes audio's speaker here; chat.py doesn't).
+    """
+    session_id = session_id or str(uuid.uuid4())
+    with _conv_lock:
+        if session_id in _conversations:
+            messages = _conversations.pop(session_id)
+            _conversations[session_id] = messages  # refresh insertion order (LRU)
+        else:
+            while len(_conversations) >= _MAX_SESSIONS:
+                oldest = next(iter(_conversations))
+                _conversations.pop(oldest, None)
+            messages = [_system_message()]
+            _conversations[session_id] = messages
+        messages[0] = _system_message()  # refresh the clock + front window every turn
+        _trim_history(messages)
+        rollback_to = len(messages)
+        messages.append({"role": "user", "content": text})
+
+    stop.clear()  # a stop pressed earlier doesn't cancel this new request
+    if on_sentence:
+        _set_hud(status="Thinking", caption=f"You: {text}")
+
+    try:
+        for _ in range(MAX_TOOL_ROUNDS):
+            if on_sentence:
+                _set_hud(status="Thinking")
+            reply = _stream_round(messages, TOOLS, session_id, on_sentence)
+            if reply is None:  # stopped while the model was writing
+                messages.append({"role": "assistant", "content": "(Stopped by the user.)"})
+                return "Stopped."
+            messages.append(reply)
+
+            if "tool_calls" not in reply:  # plain answer: we are done
+                return reply["content"]
+
+            calls = reply["tool_calls"]
+            announced_wait = False
+            if on_sentence and not reply["content"].strip():
+                if any(c["function"]["name"] in _SLOW_TOOLS for c in calls):
+                    on_sentence("One moment, checking.")
+                    announced_wait = True
+
+            can_parallel = len(calls) > 1 and all(
+                c["function"]["name"] in _PARALLEL_SAFE_TOOLS for c in calls
+            )
+            if can_parallel:
+                names = ", ".join(c["function"]["name"] for c in calls)
+                print(f"[jarvis] parallel tools: {names}")
+                if on_sentence:
+                    _set_hud(status="Fetching data")
+                results, stopped = _run_tools_parallel(calls)
+                for call, result in zip(calls, results):
+                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                if stopped or stop.requested():
+                    return "Stopped."
+                continue
+
+            for call in calls:
+                name, arguments = call["function"]["name"], call["function"]["arguments"]
+                # Every tool call needs a result in the conversation, or the next
+                # request is rejected; after a stop the rest get "not finished".
+                if stop.requested():
+                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": _STOPPED})
+                    continue
+                if on_sentence and name in _SLOW_TOOLS and not reply["content"].strip() and not announced_wait:
+                    on_sentence("One moment, checking.")
+                    announced_wait = True
+                if on_sentence:
+                    _set_hud(status=_TOOL_LABELS.get(name, f"Running {name}"))
+                print(f"[jarvis] tool call: {name}({arguments})")
+                started = time.monotonic()
+                result = _run_tool(name, arguments)
+                print(f"[timing] tool {name} {time.monotonic() - started:.1f}s")
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+            if stop.requested():
+                return "Stopped."
+
+        return "Sorry, I got stuck doing that. Try asking differently."
+    except Exception:
+        # Roll back the incomplete turn so a transient error never leaves a
+        # dangling user prompt or unanswered tool_calls poisoning this session.
+        del messages[rollback_to:]
+        raise
+
+
+def forget(session_id: str) -> None:
+    with _conv_lock:
+        _conversations.pop(session_id, None)
+
+
+def warm_up() -> None:
+    """
+    Send one tiny direct request in the background at startup to open the TLS
+    connection and warm OpenCode's prompt/tool cache without touching
+    _conversations or clearing stop flags.
+    """
+
+    def run() -> None:
+        started = time.monotonic()
+        extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
+        try:
+            _client.chat.completions.create(
+                model=config.JARVIS_MODEL,
+                messages=[_system_message(), {"role": "user", "content": "OK"}],
+                tools=TOOLS,
+                max_tokens=4,
+                extra_headers={"x-opencode-session": "warm-up"},
+                **extra,
+            )
+            print(f"[timing] brain warm-up {time.monotonic() - started:.1f}s")
+        except Exception as e:  # report, but don't stop Jarvis over a warm-up
+            print(f"[jarvis] brain warm-up failed: {e}")
+
+    threading.Thread(target=run, daemon=True, name="brain-warmup").start()

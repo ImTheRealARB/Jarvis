@@ -1,0 +1,26 @@
+# Secrets: .env holds real API keys. Only the template is public.
+.env
+.env.*
+!.env.example
+.spotify_cache
+
+# Large or personal local files (see README "Install" for how to get the models)
+models/
+data/
+
+# Python build and cache output
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Logs
+*.log
+*.log.*
+
+# Local notes and tool folders
+
+# Backups
+backup/
+*_backup*

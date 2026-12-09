@@ -1,0 +1,173 @@
+"""
+claude_code.py: Jarvis hands coding or file tasks to Claude Code in background jobs.
+"""
+
+import os
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+
+import psutil
+
+from jarvis import stop
+from jarvis.tools.schema import tool
+
+_EXE = shutil.which("claude")
+if not _EXE:
+    raise SystemExit("JARVIS_ALLOW_DESKTOP is on but the Claude Code CLI (claude) is not installed.")
+
+_DEFAULT_FOLDER = Path.home() / "Documents"
+_MODELS = {"haiku", "sonnet"}
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_TIMEOUT_SECONDS = 30 * 60
+
+_jobs: dict[int, dict] = {}
+_lock = threading.Lock()
+
+
+def _run_job(job_id: int) -> None:
+    with _lock:
+        job = _jobs[job_id]
+        model, folder, task = job["model"], job["folder"], job["task"]
+
+    env = dict(os.environ)
+    env.pop("CLAUDE_CODE_DESKTOP_APP_VERSION", None)
+    process = subprocess.Popen(
+        [_EXE, "-p", "--model", model, "--permission-mode", "acceptEdits", "--output-format", "text"],
+        cwd=folder,
+        env=env,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        creationflags=_NO_WINDOW,
+    )
+    with _lock:
+        job["process"] = process
+        already_stopped = job["status"] == "stopped"
+    if already_stopped:
+        _kill_tree(process.pid)
+    try:
+        stdout, stderr = process.communicate(task, timeout=_TIMEOUT_SECONDS)
+        output = (stdout or stderr or "").strip()
+        with _lock:
+            if job["status"] == "running":
+                job["status"] = "done" if process.returncode == 0 else "failed"
+                job["result"] = output[-3000:]
+    except subprocess.TimeoutExpired:
+        _kill_tree(process.pid)
+        with _lock:
+            job["status"], job["result"] = "failed", "Timed out after 30 minutes."
+    with _lock:
+        final_status = job["status"]
+    print(f"[jarvis] Claude Code job {job_id} {final_status}")
+
+
+def _kill_tree(pid: int) -> None:
+    """End a process and everything it started (claude runs through cmd.exe)."""
+    try:
+        parent = psutil.Process(pid)
+        for process in parent.children(recursive=True) + [parent]:
+            process.kill()
+    except psutil.NoSuchProcess:
+        pass
+
+
+def claude_code_stop(job_id: int | None = None) -> str:
+    """Stop one running job (default: the latest)."""
+    with _lock:
+        if not _jobs:
+            return "No Claude Code jobs yet."
+        target_id = job_id or max(_jobs)
+        job = _jobs.get(target_id)
+        if job is None:
+            return f"No job {target_id}."
+        if job["status"] != "running":
+            return f"Job {target_id} already {job['status']}."
+        job["status"], job["result"] = "stopped", "Stopped by the user before it finished."
+        proc = job.get("process")
+    if proc:
+        _kill_tree(proc.pid)
+    return f"Stopped job {target_id}. Files it already changed stay changed."
+
+
+def _stop_all() -> None:
+    with _lock:
+        running_ids = [jid for jid, job in _jobs.items() if job["status"] == "running"]
+    for job_id in running_ids:
+        claude_code_stop(job_id)
+
+
+stop.on_stop(_stop_all)
+
+
+def claude_code_start(task: str, folder: str | None = None, model: str = "haiku") -> str:
+    if model not in _MODELS:
+        return f"Unknown model {model}; use haiku or sonnet."
+    target = Path(folder).expanduser() if folder else _DEFAULT_FOLDER
+    if not target.is_dir():
+        return f"Folder not found: {target}"
+    with _lock:
+        job_id = len(_jobs) + 1
+        _jobs[job_id] = {
+            "task": task, "folder": str(target), "model": model, "status": "running", "result": "",
+        }
+    threading.Thread(target=_run_job, args=(job_id,), daemon=True, name=f"claude-job-{job_id}").start()
+    return f"Started Claude Code job {job_id} ({model}) in {target}."
+
+
+def claude_code_status(job_id: int | None = None) -> str:
+    with _lock:
+        if not _jobs:
+            return "No Claude Code jobs yet."
+        target_id = job_id or max(_jobs)
+        job = _jobs.get(target_id)
+        if job is None:
+            return f"No job {target_id}."
+        status = job["status"]
+        result = job["result"]
+    if status == "running":
+        return f"Job {target_id} is still running."
+    return f"Job {target_id} {status}. Claude Code said: {result}"
+
+
+TOOLS = [
+    (
+        tool(
+            "claude_code_start",
+            "Start a coding, writing or file task in Claude Code on the laptop. Runs in the "
+            "background and takes minutes; tell the user to ask for the status later.",
+            {
+                "task": {"type": "string", "description": "Full instructions for Claude Code"},
+                "folder": {
+                    "type": "string",
+                    "description": "Absolute folder path to work in; default Documents",
+                },
+                "model": {
+                    "type": "string",
+                    "enum": ["haiku", "sonnet"],
+                    "description": "haiku for simple tasks (default); sonnet for hard ones: "
+                    "large changes, tricky bugs, careful writing, or when the user asks for it",
+                },
+            },
+            ["task"],
+        ),
+        claude_code_start,
+    ),
+    (
+        tool(
+            "claude_code_status",
+            "Check a Claude Code job and read its result. Default: the latest job.",
+            {"job_id": {"type": "integer"}},
+        ),
+        claude_code_status,
+    ),
+    (
+        tool(
+            "claude_code_stop",
+            "Stop a running Claude Code job when the user wants to cancel or scrap it. Default: the latest job.",
+            {"job_id": {"type": "integer"}},
+        ),
+        claude_code_stop,
+    ),
+]

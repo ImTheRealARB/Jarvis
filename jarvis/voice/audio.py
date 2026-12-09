@@ -1,0 +1,280 @@
+"""
+audio.py: Jarvis's mouth. Speaks text and plays chimes.
+
+Sound goes to Windows' default output device (your laptop speakers or
+whatever headphones/speaker Windows is set to).
+
+Speech: Kokoro, a small open-source voice model (82 million parameters)
+running on this laptop's GPU through onnxruntime. Text goes in, audio
+samples come out, sounddevice streams them in 40 ms chunks so pressing
+"Stop" cuts off playback in <40 ms.
+
+Only one thing may use the speaker at a time (a reminder must not talk
+over an answer), so everything goes through _speaker_lock.
+"""
+
+import queue
+import re
+import threading
+
+from jarvis import config
+from jarvis.gpu import add_cuda_dlls
+
+if config.TTS_DEVICE == "cuda":
+    add_cuda_dlls()  # before onnxruntime loads, so it can find the CUDA DLLs
+
+import numpy as np  # noqa: E402
+import onnxruntime as ort  # noqa: E402
+import sounddevice as sd  # noqa: E402
+from kokoro_onnx import Kokoro  # noqa: E402
+
+from jarvis import stop  # noqa: E402
+from jarvis.voice import indicator  # noqa: E402
+
+_speaker_lock = threading.Lock()
+_tts_lock = threading.Lock()
+_init_lock = threading.Lock()
+_playback_abort = threading.Event()
+
+
+def _abort_playback() -> None:
+    """Stop any active chunked playback immediately and abort legacy sd.play."""
+    _playback_abort.set()
+    try:
+        sd.stop()
+    except Exception:
+        pass
+
+
+stop.on_stop(_abort_playback)
+
+# The output sample rate for generated tones.
+_RATE = 24000
+
+
+def _tone(freqs: list[float], note_seconds: float = 0.12, volume: float = 0.28) -> np.ndarray:
+    """Build a short sequence of soft harmonic chimes as raw audio samples."""
+    notes = []
+    n = int(_RATE * note_seconds)
+    t = np.linspace(0, note_seconds, n, endpoint=False)
+    # 8 ms soft attack + smooth exponential decay makes chimes sound warm, not harsh.
+    attack = np.minimum(1.0, t / 0.008)
+    decay = np.exp(-t / max(note_seconds * 0.55, 0.03))
+    tail_fade = np.minimum(1.0, (note_seconds - t) / 0.015)
+    env = attack * decay * tail_fade
+    for f in freqs:
+        # Fundamental + gentle 2nd harmonic gives a warm bell-like timbre.
+        wave = 0.8 * np.sin(2 * np.pi * f * t) + 0.2 * np.sin(2 * np.pi * (2 * f) * t)
+        notes.append((wave * env * volume).astype(np.float32))
+    return np.concatenate(notes)
+
+
+# Crisp rising two-note chime = "I'm listening" (~150 ms so you aren't delayed);
+# falling = "got it / done".
+LISTEN_CHIME = _tone([880, 1320], note_seconds=0.075, volume=0.25)
+DONE_CHIME = _tone([1320, 880], note_seconds=0.09, volume=0.22)
+ERROR_CHIME = _tone([440, 330], note_seconds=0.18, volume=0.28)
+ALARM_SOUND = np.concatenate(
+    [_tone([988, 1319, 988, 1319], 0.14, 0.45), np.zeros(_RATE // 2, np.float32)] * 4
+)
+
+
+def play(samples: np.ndarray, rate: int = _RATE, interruptible: bool = True) -> None:
+    """
+    Play raw audio in 40 ms chunks and wait until finished.
+    Chunked streaming lets stop.requested() cut playback cleanly in <40 ms
+    without PortAudio race conditions.
+    """
+    mono = np.asarray(samples, dtype=np.float32)
+    if mono.ndim > 1:
+        mono = mono.mean(axis=1)
+    if len(mono) == 0:
+        return
+
+    chunk_size = max(256, int(rate * 0.04))  # 40 ms per write
+    with _speaker_lock:
+        if interruptible and stop.requested():
+            return
+        _playback_abort.clear()
+        indicator.set_speech(mono, rate)  # lets the on-screen bars follow the voice
+        try:
+            with sd.OutputStream(samplerate=rate, channels=1, dtype="float32") as stream:
+                for offset in range(0, len(mono), chunk_size):
+                    if interruptible and (stop.requested() or _playback_abort.is_set()):
+                        break
+                    block = mono[offset : offset + chunk_size]
+                    stream.write(block.reshape(-1, 1))
+        finally:
+            indicator.clear_speech()
+
+
+# --- the voice: Kokoro (lazy, thread-safe GPU init) -------------------------
+_MODEL_DIR = config.PROJECT_ROOT / "models"
+_MODEL, _VOICES = _MODEL_DIR / "kokoro-v1.0.onnx", _MODEL_DIR / "voices-v1.0.bin"
+_LANG = "en-gb" if config.TTS_VOICE.startswith("b") else "en-us"
+_kokoro: Kokoro | None = None
+
+
+def _get_kokoro() -> Kokoro:
+    """Load Kokoro once (thread-safe), failing loudly if files or CUDA are missing."""
+    global _kokoro
+    if _kokoro is not None:
+        return _kokoro
+    with _init_lock:
+        if _kokoro is not None:
+            return _kokoro
+        for _file in (_MODEL, _VOICES):
+            if not _file.exists():
+                raise SystemExit(f"Voice model missing: {_file}. See README step 2.")
+
+        providers = ["CUDAExecutionProvider"] if config.TTS_DEVICE == "cuda" else ["CPUExecutionProvider"]
+        session = ort.InferenceSession(str(_MODEL), providers=providers)
+        if config.TTS_DEVICE == "cuda" and "CUDAExecutionProvider" not in session.get_providers():
+            # onnxruntime quietly falls back to the CPU (4x slower) when CUDA fails.
+            raise SystemExit(
+                "Kokoro could not use the GPU. Check onnxruntime-gpu 1.22 (CUDA 12) and the "
+                "nvidia-*-cu12 packages are installed, or set JARVIS_TTS_DEVICE=cpu."
+            )
+        model = Kokoro.from_session(session, str(_VOICES))
+        if config.TTS_VOICE not in model.get_voices():
+            raise SystemExit(f"Unknown voice {config.TTS_VOICE}. Choose from: {', '.join(model.get_voices())}")
+        _kokoro = model
+        return _kokoro
+
+
+# --- speech cleaning and silence trimming ------------------------------------
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_URL_RE = re.compile(r"https?://\S+")
+_HEADING_RE = re.compile(r"(?m)^\s*#{1,6}\s*")
+_BULLET_RE = re.compile(r"(?m)^\s*[-*•]\s+")
+_RUPEE_RE = re.compile(r"₹\s*([0-9][0-9,.]*)")
+_CELSIUS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*°\s*C\b", re.IGNORECASE)
+_FAHRENHEIT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*°\s*F\b", re.IGNORECASE)
+
+
+def sanitize_for_tts(text: str) -> str:
+    """Clean markdown, raw URLs, and symbols so Kokoro pronounces text naturally."""
+    cleaned = _MD_LINK_RE.sub(r"\1", text)
+    cleaned = _URL_RE.sub("", cleaned)
+    cleaned = _HEADING_RE.sub("", cleaned)
+    cleaned = _BULLET_RE.sub("", cleaned)
+    cleaned = cleaned.replace("**", "").replace("__", "").replace("`", "")
+    cleaned = _RUPEE_RE.sub(r"\1 rupees", cleaned)
+    cleaned = _CELSIUS_RE.sub(r"\1 degrees Celsius", cleaned)
+    cleaned = _FAHRENHEIT_RE.sub(r"\1 degrees Fahrenheit", cleaned)
+    cleaned = cleaned.replace("—", ", ").replace("–", ", ")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _trim_and_fade(samples: np.ndarray, rate: int) -> np.ndarray:
+    """
+    Trim dead silence from the start and end of a synthesized clip while keeping
+    a 35 ms breath margin and applying a 5 ms fade so sentences flow seamlessly
+    with zero pops or clicks.
+    """
+    audio = np.asarray(samples, dtype=np.float32)
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    if len(audio) == 0:
+        return audio
+
+    active = np.flatnonzero(np.abs(audio) > 0.008)
+    if len(active) == 0:
+        return np.zeros(0, dtype=np.float32)
+
+    pad = int(rate * 0.035)  # 35 ms breathing room
+    start = max(0, int(active[0]) - pad)
+    end = min(len(audio), int(active[-1]) + 1 + pad)
+    trimmed = audio[start:end].copy()
+
+    fade = min(int(rate * 0.005), len(trimmed) // 2)  # 5 ms linear fade
+    if fade > 0:
+        ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+        trimmed[:fade] *= ramp
+        trimmed[-fade:] *= ramp[::-1]
+    return trimmed
+
+
+def _to_samples(text: str) -> tuple[np.ndarray, int]:
+    """Turn text into trimmed audio samples (and their sample rate, 24,000 Hz)."""
+    clean = sanitize_for_tts(text)
+    if not clean:
+        return np.zeros(0, dtype=np.float32), _RATE
+    kokoro = _get_kokoro()
+    with _tts_lock:
+        samples, rate = kokoro.create(clean, voice=config.TTS_VOICE, speed=config.TTS_SPEED, lang=_LANG)
+    return _trim_and_fade(samples, rate), rate
+
+
+def warm_up() -> None:
+    """
+    Initialize Kokoro and synthesize one throwaway word in the background at
+    startup so the first real question skips the ~2 s CUDA setup cost.
+    """
+    threading.Thread(target=_to_samples, args=("Ready.",), daemon=True, name="tts-warmup").start()
+
+
+def speak(text: str) -> None:
+    """Say text out loud. Raises if the voice service fails (no silent skip)."""
+    if not text.strip():
+        return
+    play(*_to_samples(text))
+
+
+class SentenceSpeaker:
+    """
+    Speaks a reply sentence by sentence while the brain is still writing it.
+
+    A little assembly line with two workers (threads):
+      say("...")  -> [text queue] -> maker: text to audio (Kokoro, ~0.2 s)
+                  -> [audio queue] -> player: updates HUD caption & plays clip
+    So while sentence 1 plays, sentence 2 is already being made, and there
+    is no gap between them. finish() waits for the line to empty.
+    """
+
+    _DONE = None  # sentinel: "no more sentences"
+
+    def __init__(self) -> None:
+        self._text: queue.Queue = queue.Queue()
+        self._audio: queue.Queue = queue.Queue()
+        self._error: Exception | None = None
+        self.spoke = False
+        self._maker = threading.Thread(target=self._make, daemon=True, name="tts-maker")
+        self._player = threading.Thread(target=self._play, daemon=True, name="tts-player")
+        self._maker.start()
+        self._player.start()
+
+    def say(self, sentence: str) -> None:
+        if sentence.strip():
+            self.spoke = True
+            self._text.put(sentence)
+
+    def _make(self) -> None:
+        while (sentence := self._text.get()) is not self._DONE:
+            if stop.requested():
+                continue  # skip GPU synthesis on queued sentences after Stop
+            try:
+                samples, rate = _to_samples(sentence)
+                if len(samples) > 0:
+                    self._audio.put((sentence, samples, rate))
+            except Exception as e:  # remember it; finish() raises it
+                self._error = e
+        self._audio.put(self._DONE)
+
+    def _play(self) -> None:
+        while (item := self._audio.get()) is not self._DONE:
+            if stop.requested():
+                continue  # drop queued clips after Stop
+            sentence, samples, rate = item
+            indicator.set_state("speaking")
+            indicator.set_status("Speaking")
+            indicator.set_caption(sentence)
+            play(samples, rate)
+
+    def finish(self) -> None:
+        """Wait until everything said so far has been spoken."""
+        self._text.put(self._DONE)
+        self._maker.join()
+        self._player.join()
+        if self._error:
+            raise self._error
