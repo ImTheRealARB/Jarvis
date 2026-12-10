@@ -155,6 +155,8 @@ if not (HOTKEY or WAKE_WORD or PILL):
 # --- The pointing cursor -------------------------------------------------------
 # "Where's the save button?": a cyan cursor flies to it (the point_at tool).
 POINTER = os.getenv("JARVIS_POINTER", "true").strip().lower() == "true"
+# The same cursor flies to whatever Jarvis clicks or types into, first.
+CURSOR_SHOW_ACTIONS = os.getenv("JARVIS_CURSOR_SHOW_ACTIONS", "true").strip().lower() == "true"
 
 # Part of the microphone's name; empty = Windows default microphone.
 MIC_DEVICE = _optional("JARVIS_MIC_DEVICE")

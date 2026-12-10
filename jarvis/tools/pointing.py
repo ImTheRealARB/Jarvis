@@ -25,6 +25,7 @@ import json
 import re
 import time
 import uuid
+from dataclasses import dataclass
 
 from _ctypes import COMError
 from PIL import Image, ImageDraw, ImageFont, ImageGrab
@@ -158,9 +159,18 @@ def _find_by_sight(target: str) -> tuple[int, int] | None:
     return None if found is None else image_to_screen(*found, (width, height), monitor)
 
 
-# --- the tool ----------------------------------------------------------------
-def point_at(target: str) -> str:
-    started = time.monotonic()
+# --- finding it, for point_at here and click in clicking.py --------------------
+@dataclass
+class Found:
+    x: int
+    y: int
+    label: str  # short text for the cursor's bubble
+    description: str  # for the model: what it is and where
+    control: uia.Control | None  # None when found by sight (no control to act on)
+
+
+def find(target: str) -> Found | None:
+    """Where `target` is on screen: the control list first, then the screenshot. None = not there."""
     try:
         window = uia.read_front_window()
     except (COMError, OSError, RuntimeError, TimeoutError) as e:
@@ -171,21 +181,26 @@ def point_at(target: str) -> str:
     control = _pick(target, window) if window and window.controls else None
     if control is not None:
         x, y = control.centre
-        label = short_label(control.name)
-        found = f"'{control.name}' ({control.kind}), {uia.where((x, y), window.box)} of '{window.title}'"
-    else:
-        spot = _find_by_sight(target)
-        if spot is None:
-            print(f"[point] {target!r}: not found ({time.monotonic() - started:.1f}s)")
-            return f"Couldn't find '{target}' on the screen. Tell the user plainly; don't guess where it is."
-        x, y = spot
-        label = short_label(target)
-        found = f"'{target}', found by looking at the screen"
+        where_text = uia.where((x, y), window.box)
+        return Found(x, y, short_label(control.name),
+                     f"'{control.name}' ({control.kind}), {where_text} of '{window.title}'", control)
+    spot = _find_by_sight(target)
+    if spot is None:
+        return None
+    return Found(*spot, short_label(target), f"'{target}', found by looking at the screen", None)
 
-    pointer.point(x, y, label)
-    print(f"[point] {target!r} -> {found} at ({x}, {y}) in {time.monotonic() - started:.1f}s")
+
+# --- the tool ----------------------------------------------------------------
+def point_at(target: str) -> str:
+    started = time.monotonic()
+    found = find(target)
+    if found is None:
+        print(f"[point] {target!r}: not found ({time.monotonic() - started:.1f}s)")
+        return f"Couldn't find '{target}' on the screen. Tell the user plainly; don't guess where it is."
+    pointer.point(found.x, found.y, found.label)
+    print(f"[point] {target!r} -> {found.description} at ({found.x}, {found.y}) in {time.monotonic() - started:.1f}s")
     return (
-        f"The cyan cursor is now on {found}. Answer in a few words "
+        f"The cyan cursor is now on {found.description}. Answer in a few words "
         "(like 'Top left, there.'); never read out coordinates."
     )
 

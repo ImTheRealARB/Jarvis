@@ -52,6 +52,8 @@ Decided 2026-12-10. Each phase is built, tested, committed, merged into local `m
 - `type_text` and `press_keys` show the cursor at the focused field.
 - Setting `JARVIS_CURSOR_SHOW_ACTIONS`. The consent rules are unchanged: risky labels (send, buy, pay, delete, post, submit) need a yes, an idea from Nūs's `consent.js`.
 
+- Shipped 2026-12-10: `click(target, confirmed)` in `jarvis/tools/clicking.py`, loaded with the other app-control tools (Permissions > Control apps). It reuses `pointing.find()`. UIA order: focus for text boxes, expand for drop-downs, else press, toggle, select, expand; the real mouse returns to where it was. The consent check also reads the words of the request, so "hit the delete button" asks even for Calculator's backspace (deliberately cautious). `type_text` and `press_keys` fly the cursor to the focused field first. Setting `JARVIS_CURSOR_SHOW_ACTIONS` (Settings > Cursor).
+
 ## Phase 5: guide mode
 
 - New tool `guide(goal)`: a loop that reads the controls, picks the next step, points and says one short line. It then waits for your click inside the target (a low-level mouse hook) or for the window to change, and repeats. It stops when the goal is done, after 15 steps, or when you say "stop" or tap the key.

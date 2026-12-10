@@ -379,6 +379,7 @@ def _run() -> None:
     flight = None  # (start, end, started_at, seconds) while flying
     shown_at = 0.0
     fade_at = None  # when to start fading out
+    landed = threading.Event()  # set when the current flight arrives (or is cut short)
 
     while True:
         commands = []
@@ -400,7 +401,9 @@ def _run() -> None:
         now = time.monotonic()
         for command in commands:
             if command[0] == "point":
-                _, x, y, label = command
+                _, x, y, label, done = command
+                landed.set()  # a flight still in the air is replaced: free whoever waits on it
+                landed = done
                 monitor, scale = _monitor_at(x, y)
                 probe, _ = render(label, scale)
                 flip_x, flip_y = label_side((x, y), probe.size, monitor)
@@ -423,6 +426,7 @@ def _run() -> None:
             elif command[0] == "hide":
                 window.hide()
                 visible, flight, fade_at, alpha = False, None, None, 0.0
+                landed.set()
 
         if visible:
             if flight is not None:
@@ -431,6 +435,7 @@ def _run() -> None:
                 position = curve(start, end, ease(t))
                 if t >= 1:
                     position, flight = end, None
+                    landed.set()
             alpha = min(1.0, (now - shown_at) / FADE_IN_SECONDS)
             if fade_at is not None and now >= fade_at:
                 alpha = min(alpha, 1 - (now - fade_at) / FADE_OUT_SECONDS)
@@ -442,8 +447,12 @@ def _run() -> None:
         _pump_messages()
 
 
-def point(x: int, y: int, label: str) -> None:
-    """Fly the cursor's tip to screen pixel (x, y) with `label` beside it."""
+def point(x: int, y: int, label: str) -> threading.Event:
+    """
+    Fly the cursor's tip to screen pixel (x, y) with `label` beside it.
+    Returns an event that is set when it lands, for actions that should
+    happen only once you've seen where (wait on it with a timeout).
+    """
     global _thread
     with _start_lock:
         if _thread is None:  # first use: make the window (a few milliseconds)
@@ -452,7 +461,9 @@ def point(x: int, y: int, label: str) -> None:
             stop.on_stop(hide)  # pressing stop removes the cursor at once
         elif not _thread.is_alive():
             raise RuntimeError("the pointer window crashed earlier (its error is in the log); restart Jarvis")
-    _commands.put(("point", int(x), int(y), label))
+    done = threading.Event()
+    _commands.put(("point", int(x), int(y), label, done))
+    return done
 
 
 def release() -> None:

@@ -36,7 +36,7 @@ written for Jarvis.
 import ctypes
 import re
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # The list sent to the model is capped so the prompt stays small and fast.
 MAX_CONTROLS = 150
@@ -80,6 +80,8 @@ class Control:
     kind: str
     box: tuple[int, int, int, int]  # left, top, right, bottom in real screen pixels
     tier: int = 1
+    # The live UIA element, for act(). Only ever touched on the UIA thread.
+    element: object = field(default=None, compare=False, repr=False)
 
     @property
     def centre(self) -> tuple[int, int]:
@@ -109,15 +111,15 @@ def _clip(box, window_box) -> tuple[int, int, int, int] | None:
     return left, top, right, bottom
 
 
-def trim(raw: list[tuple[str, int, tuple[int, int, int, int]]], window_box, limit: int = MAX_CONTROLS) -> list[Control]:
+def trim(raw: list[tuple], window_box, limit: int = MAX_CONTROLS) -> list[Control]:
     """
-    From UIA's raw (name, kind number, box) triples to the list the model
+    From UIA's raw (name, kind number, box[, element]) tuples to the list the model
     sees: named, a kind worth pointing at, visible inside the window, no
     duplicates, clickable things first when there are too many, then in
     reading order (top to bottom, left to right).
     """
     seen, kept = set(), []
-    for name, kind_id, box in raw:
+    for name, kind_id, box, *element in raw:
         name = clean_name(name)
         if not name or kind_id not in KINDS:
             continue
@@ -129,7 +131,7 @@ def trim(raw: list[tuple[str, int, tuple[int, int, int, int]]], window_box, limi
         if key in seen:
             continue
         seen.add(key)
-        kept.append(Control(name, kind, box, tier))
+        kept.append(Control(name, kind, box, tier, element[0] if element else None))
     # Over the cap: keep tier 1 before tier 2; sorted() is stable, so UIA's own
     # order (roughly reading order) decides within a tier.
     kept = sorted(kept, key=lambda c: c.tier)[:limit]
@@ -219,7 +221,7 @@ def _read_front_window() -> Window:
     for i in range(found.Length):
         element = found.GetElement(i)
         b = element.CachedBoundingRectangle
-        raw.append((element.CachedName or "", element.CachedControlType, (b.left, b.top, b.right, b.bottom)))
+        raw.append((element.CachedName or "", element.CachedControlType, (b.left, b.top, b.right, b.bottom), element))
     return Window(buffer.value, window_box, trim(raw, window_box))
 
 
@@ -236,3 +238,76 @@ def warm_up() -> None:
             print(f"[uia] warm-up read failed: {future.exception()}")
 
     _worker.submit(_read_front_window).add_done_callback(done)
+
+
+# --- doing things to a control (phase 4) ---------------------------------------
+# UIA "patterns" are the things a control says it can do. Their fixed ids:
+INVOKE, EXPAND, SELECT, TOGGLE = 10000, 10005, 10010, 10015
+# ...and the properties that say whether a control supports each one.
+_AVAILABLE = {INVOKE: 30031, EXPAND: 30028, SELECT: 30036, TOGGLE: 30041}
+_UIA_E_TIMEOUT = -2146233083  # 0x80131505: the app didn't answer within TransactionTimeout
+
+
+def choose_action(kind: str, supported: set[int]) -> str | None:
+    """
+    How to "click" a control without the mouse, from what it supports:
+    press (Invoke) for buttons and links, toggle for check boxes, select for
+    tabs and list items, expand for drop-downs and menus, focus for text
+    boxes. None = it supports none of them, so the real mouse must click.
+    """
+    if kind == "text box":
+        return "focus"
+    order = [("expand", EXPAND)] if kind == "drop-down" else []
+    order += [("press", INVOKE), ("toggle", TOGGLE), ("select", SELECT), ("expand", EXPAND)]
+    for action, pattern in order:
+        if pattern in supported:
+            return action
+    return None
+
+
+def _act(control: Control) -> str | None:
+    """Runs on the UIA thread. Returns what was done, or None when the mouse must do it."""
+    from _ctypes import COMError
+
+    uia = _uia
+    element = control.element
+    try:
+        supported = {p for p, prop in _AVAILABLE.items() if element.GetCurrentPropertyValue(prop)}
+        action = choose_action(control.kind, supported)
+        if action is None:
+            return None
+        if action == "focus":
+            element.SetFocus()
+        else:
+            interface, pattern, method = {
+                "press": (uia.IUIAutomationInvokePattern, INVOKE, "Invoke"),
+                "toggle": (uia.IUIAutomationTogglePattern, TOGGLE, "Toggle"),
+                "select": (uia.IUIAutomationSelectionItemPattern, SELECT, "Select"),
+                "expand": (uia.IUIAutomationExpandCollapsePattern, EXPAND, "Expand"),
+            }[action]
+            getattr(element.GetCurrentPattern(pattern).QueryInterface(interface), method)()
+        return {"press": "pressed", "toggle": "toggled", "select": "selected", "expand": "opened",
+                "focus": "put the cursor in"}[action]
+    except COMError as e:
+        if e.hresult == _UIA_E_TIMEOUT:
+            # Some buttons open a dialog and keep the call waiting until it closes:
+            # the press went through, the app is just busy.
+            return "pressed (the app is still busy, maybe with a dialog it opened)"
+        # Most often the control vanished or moved since it was read: the mouse can still click its spot.
+        print(f"[uia] couldn't act on '{control.name}' through UIA ({e}); using the mouse")
+        return None
+
+
+def act(control: Control) -> str | None:
+    """Click `control` without the mouse (see choose_action). None = use the real mouse."""
+    return _worker.submit(_act, control).result(timeout=10)
+
+
+def _focused_box() -> tuple[int, int, int, int]:
+    r = _automation.GetFocusedElement().CurrentBoundingRectangle
+    return r.left, r.top, r.right, r.bottom
+
+
+def focused_box() -> tuple[int, int, int, int]:
+    """The box of whatever has the keyboard focus (the field you'd type into)."""
+    return _worker.submit(_focused_box).result(timeout=10)

@@ -1,0 +1,177 @@
+"""
+clicking.py: the click tool. "Click Save", "open the Insert tab", "tick
+'remember me'": Jarvis finds the control the same way point_at does
+(tools/pointing.py: the control list, then the screenshot), the cyan
+cursor flies there so you can see what is about to be clicked, and then:
+
+  1. Without the mouse, through UI Automation (tools/uia.py): the control
+     is told to press, toggle, select, expand or take the focus, whichever
+     it supports. Your mouse doesn't move, and it works even if another
+     window overlaps the spot.
+  2. With the real mouse, when the control supports none of those (or was
+     found only by sight): the pointer jumps there, clicks (SendInput, the
+     same Windows call a real mouse uses) and jumps straight back to where
+     you left it.
+
+It is much faster than the agent-desktop route (snapshot, read refs,
+click: 5-10 s), at about 2-3 s.
+
+The safety rule stays: a control whose name says it would send, buy, pay,
+delete, post or submit is not clicked until you've said yes. The tool
+refuses and tells the brain to ask; the brain calls it again with
+confirmed=true only after your yes. That check is in code, so a
+confused model can't skip it.
+Idea credit: a list of risky button words that need consent comes from
+Nus Companion's consent.js (Pranav Desu, Apache-2.0,
+https://github.com/potlakai/nus-companion). The list and code here are
+written for Jarvis.
+"""
+
+import ctypes
+import re
+import time
+from ctypes import wintypes
+
+from jarvis import config
+from jarvis.tools import pointing, uia
+from jarvis.tools.schema import tool
+from jarvis.tools.screen import front_window_title
+from jarvis.voice import pointer
+
+# Words in a control's name (or in what was asked for) that mean the click
+# could do something hard to undo. Matched as whole words.
+RISKY = re.compile(
+    r"\b(send|buy|pay|purchase|order|checkout|check out|delete|remove|erase|discard|post|submit|publish|"
+    r"transfer|uninstall|sign out|log out)\b",
+    re.I,
+)
+
+
+def needs_yes(*texts: str) -> str | None:
+    """The first risky word in any of the texts, or None when the click is safe."""
+    for text in texts:
+        match = RISKY.search(text or "")
+        if match:
+            return match.group().lower()
+    return None
+
+
+# --- the real mouse ---------------------------------------------------------------
+_user32 = ctypes.WinDLL("user32", use_last_error=True)  # own copy: see CLAUDE.md, "ctypes rule"
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("mi", _MOUSEINPUT)]
+
+
+_user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
+_user32.SendInput.restype = wintypes.UINT
+_user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+_user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+_user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+_user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+_LEFTDOWN, _LEFTUP = 0x0002, 0x0004
+
+
+def _mouse_click(x: int, y: int) -> None:
+    """Left-click real screen pixel (x, y), then put the mouse back where it was."""
+    # Per-monitor DPI aware for this call only, so (x, y) means real pixels here too.
+    previous = _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    try:
+        home = wintypes.POINT()
+        _user32.GetCursorPos(ctypes.byref(home))
+        if not _user32.SetCursorPos(x, y):
+            raise ctypes.WinError(ctypes.get_last_error())
+        events = (_INPUT * 2)(_INPUT(0, _MOUSEINPUT(0, 0, 0, _LEFTDOWN, 0, 0)),
+                              _INPUT(0, _MOUSEINPUT(0, 0, 0, _LEFTUP, 0, 0)))  # type 0 = mouse
+        sent = _user32.SendInput(2, events, ctypes.sizeof(_INPUT))
+        time.sleep(0.05)  # let the app see the click before the pointer leaves
+        _user32.SetCursorPos(home.x, home.y)
+        if sent != 2:
+            raise RuntimeError(f"Windows accepted only {sent} of 2 mouse events")
+    finally:
+        _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous))
+
+
+# --- showing typing and key presses ------------------------------------------------
+def focus_point(box: tuple[int, int, int, int]) -> tuple[int, int]:
+    """
+    Where the cursor goes for typing: the middle of a small field (a search
+    box), or just inside the top-left corner of a big one (a whole document,
+    whose middle says nothing about where the text goes).
+    """
+    left, top, right, bottom = box
+    if right - left <= 800 and bottom - top <= 120:
+        return (left + right) // 2, (top + bottom) // 2
+    return min(left + 24, right - 1), min(top + 24, bottom - 1)
+
+
+def show_at_focus(label: str) -> None:
+    """Fly the cursor to the field that has the keyboard focus, before typing or pressing keys."""
+    if not config.CURSOR_SHOW_ACTIONS:
+        return
+    from _ctypes import COMError
+
+    try:
+        box = uia.focused_box()
+    except (COMError, OSError, RuntimeError, TimeoutError) as e:
+        # Only the picture is lost: the typing itself must still happen.
+        print(f"[click] couldn't find the focused field to show the cursor ({e})")
+        return
+    if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+        return  # nothing visible has the focus (e.g. the desktop)
+    pointer.point(*focus_point(box), label).wait(1.0)
+
+
+# --- the tool ----------------------------------------------------------------------
+def click(target: str, confirmed: bool = False) -> str:
+    started = time.monotonic()
+    found = pointing.find(target)
+    if found is None:
+        return f"Couldn't find '{target}' on the screen, so nothing was clicked. Tell the user."
+    name = found.control.name if found.control else ""
+
+    risky = needs_yes(name, target)
+    if risky and not confirmed:
+        pointer.point(found.x, found.y, found.label)  # show what would be clicked while asking
+        return (
+            f"Not clicked: {found.description} could {risky} something. Ask the user to confirm this exact "
+            "click; only after they say yes, call click again with confirmed=true."
+        )
+
+    if config.CURSOR_SHOW_ACTIONS:
+        pointer.point(found.x, found.y, found.label).wait(1.0)  # you see where, then it clicks
+    how = uia.act(found.control) if found.control else None
+    if how is None:
+        _mouse_click(found.x, found.y)
+        how = "clicked (with the mouse)"
+    time.sleep(0.3)  # most windows retitle or open within this, so the report below is current
+    print(f"[click] {target!r} -> {how} {found.description} in {time.monotonic() - started:.1f}s")
+    return f"Done: {how} {found.description}. Window in front now: '{front_window_title()}'."
+
+
+TOOLS = [
+    (
+        tool(
+            "click",
+            "Click a button, tab, link, menu item or check box in the app in front, by its name or what "
+            "it does: 'Save', 'the Insert tab', 'Reply', 'Remember me'. About 2-3 s; prefer it over "
+            "desktop clicks. It finds the control itself, so don't look at the screen first. Clicks that "
+            "would send, buy, pay, delete, post or submit are refused until the user says yes.",
+            {
+                "target": {"type": "string", "description": "What to click, in plain words"},
+                "confirmed": {
+                    "type": "boolean",
+                    "description": "true only after the user said yes to this exact risky click",
+                },
+            },
+            ["target"],
+        ),
+        click,
+    ),
+]

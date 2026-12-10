@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 import psutil
 
 from jarvis import stop
+from jarvis.tools import clicking
 from jarvis.tools.schema import tool
 from jarvis.tools.screen import front_window_title
 
@@ -420,6 +421,7 @@ def type_text(text: str) -> str:
     """Type text into whichever window is in front (e.g. right after open_app)."""
     if not text:
         return "Nothing to type."
+    clicking.show_at_focus("Typing")
     events = _build_type_events(text)
     array = (_INPUT * len(events))(*events)
     sent = _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT))
@@ -478,6 +480,7 @@ def _build_combo_events(vks: list[int]) -> list[_INPUT]:
 def press_keys(keys: str) -> str:
     """Press a keyboard shortcut or key (e.g. 'ctrl+s', 'alt+tab', 'enter', 'escape')."""
     vks = _parse_key_combo(keys)
+    clicking.show_at_focus(keys)
     events = _build_combo_events(vks)
     array = (_INPUT * len(events))(*events)
     sent = _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT))
@@ -522,7 +525,8 @@ TOOLS = [
         tool(
             "desktop",
             "Operate Windows apps with the agent-desktop CLI, for clicking buttons and reading what is on "
-            "screen (to open an app, type, or press shortcuts, use open_app / type_text / press_keys instead: much faster). "
+            "screen (to open an app, type, press shortcuts or click one named control, use open_app / type_text / "
+            "press_keys / click instead: much faster). "
             "Pass the arguments as a list. "
             "Workflow: ['list-apps'] or ['launch','AppName','--activate']; then "
             "['snapshot','--app','AppName','-i','--compact'] to see elements and their refs "
