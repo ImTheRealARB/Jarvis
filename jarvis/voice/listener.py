@@ -230,6 +230,19 @@ class Listener:
             self.events.put("click")
         # Already listening (a conversation is open): the click changes nothing.
 
+    def request_typed(self, text: str) -> None:
+        """
+        Enter was pressed in the pill's text box. The box only shows while
+        Jarvis is idle, so this normally starts a request at once; if a voice
+        request began in the meantime, the text is dropped (and logged) rather
+        than answered out of turn.
+        """
+        if self._busy or indicator.get_state() != "idle":
+            print(f"[voice] typed request ignored, Jarvis is busy: {text!r}")
+            return
+        # A tuple, so it can't be mistaken for the hotkey's "start"/"send" strings.
+        self.events.put(("typed", text))
+
     def _next_event(self) -> str | None:
         """The next hotkey/pill event, or None if there is none right now."""
         try:
@@ -464,13 +477,20 @@ class Listener:
                   means you only said the name, so we chime and listen.
           "start" the push-to-talk key went down: record until it's let go.
           "click" the pill's mic or the tray icon: chime, then listen.
+          "typed" the pill's text box: `text` is what you typed. One answer,
+                  no listening for a voice follow-up, and silent (shown on the
+                  HUD only) when JARVIS_QUIET_WHEN_TYPED is on.
         """
-        if config.WAKE_WEBHOOK:
+        typed = trigger == "typed"
+        quiet = typed and config.QUIET_WHEN_TYPED
+        if config.WAKE_WEBHOOK and not typed:  # the webhook means "started listening"
             threading.Thread(target=self._wake_webhook, daemon=True).start()
         if time.monotonic() - self.last_talk > SESSION_GAP_SECONDS:
             self.session_id = str(uuid.uuid4())  # fresh conversation
-        if trigger in ("start", "click"):
+        if trigger in ("start", "click", "typed"):
             self._grab_screen()  # what you're looking at as you ask
+        if typed:
+            self.heard_at = time.monotonic()  # for the timing log line
 
         stopped = False
         try:
@@ -497,7 +517,7 @@ class Listener:
                 indicator.set_state("thinking")
                 indicator.set_status("Thinking")
                 indicator.set_caption(f"You: {text}")
-                speaker = audio.SentenceSpeaker()
+                speaker = audio.CaptionSpeaker() if quiet else audio.SentenceSpeaker()
                 self._listen_for_stop_while(lambda: self._respond(text, speaker))
                 pointer.release()  # answer spoken: the cursor fades a second later
                 self.last_talk = time.monotonic()
@@ -508,8 +528,8 @@ class Listener:
                     indicator.set_caption("Stopped")
                     time.sleep(0.55)  # brief crimson feedback pulse on the HUD
                     break
-                if not config.FOLLOW_UP:
-                    break
+                if typed or not config.FOLLOW_UP:
+                    break  # typed: you'll type the next one too; don't open the mic for it
                 indicator.set_state("listening")
                 indicator.set_status("Listening")
                 indicator.set_caption("Listening for follow-up...")
@@ -520,7 +540,7 @@ class Listener:
             pointer.release()  # also after an error mid-answer
             indicator.set_state("idle")
             indicator.set_caption("")
-        if not stopped:
+        if not stopped and not quiet:
             audio.play(audio.DONE_CHIME, interruptible=False)
 
     # --- the main loop ---------------------------------------------------
@@ -555,6 +575,9 @@ class Listener:
         print("[voice] ready. Hold the hotkey or click the pill's mic to talk.")
         while True:
             event = self.events.get()
+            if isinstance(event, tuple):  # ("typed", text) from the pill's text box
+                self._converse_typed(event[1])
+                continue
             if event not in ("start", "click"):
                 continue  # a stray "send"/"cancel" from a key released after a stop
             if _paused.is_set():
@@ -573,6 +596,18 @@ class Listener:
             finally:
                 indicator.mic_rms = 0.0
                 self._drain()
+
+    def _converse_typed(self, text: str) -> None:
+        """
+        A typed request with the microphone closed (wake word off): nothing
+        was asked by voice, so nothing is recorded. Stop still works from the
+        HUD's STOP button and the hotkey; a spoken "stop" needs the mic.
+        """
+        try:
+            self.converse(text, trigger="typed")
+        except Exception as e:  # keep running even if one turn fails
+            print(f"[voice] typed request failed: {e}")
+            audio.play(audio.ERROR_CHIME, interruptible=False)
 
     def _run_with_wake_word(self) -> None:
         """The mic is open all the time and listens for "Jarvis" (and the hotkey/pill)."""
@@ -594,9 +629,12 @@ class Listener:
                             continue
 
                         event = self._next_event()
-                        if event in ("start", "click"):
+                        if event is not None and (event in ("start", "click") or isinstance(event, tuple)):
                             try:
-                                self.converse(trigger=event)
+                                if isinstance(event, tuple):  # ("typed", text): the mic is open anyway,
+                                    self.converse(event[1], trigger="typed")  # so a spoken "stop" works too
+                                else:
+                                    self.converse(trigger=event)
                             except Exception as e:  # keep listening even if one turn fails
                                 print(f"[voice] conversation failed: {e}")
                                 audio.play(audio.ERROR_CHIME, interruptible=False)

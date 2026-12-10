@@ -19,8 +19,15 @@ How it renders cleanly on Windows:
 
 The pill: while Jarvis is idle (and the HUD is hidden) a small capsule sits
 near the taskbar. Click its mic to talk (or to stop Jarvis if it is busy),
-its gear to open Settings; drag the rest of it to move it. Its position is saved in data/pill.json.
+its keyboard to type a request, its gear to open Settings; drag the rest of
+it to move it. Its position is saved in data/pill.json.
 It lives in this same window thread as a second (Toplevel) window.
+
+The text box (phase 7): the keyboard button opens a one-line box just above
+the pill. Unlike the pill and the HUD it must take keyboard focus (you type
+into it), so it is a normal activating window; it is still hidden from
+screenshots. Enter sends, Esc or clicking elsewhere closes it. The talk
+hotkey keeps meaning voice: if a voice request starts, the box closes.
 """
 
 import ctypes
@@ -48,12 +55,20 @@ _speech: tuple[float, np.ndarray, float] | None = None
 # What clicking the pill's mic does (set by main.py; the listener decides
 # whether that means "listen" or "stop").
 _talk_handler = None
+# What pressing Enter in the pill's text box does with the text (set by main.py).
+_type_handler = None
 
 
 def set_talk_handler(fn) -> None:
     """Register the function the pill's mic button calls."""
     global _talk_handler
     _talk_handler = fn
+
+
+def set_type_handler(fn) -> None:
+    """Register the function that gets the text typed into the pill's box (fn(text))."""
+    global _type_handler
+    _type_handler = fn
 
 
 def set_state(new_state: str) -> None:
@@ -85,6 +100,34 @@ def set_caption(text: str) -> None:
     global _caption_text
     with _state_lock:
         _caption_text = " ".join((text or "").split())
+
+
+_CAPTION_FONT = None  # loaded on first use by caption_pieces
+
+
+def caption_pieces(text: str) -> list[str]:
+    """
+    Split text into pieces that each fit the HUD's one-line caption whole,
+    measured in pixels with the caption's own font. A silent (typed) reply
+    shows them one after another instead of cutting a sentence off with "...".
+    A single word too long for the line becomes its own piece (and is cut).
+    """
+    global _CAPTION_FONT
+    if _CAPTION_FONT is None:
+        _CAPTION_FONT = _load_fonts()[2]
+    max_w = _CW - 210  # the same width _TextCache gives the caption
+    pieces: list[str] = []
+    line = ""
+    for word in text.split():
+        candidate = f"{line} {word}" if line else word
+        if line and _CAPTION_FONT.getlength(candidate) > max_w:
+            pieces.append(line)
+            line = word
+        else:
+            line = candidate
+    if line:
+        pieces.append(line)
+    return pieces
 
 
 def set_speech(samples: np.ndarray, rate: int) -> None:
@@ -583,9 +626,11 @@ def _active_work_area(user32) -> tuple[int, int, int, int]:
 
 
 # --- the pill -------------------------------------------------------------
-_PW, _PH = 104, 34         # pill size in pixels
+_PW, _PH = 134, 34         # pill size in pixels
 _MIC_X = _PW - 21          # centre of the mic button
-_GEAR_X = _PW - 52         # centre of the settings (gear) button
+_KEYS_X = _PW - 52         # centre of the keyboard (type) button
+_GEAR_X = _PW - 83         # centre of the settings (gear) button
+_BOX_W, _BOX_H = 380, 40   # the text box opened by the keyboard button
 _PILL_POS = Path(__file__).resolve().parents[2] / "data" / "pill.json"
 
 
@@ -613,6 +658,18 @@ def _render_pill(hover: str | None) -> Image.Image:
     d.ellipse((gx - 5.5 * k, cy - 5.5 * k, gx + 5.5 * k, cy + 5.5 * k), fill=gear_ink)
     hole_bg = (24, 74, 98) if hover == "gear" else (13, 16, 24)
     d.ellipse((gx - 2.2 * k, cy - 2.2 * k, gx + 2.2 * k, cy + 2.2 * k), fill=hole_bg)
+    # Middle right: the keyboard button (a key outline, two rows of keys, a space bar).
+    kx = _KEYS_X * k
+    if hover == "keys":
+        d.ellipse((kx - 12 * k, cy - 12 * k, kx + 12 * k, cy + 12 * k), fill=(24, 74, 98))
+    keys_ink = (190, 240, 255) if hover == "keys" else (120, 205, 235)
+    d.rounded_rectangle((kx - 8.5 * k, cy - 5.5 * k, kx + 8.5 * k, cy + 5.5 * k), radius=2 * k,
+                        outline=keys_ink, width=int(1.5 * k))
+    for row, y in enumerate((cy - 2.5 * k, cy + 0.2 * k)):
+        for i in range(4):
+            x = kx - 5.4 * k + i * 3.6 * k + (0.9 * k if row else 0)
+            d.rectangle((x - 0.8 * k, y - 0.7 * k, x + 0.8 * k, y + 0.7 * k), fill=keys_ink)
+    d.line((kx - 3.5 * k, cy + 3 * k, kx + 3.5 * k, cy + 3 * k), fill=keys_ink, width=int(1.4 * k))  # space bar
     # Right: the mic button.
     hover_mic = hover == "mic"
     mx, br = _MIC_X * k, 13 * k
@@ -623,6 +680,23 @@ def _render_pill(hover: str | None) -> Image.Image:
     d.line((mx, cy + 5 * k, mx, cy + 8 * k), fill=ink, width=int(1.5 * k))  # stand
     d.line((mx - 3 * k, cy + 8 * k, mx + 3 * k, cy + 8 * k), fill=ink, width=int(1.5 * k))
     return img.resize((_PW, _PH), Image.Resampling.LANCZOS)
+
+
+def box_position(pill: tuple[int, int], work_area: tuple[int, int, int, int]) -> tuple[int, int]:
+    """
+    Top-left corner for the text box: centred on the pill, 8 px above it,
+    or below it if there is no room above; always inside the work area
+    (the screen minus the taskbar).
+    """
+    px, py = pill
+    left, top, right, bottom = work_area
+    x = px + _PW // 2 - _BOX_W // 2
+    y = py - _BOX_H - 8
+    if y < top:
+        y = py + _PH + 8
+    x = min(max(x, left), right - _BOX_W)
+    y = min(max(y, top), bottom - _BOX_H)
+    return x, y
 
 
 def _load_pill_pos() -> tuple[int, int] | None:
@@ -761,15 +835,79 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         pill_ex = user32.GetWindowLongPtrW(pill_hwnd, GWL_EXSTYLE)
         user32.SetWindowLongPtrW(pill_hwnd, GWL_EXSTYLE, pill_ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
         user32.SetWindowDisplayAffinity(pill_hwnd, 0x00000011)  # hidden from screenshots
-        pill_images = {hover: ImageTk.PhotoImage(_render_pill(hover)) for hover in (None, "mic", "gear")}
+        pill_images = {hover: ImageTk.PhotoImage(_render_pill(hover)) for hover in (None, "mic", "keys", "gear")}
         pill_label = tk.Label(pill, image=pill_images[None], bd=0, bg=key)
         pill_label.pack()
         pill_drag: dict = {"active": False, "dx": 0, "dy": 0, "moved": False}
 
+        # --- the text box (keyboard button) ---------------------------------
+        # A normal window (it must take keyboard focus), borderless, on top,
+        # hidden from screenshots. Made once, then shown and hidden.
+        box = tk.Toplevel(root)
+        box.withdraw()
+        box.overrideredirect(True)
+        box.attributes("-topmost", True)
+        box.configure(bg="#265c78")  # the 1 px frame colour: the pill's cyan rim
+        box_entry = tk.Entry(
+            box, font=("Segoe UI", 12), bd=0, relief="flat", bg="#0d1018", fg="#e6f0ff",
+            insertbackground="#1ac7fa", selectbackground="#185068", highlightthickness=0,
+        )
+        box_entry.pack(fill="both", expand=True, padx=1, pady=1, ipadx=10)
+        box.update_idletasks()
+        box_hwnd = user32.GetAncestor(ctypes.c_void_p(box.winfo_id()), 2) or ctypes.c_void_p(box.winfo_id())
+        user32.SetWindowDisplayAffinity(box_hwnd, 0x00000011)  # hidden from screenshots
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        # "previous": the window you were in before the box took the keyboard.
+        box_state: dict = {"open": False, "previous": None}
+
+        def _close_box(_event=None, give_back: bool = True) -> None:
+            """give_back=False when you closed it by clicking another window: that one keeps the keyboard."""
+            if box_state["open"]:
+                box_state["open"] = False
+                box_entry.delete(0, "end")
+                box.withdraw()
+                # Hand the keyboard back to the window you were in, so a typed
+                # "type my email here" acts on it, and your next keys land there
+                # (without this, focus stayed on the hidden box). Allowed: our
+                # process holds the foreground right now.
+                if give_back and box_state["previous"]:
+                    user32.SetForegroundWindow(box_state["previous"])
+
+        def _open_box() -> None:
+            # The pill never takes focus, so the window in front is still yours.
+            box_state["previous"] = user32.GetForegroundWindow()
+            x, y = box_position((pill_x, pill_y), _active_work_area(user32))
+            box.geometry(f"{_BOX_W}x{_BOX_H}+{x}+{y}")
+            box.deiconify()
+            box.lift()
+            # Windows lets a program take the keyboard only if it got the last
+            # input; it did (your click on the pill), so this focus succeeds.
+            box.focus_force()
+            box_entry.focus_set()
+            box_state["open"] = True
+
+        def _send_box(_event=None) -> None:
+            text = box_entry.get().strip()
+            _close_box()
+            if text and _type_handler is not None:
+                # Off the window thread: the handler hands the text to the listener.
+                threading.Thread(target=_type_handler, args=(text,), daemon=True, name="pill-type").start()
+
+        def _box_focus_out(_event) -> None:
+            # Clicking anywhere else closes the box. Checked a moment later,
+            # because focus briefly moves between the box and its entry.
+            box.after(150, lambda: box_state["open"] and box.focus_get() is None and _close_box(give_back=False))
+
+        box_entry.bind("<Return>", _send_box)
+        box_entry.bind("<Escape>", _close_box)
+        box_entry.bind("<FocusOut>", _box_focus_out)
+
         def _button_at(px: int, py: int) -> str | None:
-            """Which pill button is under the mouse: "mic", "gear" or None (the drag area)."""
+            """Which pill button is under the mouse: "mic", "keys", "gear" or None (the drag area)."""
             if math.hypot(px - _MIC_X, py - _PH / 2) <= 15:
                 return "mic"
+            if math.hypot(px - _KEYS_X, py - _PH / 2) <= 13:
+                return "keys"
             if math.hypot(px - _GEAR_X, py - _PH / 2) <= 13:
                 return "gear"
             return None
@@ -786,6 +924,13 @@ def _run(show_hud: bool, show_pill: bool) -> None:
                 pill_drag["active"] = False
                 if _talk_handler is not None:
                     threading.Thread(target=_talk_handler, daemon=True, name="pill-talk").start()
+                return
+            if button == "keys":
+                pill_drag["active"] = False
+                if box_state["open"]:  # the button toggles the box
+                    _close_box()
+                else:
+                    _open_box()
                 return
             if button == "gear":
                 pill_drag["active"] = False
@@ -824,6 +969,8 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         if pill is None:
             return
         want = not active
+        if active:
+            _close_box()  # a voice request (the hotkey) started: the box goes with the pill
         if want != pill_shown:
             pill.attributes("-alpha", 1.0 if want else 0.0)
             pill_shown = want

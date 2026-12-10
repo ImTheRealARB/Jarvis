@@ -69,6 +69,7 @@ Decided 2026-12-10. Each phase is built, tested, committed, merged into local `m
 ## Phase 7: typed input
 
 - The pill's keyboard button opens a one-line text box. Enter sends. The reply shows in the HUD caption and is spoken unless `JARVIS_QUIET_WHEN_TYPED=true`.
+- Shipped 2026-12-10: the pill is 30 px wider (reactor, gear, keyboard, mic). The box (`indicator.py`) is the only Jarvis window that takes keyboard focus; it opens above the pill (below it if there's no room), is hidden from screenshots, and closes on Enter, Esc, a second click on the button, a click elsewhere, or when a voice request starts. On closing it hands the keyboard back to the window you were in, so "type my email here" acts on that window. Enter puts `("typed", text)` on the listener's queue; `converse(trigger="typed")` answers once, with no voice follow-up, and in on-demand mode never opens the microphone (stop works from the HUD and the hotkey). Quiet mode uses `audio.CaptionSpeaker`: each sentence is split into pieces that fit the caption (measured in pixels with its font) and each is held for its reading time (1 s + 0.27 s a word), with no chimes. Setting `JARVIS_QUIET_WHEN_TYPED` (Settings > Voice). Live: Enter delivered the text, Esc discarded it, focus returned to Calculator, and a real quiet reply showed as six caption pieces.
 
 ## Credits
 

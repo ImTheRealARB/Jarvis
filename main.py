@@ -138,5 +138,6 @@ else:
     listener = Listener()
     # The pill's mic and a left-click on the tray icon: talk, or stop if busy.
     indicator.set_talk_handler(listener.request_talk)
+    indicator.set_type_handler(listener.request_typed)  # Enter in the pill's text box
     tray.set_talk_action(listener.request_talk)
     listener.run()

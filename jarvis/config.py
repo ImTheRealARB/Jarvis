@@ -149,6 +149,10 @@ FOLLOW_UP = os.getenv("JARVIS_FOLLOW_UP", "true").strip().lower() == "true"
 FOLLOW_UP_SECONDS = float(os.getenv("JARVIS_FOLLOW_UP_SECONDS", "4"))
 # The small always-visible pill near the taskbar: click its mic to talk.
 PILL = os.getenv("JARVIS_PILL", "true").strip().lower() == "true"
+# Requests typed into the pill's text box: answer on the HUD only, without
+# speaking (for libraries, meetings, late nights). Off = typed requests are
+# spoken like voice ones.
+QUIET_WHEN_TYPED = os.getenv("JARVIS_QUIET_WHEN_TYPED", "false").strip().lower() == "true"
 if not (HOTKEY or WAKE_WORD or PILL):
     raise SystemExit("JARVIS_HOTKEY, JARVIS_WAKE_WORD and JARVIS_PILL are all off: there is no way to start Jarvis.")
 

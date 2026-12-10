@@ -16,6 +16,7 @@ over an answer), so everything goes through _speaker_lock.
 import queue
 import re
 import threading
+import time
 
 from jarvis import config
 from jarvis.gpu import add_cuda_dlls
@@ -278,3 +279,51 @@ class SentenceSpeaker:
         self._player.join()
         if self._error:
             raise self._error
+
+
+def reading_seconds(text: str) -> float:
+    """
+    How long to leave a piece of a silent reply on the HUD: a moment to
+    notice it plus about 220 words a minute (a comfortable reading pace).
+    """
+    return 1.0 + 0.27 * len(text.split())
+
+
+class CaptionSpeaker:
+    """
+    The silent stand-in for SentenceSpeaker (same say() and finish()), for
+    typed requests with JARVIS_QUIET_WHEN_TYPED on: each sentence appears on
+    the HUD caption, split into pieces that fit the line, each held for its
+    reading time. Holding it is what keeps the HUD up long enough to read;
+    the brain keeps writing meanwhile, exactly as it does while Jarvis talks.
+    """
+
+    _DONE = None  # sentinel: "no more sentences"
+
+    def __init__(self) -> None:
+        self._text: queue.Queue = queue.Queue()
+        self.spoke = False
+        self._shower = threading.Thread(target=self._show, daemon=True, name="caption-speaker")
+        self._shower.start()
+
+    def say(self, sentence: str) -> None:
+        if sentence.strip():
+            self.spoke = True
+            self._text.put(sentence)
+
+    def _show(self) -> None:
+        while (sentence := self._text.get()) is not self._DONE:
+            for piece in indicator.caption_pieces(sentence):
+                if stop.requested():
+                    break  # drop the rest after Stop, like the voice does
+                indicator.set_state("speaking")
+                indicator.set_status("Reply")
+                indicator.set_caption(piece)
+                until = time.monotonic() + reading_seconds(piece)
+                while time.monotonic() < until and not stop.requested():
+                    time.sleep(0.05)
+
+    def finish(self) -> None:
+        """Wait until everything said so far has been shown."""
+        self._text.put(self._DONE)
+        self._shower.join()

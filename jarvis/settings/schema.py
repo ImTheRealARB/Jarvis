@@ -65,6 +65,8 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_TTS_DEVICE", "Voice runs on", "Voice", "choice", "cuda", "cuda is the NVIDIA GPU (fast).",
             ["cuda", "cpu"]),
     Setting("JARVIS_MIC_DEVICE", "Microphone", "Voice", "mic", None),
+    Setting("JARVIS_QUIET_WHEN_TYPED", "Answer typed requests silently", "Voice", "bool", "false",
+            "The reply shows on screen only."),
     # --- Hearing
     Setting("JARVIS_WHISPER_MODEL", "Speech recognition model", "Hearing", "choice", "small.en",
             "Bigger is more accurate and slower.", ["tiny.en", "base.en", "small.en", "medium.en"]),
