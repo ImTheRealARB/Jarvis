@@ -76,3 +76,12 @@ Decided 2026-12-10. Each phase is built, tested, committed, merged into local `m
 - Clicky by Farza, https://github.com/farzaa/clicky, MIT.
 - Nūs Companion by Pranav Desu, https://github.com/potlakai/nus-companion, Apache-2.0. "Nūs" and "Knot" are trademarks and are not used in Jarvis.
 - Hex by Christopher Langton, MIT (the HUD waveform, already credited in `indicator.py`).
+
+## After the roadmap: Amber hand redesign
+
+Shipped 2026-12-10, after phase 7, on the owner's feedback.
+
+- One colour rule for every surface (`jarvis/voice/style.py`): your voice is white, everything Jarvis does is amber, surfaces are dark ink, red only for errors. The cursor, marks, tray and settings window moved from cyan to amber.
+- The HUD keeps the braided dot scope from Hex, in a 536 px ink capsule with up to two lines of text and a round Stop button. Only the dot field is redrawn each frame (about 1 ms).
+- The pill is grip, gear, keyboard and mic; the right-click menu is gone. The typed box is a rounded capsule with a send button that lights up once there is text.
+- An original app icon (`style.mark`, a six-arc dial) is shared by the tray, the typed box and the settings window, including its taskbar button.

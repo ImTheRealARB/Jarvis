@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="jarvis/assets/jarvis.png" alt="Jarvis icon" width="96">
+</p>
+
 <h1 align="center">Jarvis</h1>
 
 <p align="center">
@@ -11,8 +15,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/jarvis-listening.png" alt="Jarvis HUD while listening, showing the live transcript" width="600"><br>
-  <img src="docs/screenshots/jarvis-speaking.png" alt="Jarvis HUD while speaking" width="600">
+  <img src="docs/screenshots/jarvis-listening.png" alt="Jarvis HUD while listening: white dots follow your voice beside the live transcript" width="536"><br>
+  <img src="docs/screenshots/jarvis-thinking.png" alt="Jarvis HUD while working: amber dots, the current step and a timer" width="536"><br>
+  <img src="docs/screenshots/jarvis-speaking.png" alt="Jarvis HUD while speaking the answer" width="536">
 </p>
 
 You hold a key (or click the pill near the taskbar, or turn on the "Jarvis" wake word), Jarvis turns speech into text with Whisper, lets a tool-calling language model do the task, and speaks the answer with Kokoro. Speech recognition and voice run on your machine, and with the wake word off the microphone is closed while Jarvis is idle; only the text request goes to the model. Out of the box it handles timers, reminders, notes, weather, news, market quotes, volume, brightness, media keys, "what's on my screen?" and "where's the save button?" (an amber cursor flies to it). "How do I insert a table?" starts guide mode: the cursor points at each step, Jarvis says one short line, and waits for your own click before the next. "Highlight the plus and equals buttons" draws amber outlines, arrows or numbered steps on screen that fade when you click. Can't talk? The pill's keyboard button opens a text box: type, press Enter, and the reply is spoken, or only shown on screen with `JARVIS_QUIET_WHEN_TYPED=true`. With app control on, "click Save" presses it, and the cursor shows what Jarvis clicks or types into; clicks that would send, buy, pay, delete, post or submit wait for your yes. Optional integrations add Spotify, Obsidian memory, app and browser control, and Gmail, Calendar and Drive through Claude Code.
@@ -49,7 +54,7 @@ python main.py                  # voice assistant, tray icon and reminders
 python main.py --no-voice       # reminders only, no microphone
 ```
 
-Wait for `[voice] ready`, then hold **Right Alt**, ask "what's the weather?", and let go. Double-tap Right Alt to talk hands-free until you tap again; tap it while Jarvis is talking to stop it. You can also click the mic on the pill near the taskbar, or left-click the tray icon. Follow-ups within about 4 seconds need no key. Prefer a wake word? Set `JARVIS_WAKE_WORD=true` and say "Jarvis, what's the weather?". Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`.
+Wait for `[voice] ready`, then hold **Right Alt**, ask "what's the weather?", and let go. Double-tap Right Alt to talk hands-free until you tap again; tap it while Jarvis is talking to stop it. You can also click the mic on the pill near the taskbar (its keyboard button opens a text box, its gear opens Settings), or left-click the tray icon. The pill only shows while Jarvis is idle; turn it off in Settings > App. Follow-ups within about 4 seconds need no key. Prefer a wake word? Set `JARVIS_WAKE_WORD=true` and say "Jarvis, what's the weather?". Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`.
 
 To start Jarvis at login (hidden, restarted if it crashes), run `powershell -ExecutionPolicy Bypass -File install_startup.ps1`; run it again to remove it.
 
