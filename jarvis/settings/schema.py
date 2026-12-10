@@ -64,7 +64,7 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_TTS_SPEED", "Speed", "Voice", "number", "0.95", "1.0 is normal pace.", minimum=0.5, maximum=1.6),
     Setting("JARVIS_TTS_DEVICE", "Voice runs on", "Voice", "choice", "cuda", "cuda is the NVIDIA GPU (fast).",
             ["cuda", "cpu"]),
-    Setting("JARVIS_MIC_DEVICE", "Microphone", "Voice", "mic", None, "Empty uses the Windows default."),
+    Setting("JARVIS_MIC_DEVICE", "Microphone", "Voice", "mic", None),
     # --- Hearing
     Setting("JARVIS_WHISPER_MODEL", "Speech recognition model", "Hearing", "choice", "small.en",
             "Bigger is more accurate and slower.", ["tiny.en", "base.en", "small.en", "medium.en"]),
