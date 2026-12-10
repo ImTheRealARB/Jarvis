@@ -70,6 +70,8 @@ CHUNK = 1280  # 80 ms
 
 # How long to wait for you to START talking after the chime / after a reply.
 START_TIMEOUT_AFTER_WAKE = 5.0
+# Push-to-talk: keep recording this long after the key is released (AUDIT.md M3).
+PTT_TAIL_SECONDS = 0.2
 START_TIMEOUT_FOLLOW_UP = config.FOLLOW_UP_SECONDS
 # How much silence means "you've finished the sentence" (from config, default 0.65 s).
 END_SILENCE_SECONDS = config.END_SILENCE_SECONDS
@@ -132,6 +134,32 @@ def is_paused() -> bool:
     return _paused.is_set()
 
 
+
+def _load_whisper() -> WhisperModel:
+    """
+    Load the speech-to-text model from the local cache, without the internet.
+
+    By default faster-whisper asks Hugging Face on EVERY start whether the
+    model changed. At login the network is often not up yet, and one failed
+    check once crashed Jarvis at startup. `local_files_only=True` reads the
+    copy already on disk (and loads about twice as fast). Only when the model
+    has never been downloaded (a fresh install) do we fetch it, once, and say
+    so; after that every start is offline.
+    """
+    compute = "float16" if config.WHISPER_DEVICE == "cuda" else "int8"
+    try:
+        return WhisperModel(
+            config.WHISPER_MODEL,
+            device=config.WHISPER_DEVICE,
+            compute_type=compute,
+            local_files_only=True,
+        )
+    except FileNotFoundError:
+        # huggingface_hub's LocalEntryNotFoundError is a FileNotFoundError:
+        # the model is not cached yet. Download it this one time.
+        print(f"[voice] Whisper {config.WHISPER_MODEL} is not downloaded yet; downloading it once...")
+        return WhisperModel(config.WHISPER_MODEL, device=config.WHISPER_DEVICE, compute_type=compute)
+
 class Listener:
     def __init__(self) -> None:
         self.wake = None
@@ -147,8 +175,7 @@ class Listener:
         self._busy = False
 
         print(f"[voice] loading Whisper {config.WHISPER_MODEL} on {config.WHISPER_DEVICE}...")
-        compute = "float16" if config.WHISPER_DEVICE == "cuda" else "int8"
-        self.whisper = WhisperModel(config.WHISPER_MODEL, device=config.WHISPER_DEVICE, compute_type=compute)
+        self.whisper = _load_whisper()
 
         # Bounded queue (~20 s max audio) prevents unbounded RAM growth if the
         # consumer ever pauses temporarily.
@@ -332,6 +359,15 @@ class Listener:
                 locked = True
                 indicator.set_status("Hands-free")
             elif event == "send":
+                # Keep listening a moment after the key comes up. People let go
+                # as they finish the last word, and the mic's newest ~80 ms
+                # block is not delivered yet, so stopping at once could clip it.
+                tail_end = time.monotonic() + PTT_TAIL_SECONDS
+                while (left := tail_end - time.monotonic()) > 0:
+                    try:
+                        chunks.append(self.frames.get(timeout=left))
+                    except queue.Empty:
+                        break
                 break
             elif event == "cancel":
                 print("[voice] push-to-talk: short tap, nothing sent")
@@ -540,6 +576,10 @@ class Listener:
             pointer.release()  # also after an error mid-answer
             indicator.set_state("idle")
             indicator.set_caption("")
+            # A Stop ends THIS conversation only. Left set, the flag would also
+            # silence the next alarm or reminder (audio.play returns at once
+            # while it is set), hours later, with only a toast to show for it.
+            stop.clear()
         if not stopped and not quiet:
             audio.play(audio.DONE_CHIME, interruptible=False)
 
@@ -588,7 +628,13 @@ class Listener:
                     self._last_frame_at = time.monotonic()
                     self.converse(trigger=event)
             except (sd.PortAudioError, RuntimeError) as e:
-                print(f"[voice] microphone problem: {e}")
+                # "audio", not "microphone": since the speaker's own errors are
+                # now reported too (audio.SentenceSpeaker), either can land here.
+                print(f"[voice] audio problem: {e}")
+                # The mic stream is closed here, so it is safe to re-scan the
+                # devices: a mic or speaker plugged in or out since startup is
+                # picked up by the next press, with no restart.
+                audio.reset_devices()
                 audio.play(audio.ERROR_CHIME, interruptible=False)
             except Exception as e:  # keep running even if one turn fails
                 print(f"[voice] conversation failed: {e}")
@@ -693,3 +739,6 @@ class Listener:
             except (sd.PortAudioError, RuntimeError) as e:
                 print(f"[voice] microphone stream stalled/disconnected ({e}), reopening...")
                 time.sleep(1.0)
+                # Re-scan before reopening (the stream is closed now), so a mic
+                # plugged in or out since startup is used instead of failing.
+                audio.reset_devices()

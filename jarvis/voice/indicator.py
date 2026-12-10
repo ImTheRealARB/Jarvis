@@ -802,6 +802,13 @@ def _load_pill_pos() -> tuple[int, int] | None:
         data = json.loads(_PILL_POS.read_text(encoding="utf-8"))
         return int(data["x"]), int(data["y"])
     except FileNotFoundError:
+        return None  # never dragged: use the default spot above the taskbar
+    except (ValueError, KeyError, TypeError) as e:
+        # A damaged file (half-written, edited by hand) used to kill the whole
+        # HUD thread at startup: no HUD, no pill. A saved position is only a
+        # convenience, so say so in the log and use the default spot; the
+        # next drag writes a good file over it.
+        print(f"[hud] ignoring damaged {_PILL_POS.name} ({e}); using the default pill position")
         return None
 
 
@@ -867,6 +874,7 @@ def _run(show_hud: bool, show_pill: bool) -> None:
     alpha = 0.0
     last = time.monotonic()
     was_active = False
+    hidden = False  # True once the HUD has faded out and been parked (idle)
     custom_pos: tuple[int, int] | None = None
     hover_stop = False
     drag_state: dict = {"active": False, "dx": 0, "dy": 0}
@@ -1115,7 +1123,7 @@ def _run(show_hud: bool, show_pill: bool) -> None:
     label_w.bind("<Double-Button-1>", _on_double_click)
 
     def tick() -> None:
-        nonlocal base, core, alpha, last, was_active, anchor_x, anchor_y, scope
+        nonlocal base, core, alpha, last, was_active, anchor_x, anchor_y, scope, hidden
         now = time.monotonic()
         dt, last = now - last, now
         cur_state, status_txt, caption_txt, think_t0 = _snapshot_hud()
@@ -1133,10 +1141,17 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         target_alpha = 1.0 if active else 0.0
         alpha += (target_alpha - alpha) * min(1.0, dt / 0.14)
         if not active and alpha < 0.02:
-            root.attributes("-alpha", 0.0)
-            scope = Scope()  # next time the grid unfolds from the middle again
+            # Park the HUD ONCE when it finishes fading out. This idle branch
+            # runs 10 times a second all day, so it does nothing else: setting
+            # the window alpha and building a new Scope every tick was the only
+            # Python work Jarvis did while idle.
+            if not hidden:
+                root.attributes("-alpha", 0.0)
+                scope = Scope()  # next time the grid unfolds from the middle again
+                hidden = True
             root.after(100, tick)
             return
+        hidden = False
         root.attributes("-alpha", alpha)
 
         # Ease the dots' colours toward the state's colours over about 0.2 s,

@@ -57,12 +57,35 @@ _RESTART_AFTER = 15
 
 
 def _kill_tree(pid: int) -> None:
+    # Each process is killed on its own, so one that already exited or that
+    # Windows refuses does not leave the rest of the tree running.
     try:
         parent = psutil.Process(pid)
-        for proc in parent.children(recursive=True) + [parent]:
-            proc.kill()
+        family = parent.children(recursive=True) + [parent]
     except psutil.Error:
-        pass
+        return
+    for proc in family:
+        try:
+            proc.kill()
+        except psutil.Error:
+            pass
+
+
+# Claude Code's own error output (login expired, quota, crash) goes here,
+# instead of being thrown away, so a failure can say WHY.
+_ERR_LOG = config.DATA_DIR / "claude.log"
+
+
+def _tail(path, start: int, lines: int = 5) -> str:
+    """The last few non-empty lines written to `path` after byte `start`."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            f.seek(start)
+            text = f.read()
+    except OSError:
+        return ""
+    kept = [line.strip() for line in text.splitlines() if line.strip()]
+    return " | ".join(kept[-lines:])
 
 
 class _ClaudeSession:
@@ -73,10 +96,16 @@ class _ClaudeSession:
         self._process = None
         self._events: queue.Queue = queue.Queue()
         self._requests = 0
+        self._errlog = None  # the open data/claude.log while a process runs
+        self._err_start = 0
 
     def _start(self) -> None:
         env = dict(os.environ)
         env.pop("CLAUDE_CODE_DESKTOP_APP_VERSION", None)
+        self._errlog = open(_ERR_LOG, "a", encoding="utf-8")
+        self._errlog.write(f"--- connector session started {datetime.now():%Y-%m-%d %H:%M:%S}\n")
+        self._errlog.flush()
+        self._err_start = self._errlog.tell()  # only this session's lines go in error messages
         self._process = subprocess.Popen(
             [
                 _EXE, "-p", "--model", "haiku",
@@ -89,7 +118,7 @@ class _ClaudeSession:
             ],
             cwd=config.DATA_DIR,
             env=env,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._errlog,
             text=True, encoding="utf-8",
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -111,6 +140,9 @@ class _ClaudeSession:
         if self._process and self._process.poll() is None:
             _kill_tree(self._process.pid)
         self._process = None
+        if self._errlog:
+            self._errlog.close()
+            self._errlog = None
 
     def _send(self, payload: str) -> None:
         try:
@@ -150,7 +182,11 @@ class _ClaudeSession:
                     continue
                 if event is None:
                     self._stop()
-                    raise RuntimeError("the Claude Code process ended unexpectedly")
+                    why = _tail(_ERR_LOG, self._err_start)
+                    raise RuntimeError(
+                        "the Claude Code process ended unexpectedly"
+                        + (f": {why}" if why else " (no error output; see data/claude.log)")
+                    )
                 if event.get("type") == "assistant":
                     for part in event["message"].get("content", []):
                         if part.get("type") == "tool_use":

@@ -19,10 +19,15 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 
-from jarvis import config
-
-LOG_PATH = config.DATA_DIR / "jarvis.log"
+# The log path is built from this file's own folder, NOT from jarvis.config:
+# importing config can fail (a missing .env key), and under pythonw (the login
+# task) there is no window, so that failure must land in the log to be seen.
+# config.DATA_DIR is the same folder (project root / "data").
+DATA_DIR = Path(__file__).resolve().parent / "data"
+DATA_DIR.mkdir(exist_ok=True)
+LOG_PATH = DATA_DIR / "jarvis.log"
 # When the log passes this size it is renamed to jarvis.log.1 (replacing the
 # older one) and a fresh log starts, so it never grows without limit.
 LOG_MAX_BYTES = 5 * 1024 * 1024
@@ -43,8 +48,47 @@ if ctypes.windll.kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
     sys.exit(1)
 
 # --- log file ---------------------------------------------------------------
-if LOG_PATH.exists() and LOG_PATH.stat().st_size > LOG_MAX_BYTES:
-    os.replace(LOG_PATH, LOG_PATH.with_name("jarvis.log.1"))
+class _RotatingLog:
+    """
+    data/jarvis.log that rotates itself WHILE Jarvis runs, not only at start.
+
+    Jarvis can run for weeks without a restart, so checking the size only at
+    startup let the log grow without limit. After each write we compare the
+    file's size (f.tell(), which costs nothing) with LOG_MAX_BYTES; past it,
+    the file becomes jarvis.log.1 (replacing the older one) and a new
+    jarvis.log starts. Both stdout and stderr write through this one object,
+    and its lock keeps a rotation from cutting a line in half.
+    """
+
+    def __init__(self, path: Path, max_bytes: int):
+        self.path, self.max_bytes = path, max_bytes
+        self._lock = threading.Lock()
+        self.f = open(path, "a", encoding="utf-8", buffering=1)
+        self._limit = max_bytes  # rotate when the file passes this size
+        self._rotate_if_full()
+
+    def _rotate_if_full(self) -> None:
+        if self.f.tell() <= self._limit:
+            return
+        self.f.close()
+        try:
+            os.replace(self.path, self.path.with_name("jarvis.log.1"))
+            self._limit = self.max_bytes
+        except OSError:
+            # Another program holds the old log open (Windows refuses the
+            # rename). Keep writing to the same file and try again after
+            # another 1 MB, rather than on every single line.
+            self._limit += 1024 * 1024
+        self.f = open(self.path, "a", encoding="utf-8", buffering=1)
+
+    def write(self, text: str) -> None:
+        with self._lock:
+            self.f.write(text)
+            self._rotate_if_full()
+
+    def flush(self) -> None:
+        with self._lock:
+            self.f.flush()
 
 
 class _Tee:
@@ -87,10 +131,24 @@ class _Tee:
             self.log.flush()
 
 
-log = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+log = _RotatingLog(LOG_PATH, LOG_MAX_BYTES)
 # Under pythonw.exe (no window) sys.stdout is None; _Tee handles that.
+_HAS_CONSOLE = sys.stdout is not None  # False under pythonw.exe
 sys.stdout = _Tee(sys.stdout, log)
 sys.stderr = _Tee(sys.stderr, log)
+
+# Only now, with the log in place, read the settings.
+try:
+    from jarvis import config  # noqa: E402
+except SystemExit as error:
+    # config raises SystemExit("Missing required setting ...") for a bad .env.
+    # Write it to the log, and with no console also show it in a message box,
+    # so Jarvis never just vanishes at login without saying why.
+    print(f"[jarvis] cannot start: {error}")
+    if not _HAS_CONSOLE:
+        _MB_ICONERROR = 0x10
+        ctypes.windll.user32.MessageBoxW(None, f"Jarvis cannot start.\n\n{error}", "Jarvis", _MB_ICONERROR)
+    raise
 
 parser = argparse.ArgumentParser(description="Jarvis")
 parser.add_argument("--server", action="store_true", help="also run the web API (server.py)")

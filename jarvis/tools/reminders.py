@@ -174,6 +174,10 @@ def _loop() -> None:
                 _fire(item, missed=first_pass and late)
             except Exception as e:
                 print(f"[reminders] failed to announce {item}: {e}")
+            finally:
+                # A Stop pressed during this announcement ends this announcement
+                # only; the next reminder must still make a sound.
+                stop.clear()
         first_pass = False
         time.sleep(1)
 

@@ -283,6 +283,45 @@ def _split_sentences(buffer: str) -> tuple[list[str], str]:
     return sentences, buffer[start:]
 
 
+def _open_stream(**request):
+    """
+    Send the request and wait for the model to START answering, but give up
+    at once if Stop is pressed meanwhile. Returns the stream, or None on Stop.
+
+    Why a thread: create() blocks until the server sends its first bytes
+    (1.4 to 2.3 s normally, minutes on a stalled network, with retries), and
+    a blocked call cannot check the Stop flag. So create() runs in a helper
+    thread while this one checks Stop every 50 ms, the same way tools run.
+    A request given up on is closed as soon as it does connect, so it never
+    holds a connection open or gets read by anyone.
+    """
+    box: dict = {}
+    connected = threading.Event()
+    abandoned = threading.Event()
+
+    def connect() -> None:
+        try:
+            box["stream"] = _client.chat.completions.create(**request)
+        except BaseException as e:  # handed back to the caller below
+            box["error"] = e
+        connected.set()
+        if abandoned.is_set() and "stream" in box:
+            box["stream"].close()
+
+    threading.Thread(target=connect, daemon=True, name="model-connect").start()
+    while not connected.wait(0.05):
+        if stop.requested():
+            abandoned.set()
+            # If it connected in the same instant, close it here instead
+            # (closing twice is harmless).
+            if connected.is_set() and "stream" in box:
+                box["stream"].close()
+            return None
+    if "error" in box:
+        raise box["error"]
+    return box["stream"]
+
+
 def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> dict | None:
     """
     One request to the model, STREAMED: the reply arrives word by word.
@@ -297,7 +336,7 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> 
     """
     extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
     started = time.monotonic()
-    stream = _client.chat.completions.create(
+    stream = _open_stream(
         model=config.JARVIS_MODEL,
         messages=messages,
         tools=tools,
@@ -307,6 +346,8 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> 
         extra_headers={"x-opencode-session": session_id},
         **extra,
     )
+    if stream is None:
+        return None  # Stop pressed while waiting for the model to start answering
     text, reasoning, pending = "", "", ""
     calls: dict[int, dict] = {}  # tool calls arrive in pieces, keyed by index
     try:

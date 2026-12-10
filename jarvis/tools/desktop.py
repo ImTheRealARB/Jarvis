@@ -74,12 +74,20 @@ _user32.keybd_event.restype = None
 
 
 def _kill_tree(pid: int) -> None:
+    # Kill the helper and everything it started. A child can exit between the
+    # listing and the kill (NoSuchProcess), and Windows can refuse a process
+    # that is already shutting down (AccessDenied); neither should crash the
+    # tool that asked for the kill, so each process is handled on its own.
     try:
         parent = psutil.Process(pid)
-        for process in parent.children(recursive=True) + [parent]:
+        family = parent.children(recursive=True) + [parent]
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return
+    for process in family:
+        try:
             process.kill()
-    except psutil.NoSuchProcess:
-        pass
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
 
 
 def _run(exe: str, args: list[str], timeout_s: float = 90.0) -> str:
@@ -96,15 +104,27 @@ def _run(exe: str, args: list[str], timeout_s: float = 90.0) -> str:
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     deadline = time.monotonic() + timeout_s
-    while process.poll() is None:
+    while True:
+        # communicate() READS the pipes while it waits. The old loop only
+        # polled for exit and read afterwards: a Windows pipe holds about
+        # 4 KB, so a bigger snapshot made agent-desktop block on a full pipe
+        # while we blocked waiting for it to exit, a deadlock that always
+        # ended in the 90 s timeout. A short timeout keeps the Stop check
+        # responsive; communicate() can be called again after TimeoutExpired
+        # and keeps what it has read so far.
+        try:
+            stdout, stderr = process.communicate(timeout=0.1)
+            break
+        except subprocess.TimeoutExpired:
+            pass
         if stop.requested():
             _kill_tree(process.pid)
+            process.communicate()  # reap the killed process and close its pipes
             return "Stopped by the user."
         if time.monotonic() > deadline:
             _kill_tree(process.pid)
+            process.communicate()
             raise RuntimeError(f"agent-desktop timed out after {timeout_s:.0f} s.")
-        time.sleep(0.1)
-    stdout, stderr = process.communicate()
     output = (stdout or "") + (stderr or "")
     return output[:_MAX_OUTPUT_CHARS]
 

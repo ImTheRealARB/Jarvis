@@ -65,12 +65,19 @@ def _run_job(job_id: int) -> None:
 
 def _kill_tree(pid: int) -> None:
     """End a process and everything it started (claude runs through cmd.exe)."""
+    # Each process is killed on its own: one that already exited
+    # (NoSuchProcess) or that Windows refuses (AccessDenied) must not stop the
+    # rest of the tree from being killed, or crash the caller.
     try:
         parent = psutil.Process(pid)
-        for process in parent.children(recursive=True) + [parent]:
+        family = parent.children(recursive=True) + [parent]
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return
+    for process in family:
+        try:
             process.kill()
-    except psutil.NoSuchProcess:
-        pass
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
 
 
 def claude_code_stop(job_id: int | None = None) -> str:

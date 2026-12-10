@@ -89,8 +89,11 @@ async def _reset_connection() -> None:
         _server_task = None
 
 
-def _run_once(code: str, timeout_s: float) -> str:
+def _connect() -> None:
     asyncio.run_coroutine_threadsafe(_ensure_connected(), _loop).result(timeout=30)
+
+
+def _run_once(code: str, timeout_s: float) -> str:
     reply: concurrent.futures.Future = concurrent.futures.Future()
     _loop.call_soon_threadsafe(_requests.put_nowait, (code, int(timeout_s * 1000), reply))
     result = reply.result(timeout=timeout_s + 15)
@@ -104,15 +107,31 @@ def _run_once(code: str, timeout_s: float) -> str:
 
 
 def _execute(code: str, timeout_s: float = 45) -> str:
-    """Run one Browse script; reconnect once on transport death before failing."""
+    """
+    Run one Browse script. Only CONNECTING is retried, never the script.
+
+    Once a script has been sent we cannot tell whether it ran: a timeout or
+    a dropped connection can happen after it already clicked or typed
+    something. Running it again could click "Send" twice, so a failure
+    after sending is reported to the model instead of retried.
+    """
+    try:
+        _connect()
+    except Exception as first_err:  # nothing was sent yet: safe to retry
+        print(f"[browse] connection hiccup ({first_err}), reconnecting once...")
+        asyncio.run_coroutine_threadsafe(_reset_connection(), _loop).result(timeout=10)
+        _connect()
     try:
         return _run_once(code, timeout_s)
     except RuntimeError:
         raise  # real JS or Browse tool error: report straight to the model
-    except Exception as first_err:
-        print(f"[browse] connection hiccup ({first_err}), reconnecting once...")
+    except Exception as e:  # timeout or the connection died mid-script
+        # Drop the connection so the NEXT call starts fresh, but do not re-run.
         asyncio.run_coroutine_threadsafe(_reset_connection(), _loop).result(timeout=10)
-        return _run_once(code, timeout_s)
+        raise RuntimeError(
+            f"Browse stopped answering while the script ran ({type(e).__name__}: {e}). "
+            "It may have run part way, so it was not run again. Check the page before retrying."
+        ) from e
 
 
 def warm_up() -> None:
