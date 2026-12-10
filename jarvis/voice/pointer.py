@@ -1,5 +1,5 @@
 """
-pointer.py: Jarvis's ghost cursor. A small cyan arrow with a label flies
+pointer.py: Jarvis's ghost cursor. A small amber arrow with a label flies
 to a spot on the screen to show you where something is ("where's the save
 button?"). It never moves or clicks your real mouse.
 
@@ -54,10 +54,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from jarvis import stop
-from jarvis.voice import marks
+from jarvis.voice import marks, style
 
-# Matches the HUD's "listening" cyan (indicator._PALETTE).
-CYAN = (26, 199, 250)
+# The arrow is amber: everything Jarvis does on screen is amber (style.py).
+AMBER = style.AMBER
 FRAME_SECONDS = 1 / 120  # animation step while moving or fading
 FADE_IN_SECONDS = 0.12
 FADE_OUT_SECONDS = 0.3
@@ -174,11 +174,11 @@ def render(label: str, scale: float, flip_x: bool = False, flip_y: bool = False)
     image = Image.alpha_composite(image, shadow.filter(ImageFilter.GaussianBlur(2.5 * k)))
 
     draw = ImageDraw.Draw(image)
-    draw.polygon(arrow, fill=CYAN + (255,), outline=(255, 255, 255, 255), width=max(1, round(1.4 * k)))
-    draw.rounded_rectangle(
-        (bubble[0], bubble[1], bubble[0] + bubble_w, bubble[1] + bubble_h),
-        radius=8 * k, fill=(10, 16, 26, 238), outline=CYAN + (200,), width=max(1, round(1 * k)),
-    )
+    # Ink edge (not white) round the amber arrow: it keeps the arrow readable on
+    # white pages, and white-edged arrows look like the real Windows cursor.
+    draw.polygon(arrow, fill=AMBER + (255,), outline=style.INK + (255,), width=max(1, round(1.6 * k)))
+    style.chip(draw, (bubble[0], bubble[1], bubble[0] + bubble_w, bubble[1] + bubble_h),
+               radius=8 * k, bar=style.CHIP_BAR * k)
     # getbbox's top is the gap above the tallest letter; subtract it so the text sits centred.
     draw.text((bubble[0] + pad_x, bubble[1] + pad_y - ascent_top), label, font=font, fill=(240, 248, 255, 255))
 

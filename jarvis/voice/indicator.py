@@ -1,26 +1,23 @@
 """
-indicator.py: Jarvis's flagship on-screen HUD capsule with a live waveform.
+indicator.py: Jarvis's on-screen HUD capsule, the idle pill and the typed-input box.
 
-The waveform simulation is a port of Hex's "dot scope"
-(github.com/anomalyco/hex, src/rune_hud/dot_scope/scope.rs, MIT licence,
-Copyright (c) 2026 Christopher Langton; the licence allows copying with this
-notice).
-
-How it renders cleanly on Windows:
-- Each frame is composed in numpy as a smooth 640x126 anti-aliased image
-  (smoked obsidian glass capsule, dual-ring Arc Reactor, 55x11 phosphor
-  dot-scope, live telemetry header + elapsed timer, interactive STOP pill,
-  and live caption bar), then displayed via PIL ImageTk.PhotoImage on a
-  borderless tkinter window with colour-key transparency (#010203).
+The HUD (Amber hand design, 2026-12-10; colours in style.py):
+- A 440 px ink capsule above the taskbar while Jarvis is busy: one live
+  waveform line (white = your voice, amber = Jarvis) and at most two lines
+  of text that say the one thing that matters in that state (see layout_text).
+- Drawn with Pillow: the capsule, Stop button and text are drawn once and
+  cached; each frame redraws only the line, then shows it via
+  ImageTk.PhotoImage on a borderless tkinter window with colour-key
+  transparency (#010203).
 - Hidden from screenshots (WDA_EXCLUDEFROMCAPTURE) and non-activating
   (WS_EX_NOACTIVATE), so it never steals focus or photobombs look_at_screen.
-- Interactive: click STOP or the reactor to halt Jarvis, drag anywhere else
+- Interactive: click the round Stop button to halt Jarvis, drag anywhere else
   to reposition, double-click to re-center above the active monitor's taskbar.
 
 The pill: while Jarvis is idle (and the HUD is hidden) a small capsule sits
 near the taskbar. Click its mic to talk (or to stop Jarvis if it is busy),
-its keyboard to type a request, its gear to open Settings; drag the rest of
-it to move it. Its position is saved in data/pill.json.
+its keyboard to type a request; right-click it for Settings; drag its grip
+(or anywhere that is not a button) to move it. Its position is saved in data/pill.json.
 It lives in this same window thread as a second (Toplevel) window.
 
 The text box (phase 7): the keyboard button opens a one-line box just above
@@ -31,6 +28,7 @@ hotkey keeps meaning voice: if a voice request starts, the box closes.
 """
 
 import ctypes
+import functools
 import json
 import math
 import threading
@@ -41,6 +39,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from jarvis import stop
+from jarvis.voice import style
 
 TAU = 2 * math.pi
 
@@ -102,34 +101,6 @@ def set_caption(text: str) -> None:
         _caption_text = " ".join((text or "").split())
 
 
-_CAPTION_FONT = None  # loaded on first use by caption_pieces
-
-
-def caption_pieces(text: str) -> list[str]:
-    """
-    Split text into pieces that each fit the HUD's one-line caption whole,
-    measured in pixels with the caption's own font. A silent (typed) reply
-    shows them one after another instead of cutting a sentence off with "...".
-    A single word too long for the line becomes its own piece (and is cut).
-    """
-    global _CAPTION_FONT
-    if _CAPTION_FONT is None:
-        _CAPTION_FONT = _load_fonts()[2]
-    max_w = _CW - 210  # the same width _TextCache gives the caption
-    pieces: list[str] = []
-    line = ""
-    for word in text.split():
-        candidate = f"{line} {word}" if line else word
-        if line and _CAPTION_FONT.getlength(candidate) > max_w:
-            pieces.append(line)
-            line = word
-        else:
-            line = candidate
-    if line:
-        pieces.append(line)
-    return pieces
-
-
 def set_speech(samples: np.ndarray, rate: int) -> None:
     """Precompute a 30 ms loudness envelope just before audio playback begins."""
     global _speech
@@ -164,177 +135,11 @@ def _snapshot_hud() -> tuple[str, str, str, float | None]:
         return state, _status_text, _caption_text, _thinking_started
 
 
-# --- the simulation (ported from Hex's scope.rs) -----------------------------
-STEP = 1 / 240  # simulation sub-step (s)
-HISTORY = 512
-SUB = 3
-SPEEDS = np.array([0.8, 1.25, 1.85, 2.6])
-BASE = np.array([0.55, 0.42, 0.3, 0.2])
-SPATIAL = np.array([1.4, 2.4, 3.8, 5.6])
-COLUMNS, ROWS = 55, 11
-SPACING = 2.6
-HELIX_CYCLES = 1.6
-RESPONSE, RELEASE = 6.5, 0.15
-HISTORY_SPEED = 150.0
-PHOSPHOR_HEAD, PHOSPHOR_TAIL = 0.15, 0.6
-ENTER = 0.40
-
-# Colours as (base, core): base for the fading tail/aura, core for hot highlights.
-_PALETTE = {
-    "listening": (np.array([0.10, 0.78, 0.98], np.float32), np.array([0.58, 0.95, 1.00], np.float32)),
-    "thinking": (np.array([0.52, 0.40, 1.00], np.float32), np.array([0.82, 0.74, 1.00], np.float32)),
-    "speaking": (np.array([1.00, 0.62, 0.12], np.float32), np.array([1.00, 0.87, 0.50], np.float32)),
-    "stopped": (np.array([0.94, 0.24, 0.30], np.float32), np.array([1.00, 0.62, 0.65], np.float32)),
-    "error": (np.array([0.95, 0.32, 0.18], np.float32), np.array([1.00, 0.68, 0.50], np.float32)),
-}
-_PLATE_TOP = np.array([16, 20, 30], np.float32) / 255.0
-_PLATE_BOT = np.array([9, 11, 17], np.float32) / 255.0
-_GRID = 0.065
-
-
-def _smoothstep(a, b, x):
-    t = np.clip((x - a) / (b - a), 0.0, 1.0)
-    return t * t * (3 - 2 * t)
-
-
-class _Voice:
-    """Smooths raw loudness; 'energy' builds up while you keep talking."""
-
-    def __init__(self):
-        self.level = self.reservoir = self.energy = 0.0
-
-    def step(self, raw: float, h: float) -> None:
-        tau = 0.035 if raw > self.level else 0.095
-        self.level += (raw - self.level) * (1 - math.exp(-h / tau))
-        self.reservoir += (1.75 * self.level**2 - self.reservoir / 1.8) * h
-        self.energy = 1 - math.exp(-self.reservoir * 1.45)
-
-
-class _Trace:
-    """One of the two braided traces, with a memory of past loudness."""
-
-    def __init__(self, phases):
-        self.envelope = self.amplitude = self.velocity = 0.0
-        self.phases = np.array(phases, dtype=float)
-        self.history = np.zeros((HISTORY, 5))
-        self.head = 0
-
-    def tick(self, voice: _Voice, live: float, h: float) -> None:
-        tau = 0.022 if voice.level > self.envelope else RELEASE
-        self.envelope += (voice.level - self.envelope) * (1 - math.exp(-h / tau))
-        w, z = TAU * RESPONSE, 0.52
-        self.velocity += (-w * w * (self.amplitude - self.envelope) - 2 * z * w * self.velocity) * h
-        self.amplitude += self.velocity * h
-        go = 0.6 + 1.1 * min(self.envelope * 1.6, 1.0)
-        self.phases = (self.phases + h * TAU * SPEEDS * go) % TAU
-        amp = max(self.amplitude, 0.0) * live
-        emphasis = 0.35 + 0.65 * min(voice.level / (voice.level + 0.06), 2.0)
-        self.history[self.head, 0] = amp
-        self.history[self.head, 1:] = amp * BASE * emphasis
-        self.head = (self.head + 1) % HISTORY
-
-    def past(self, delays: np.ndarray) -> np.ndarray:
-        d = np.minimum(delays / STEP, HISTORY - 2)
-        i = np.floor(d).astype(int)
-        k = (d - i)[:, None]
-        a = (self.head - 1 - i) % HISTORY
-        b = (a - 1) % HISTORY
-        return self.history[a] * (1 - k) + self.history[b] * k
-
-
-class Scope:
-    def __init__(self):
-        self.voices = [_Voice(), _Voice()]
-        self.traces = [_Trace([0.0, 1.3, 2.1, 4.0]), _Trace([3.1, 0.4, 5.0, 1.7])]
-        self.carrier = self.time = 0.0
-        self.live = 0.0
-        self.shown_for = 0.0
-        samples = (COLUMNS - 1) * SUB + 1
-        self.x = (np.arange(samples) / SUB - (COLUMNS - 1) / 2) * SPACING
-        self.width = (COLUMNS - 1) * SPACING + 6
-        self.head = np.zeros((2, ROWS, COLUMNS))
-        self.tail = np.zeros((2, ROWS, COLUMNS))
-        cols = np.arange(COLUMNS)
-        offsets = np.arange(-3 * SUB, 3 * SUB + 1)
-        self.window = np.clip(cols[:, None] * SUB + offsets[None, :], 0, samples - 1)
-        self._sx = self.window / SUB
-        self._dxs = cols[:, None] - self._sx
-        self._rows = np.arange(ROWS)[:, None, None]
-        self._win_rows = self.window[None].repeat(ROWS, 0)
-
-    def advance(self, dt: float, level: float) -> None:
-        for _ in range(max(1, round(min(dt, 0.25) / STEP))):
-            self.voices[0].step(level, STEP)
-            self.voices[1].step(level * 0.85, STEP)
-            self.live += (1 - self.live) * (1 - math.exp(-STEP / 0.55))
-            for trace, voice in zip(self.traces, self.voices):
-                trace.tick(voice, self.live, STEP)
-            energy = max(v.energy for v in self.voices)
-            self.carrier = (self.carrier + STEP * TAU * (0.14 + 0.22 * energy)) % TAU
-            self.time += STEP
-        self.shown_for += dt
-
-    def dots(self, dt: float, pulse: bool) -> tuple[np.ndarray, np.ndarray]:
-        x, hw = self.x, self.width / 2
-        mid = (ROWS - 1) / 2
-        half = mid - 0.55
-        xn = (x + hw) / self.width
-        ends = np.minimum(_smoothstep(-hw + 3, -hw + 17, x), _smoothstep(-hw + 3, -hw + 17, -x))
-        reach = 1 - 0.8 * _smoothstep(14, hw, np.abs(x))
-        unfold = _smoothstep(0, 1, self.shown_for / ENTER)
-        open_mask = (np.abs(x) <= hw * unfold + 1e-6).astype(float)
-        breath = 0.5 + 0.5 * math.sin(self.time * TAU / 5.5)
-        rest = (0.55 + 0.35 * breath) * (0.4 + 0.6 * self.live)
-
-        work = np.zeros_like(x)
-        if pulse:
-            period, speed = 0.9, hw / 0.8
-            age = self.time % period
-            while age * speed < hw + 12:
-                fade = 1 - 0.6 * _smoothstep(0.3 * hw, hw, age * speed)
-                work += np.exp(-(((np.abs(x) - age * speed) / 6) ** 2)) * fade
-                age += period
-            work = np.minimum(work, 1.0)
-
-        ys, bright = [], []
-        for k, trace in enumerate(self.traces):
-            sign = 1 if k == 0 else -1
-            past = trace.past(np.abs(x) / HISTORY_SPEED)
-            a = past[:, 0]
-            spread = (past[:, 1:] * np.sin(TAU * SPATIAL[None, :] * xn[:, None] - trace.phases[None, :])).sum(1)
-            swell = 1.3 + 1.6 * work if pulse else 0.0
-            helix = (rest + swell + half * 0.8 * a * reach) * np.sin(TAU * HELIX_CYCLES * xn - self.carrier)
-            y = half * np.tanh((helix + half * 0.9 * spread * reach) / half) * ends * open_mask
-            b = (0.3 + 0.7 * np.minimum(a * 1.8, 1)) * (0.45 + 0.55 * ends) * open_mask
-            if pulse:
-                b = np.maximum(b, (0.45 + 0.6 * work) * open_mask)
-            slope = np.gradient(mid - sign * y) * SUB
-            b = b * (0.45 + 0.55 / np.sqrt(1 + 0.22 * slope * slope))
-            ys.append(mid - sign * y)
-            bright.append(b)
-
-        head_keep = math.exp(-dt / PHOSPHOR_HEAD)
-        tail_keep = math.exp(-dt / PHOSPHOR_TAIL)
-        lit, now, total = [], 0.0, 0.0
-        for k in range(2):
-            sy = ys[k][self.window]
-            d2 = self._dxs[None] ** 2 + (self._rows - sy[None]) ** 2
-            nearest = d2.argmin(axis=2)
-            best = np.take_along_axis(d2, nearest[..., None], 2)[..., 0]
-            brightness = bright[k][np.take_along_axis(self._win_rows, nearest[..., None], 2)[..., 0]]
-            on_beam = np.exp(-best / 0.25)
-            instant = np.minimum(on_beam + 0.5 * np.exp(-np.sqrt(best) / 0.8), 1.2) * brightness
-            core = on_beam * brightness
-            self.head[k] = np.maximum(self.head[k] * head_keep, core)
-            self.tail[k] = np.maximum(self.tail[k] * tail_keep, core)
-            light = np.maximum(np.maximum(instant, self.head[k]), 0.55 * self.tail[k])
-            lit.append(light)
-            now = now + instant
-            total = total + light
-        power = 1 - (1 - np.minimum(lit[0], 1)) * (1 - np.minimum(lit[1], 1))
-        return np.clip(power, 0, 1), np.minimum(now / np.maximum(total, 1e-4), 1)
-
-
+# --- mic loudness -> 0..1 -----------------------------------------------
+# _AutoLevel comes from the port of Hex's "dot scope"
+# (github.com/anomalyco/hex, src/rune_hud/dot_scope/scope.rs, MIT licence,
+# Copyright (c) 2026 Christopher Langton; the licence allows copying with this
+# notice). The rest of that port (the dot grid) was replaced on 2026-12-10.
 class _AutoLevel:
     """Adapts mic loudness dynamically between room noise floor and peak speech."""
 
@@ -349,227 +154,277 @@ class _AutoLevel:
         return float(np.clip((db - self.room - 3) / (top - self.room - 3), 0, 1))
 
 
-# --- HUD Geometry & Visual Composition --------------------------------------
-_CW, _CH = 640, 126  # glass capsule size in pixels
-_KEY = (1, 2, 3)      # colour Windows makes transparent outside the capsule
+# --- the HUD look (Amber hand design, 2026-12-10) ----------------------------
+# One live element (a single waveform line) and at most two lines of text.
+# The line's colour and motion carry the state; the text carries the content:
+#   listening  white line driven by your mic       "Listening..."
+#   thinking   an amber bump travels the line       "Searching Google  1.4s" / "You: ..."
+#   speaking   amber line driven by Jarvis's audio  the sentence being spoken
+#   error      flat red line                        the reason
+#   stopped    flat grey line                       "Stopped"
+# Colours come from style.py, shared with the pill, pointer and marks.
+#
+# Why it is drawn the way it is: the HUD window uses colour-key transparency
+# (every pixel is either fully drawn or fully see-through), so there is no
+# soft shadow or blur at the edge. A dark capsule hides that limit well.
+# It used to compose a 640x126 numpy dot grid every frame (about 7.5 ms, 30%
+# of a core at 40 FPS, measured in AUDIT.md); now the static parts are drawn
+# once and cached, and each frame only redraws one small line.
 
-_PITCH_X, _PITCH_Y = 8, 6  # 55*8 = 440 px wide x 11*6 = 66 px tall
-_DOT_R = 2.05
-_GLOW_R = 3.7
-_FIELD_X = 158
-_FIELD_Y = 33
-_RX, _RY = 64.0, _CH / 2  # Dual-ring Arc Reactor centre
-_DIV_X = 132
-
-# Interactive STOP pill rectangle (aligned flush with right edge of dot scope)
-_STOP_RECT = (_CW - 112, 11, _CW - 42, 32)
+_CW, _CH = 440, 88          # window size; the capsule sits at its bottom edge
+_H1, _H2 = 64, 86           # capsule height with one line of text, with two
+_KEY = (1, 2, 3)            # colour Windows makes transparent outside the capsule
+_WAVE_X, _WAVE_W, _WAVE_H = 18, 96, 32   # where the line lives inside the capsule
+_WAVE_POINTS = 48
+_TEXT_X = _WAVE_X + _WAVE_W + 14
+_STOP_R = 17                # the round stop button's radius
+_STOP_CX = _CW - 12 - _STOP_R
+_TEXT_W = _STOP_CX - _STOP_R - 12 - _TEXT_X  # 254 px of text per line
+_LINE_H = 20                # px between text baselines
 _FPS = 40
+_SS = 3                     # supersampling for the static parts (draw 3x, shrink)
+
+_STATE_COLOURS = {
+    "listening": style.YOU,
+    "thinking": style.AMBER,
+    "speaking": style.AMBER,
+    "error": style.RED,
+    "stopped": style.GREY,
+}
+_BUSY = ("listening", "thinking", "speaking")  # the states that show a Stop button
 
 
-class _Canvas:
-    """Precomputed static geometry masks for the glass capsule, dots, and reactor."""
-
-    def __init__(self):
-        y, x = np.mgrid[0:_CH, 0:_CW].astype(np.float32) + 0.5
-
-        r = _CH / 2.0
-        cx = np.clip(x, r, _CW - r)
-        edge = np.sqrt((x - cx) ** 2 + (y - r) ** 2) - (r - 0.5)
-        self.inside = np.clip(0.5 - edge, 0.0, 1.0)
-        self.outside = self.inside < 0.5
-        self.edge_mask = (self.inside >= 0.5) & (self.inside < 1.0)
-        self.edge_keep = self.inside[self.edge_mask][:, None]
-        self.key_rgb = np.array(_KEY, np.float32)
-
-        # Crisp 1 px glass rim + brighter top specular edge highlight.
-        top_bias = np.clip(1.0 - y / (_CH * 0.65), 0.18, 1.0)
-        self.rim = (np.clip(1.0 - np.abs(edge + 0.8), 0.0, 1.0) * top_bias).astype(np.float32)
-        self.inner_glow_3 = (
-            np.clip(1.0 - np.abs(edge + 2.0) / 2.5, 0.0, 1.0) * self.inside
-        )[..., None].astype(np.float32)
-
-        # Subtle vertical glass divider between reactor and telemetry/scope zone.
-        div_mask = (np.abs(x - _DIV_X) < 0.75) & (y >= 18) & (y <= _CH - 18)
-        divider = np.where(div_mask, 0.14, 0.0).astype(np.float32)
-
-        # Smoked obsidian vertical gradient inside the capsule.
-        t_y = np.clip(y / _CH, 0.0, 1.0)[..., None]
-        plate_grad = _PLATE_TOP * (1.0 - t_y) + _PLATE_BOT * t_y
-        self.plate_rgb = (
-            plate_grad + (0.14 * self.rim)[..., None] + (0.28 * divider)[..., None]
-        ).astype(np.float32)
-        self.plate_mid = ((_PLATE_TOP + _PLATE_BOT) * 0.5).astype(np.float32)
-
-        # Dot field sprite (8x6 cell, circular dot & soft radial glow).
-        cy_d, cx_d = np.mgrid[0:_PITCH_Y, 0:_PITCH_X].astype(np.float32) + 0.5
-        d = np.sqrt((cx_d - _PITCH_X / 2.0) ** 2 + (cy_d - _PITCH_Y / 2.0) ** 2)
-        cover = np.clip(_DOT_R + 0.5 - d, 0.0, 1.0)
-        glow = np.exp(-((d / _GLOW_R) ** 2)) * (1.0 - cover) * 0.62
-        self.cover_tile = np.tile(cover, (ROWS, COLUMNS))[..., None].astype(np.float32)
-        self.glow_tile = np.tile(glow, (ROWS, COLUMNS))[..., None].astype(np.float32)
-        self.field = (
-            slice(_FIELD_Y, _FIELD_Y + ROWS * _PITCH_Y),
-            slice(_FIELD_X, _FIELD_X + COLUMNS * _PITCH_X),
-        )
-
-        # Dual-ring Arc Reactor polar coordinates (96x96 corner slice).
-        box = (slice(int(_RY - 48), int(_RY + 48)), slice(int(_RX - 48), int(_RX + 48)))
-        self.box = box
-        bx, by = x[box] - _RX, y[box] - _RY
-        self.rr = np.sqrt(bx ** 2 + by ** 2).astype(np.float32)
-        self.angle = ((np.degrees(np.arctan2(by, bx)) + 360.0) % 360.0).astype(np.float32)
-        self.ring = np.clip(2.2 - np.abs(self.rr - 27.0), 0.0, 1.0).astype(np.float32)
-        self.track = np.clip(1.0 - np.abs(self.rr - 27.0), 0.0, 1.0).astype(np.float32)
-        self.inner_ring = np.clip(1.1 - np.abs(self.rr - 17.5), 0.0, 1.0).astype(np.float32)
-        self.halo = np.exp(-(((self.rr - 14.5) / 1.7) ** 2)).astype(np.float32)
-        self.bloom = np.exp(-((self.rr / 22.0) ** 2)).astype(np.float32)
-
-        self._cap_buf = np.empty((_CH, _CW, 3), dtype=np.float32)
-        self._frame_u8 = np.empty((_CH, _CW, 3), dtype=np.uint8)
+_FONT: ImageFont.FreeTypeFont | None = None  # loaded on first use by _fonts()
 
 
-def _load_fonts():
-    """Load crisp Windows TrueType fonts, falling back only if missing."""
-    fonts_dir = Path("C:/Windows/Fonts")
-
-    def _pick(names: tuple[str, ...], size: int):
-        for name in names:
-            p = fonts_dir / name
-            if p.exists():
-                return ImageFont.truetype(str(p), size=size)
-        return ImageFont.load_default()
-
-    return (
-        _pick(("segoeuib.ttf", "arialbd.ttf"), 11),
-        _pick(("CascadiaMono.ttf", "consola.ttf"), 11),
-        _pick(("segoeui.ttf", "arial.ttf"), 13),
-    )
+def _fonts() -> ImageFont.FreeTypeFont:
+    """The HUD's one text font (Segoe UI, 14 px), loaded once."""
+    global _FONT
+    if _FONT is None:
+        _FONT = ImageFont.truetype("segoeui.ttf", 14)  # ships with Windows 10 and 11
+    return _FONT
 
 
-class _TextCache:
+def wrap_lines(text: str, font: ImageFont.FreeTypeFont, max_w: int) -> list[str]:
     """
-    Renders the HUD telemetry header, elapsed timer, STOP pill button, and
-    bottom caption to an RGB+alpha overlay ONLY when text/state/hover changes.
+    Split text into lines no wider than max_w pixels, breaking between words.
+    A single word wider than a whole line gets a line of its own, cut with "...".
     """
+    return list(_wrap_cached(text, font, max_w))
 
-    def __init__(self):
-        self.font_label, self.font_mono, self.font_caption = _load_fonts()
-        self._key = None
-        self._pm_rgb = np.zeros((_CH, _CW, 3), np.float32)
-        self._one_minus_a = np.ones((_CH, _CW, 1), np.float32)
 
-    def get(
-        self, label: str, timer_str: str, caption: str, accent_rgb: tuple[int, int, int], hover_stop: bool
-    ) -> tuple[np.ndarray, np.ndarray]:
-        key = (label, timer_str, caption, accent_rgb, hover_stop)
-        if key == self._key:
-            return self._pm_rgb, self._one_minus_a
+# Why the caches: the HUD lays its text out 40 times a second, but the text
+# changes only a few times a second. Measuring every word with the font each
+# frame cost up to 5 ms (more than drawing the frame); remembering the answer
+# for the last few hundred texts makes a repeat free.
+@functools.lru_cache(maxsize=256)
+def _wrap_cached(text: str, font: ImageFont.FreeTypeFont, max_w: int) -> tuple[str, ...]:
+    lines: list[str] = []
+    line = ""
+    for word in text.split():
+        candidate = f"{line} {word}" if line else word
+        if font.getlength(candidate) <= max_w:
+            line = candidate
+            continue
+        if line:
+            lines.append(line)
+        line = word if font.getlength(word) <= max_w else _cut(word, font, max_w)
+    if line:
+        lines.append(line)
+    return tuple(lines)
 
-        img = Image.new("RGBA", (_CW, _CH), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
 
-        # 1. Pulsing status dot + uppercase status micro-label
-        dot_x, dot_y = 158, 20
-        draw.ellipse((dot_x - 4, dot_y - 4, dot_x + 4, dot_y + 4), fill=(*accent_rgb, 245))
-        draw.text((dot_x + 12, 13), label.upper(), font=self.font_label, fill=(235, 242, 250, 235))
+@functools.lru_cache(maxsize=256)
+def _cut(text: str, font: ImageFont.FreeTypeFont, max_w: int) -> str:
+    """Shorten text from the end until text + "..." fits max_w pixels."""
+    if font.getlength(text) <= max_w:
+        return text
+    while len(text) > 1 and font.getlength(text + "...") > max_w:
+        text = text[:-1]
+    return text.rstrip() + "..."
 
-        # 2. Live elapsed timer (shown during thinking / tool execution)
-        if timer_str:
-            bbox = draw.textbbox((dot_x + 12, 13), label.upper(), font=self.font_label)
-            draw.text((bbox[2] + 10, 14), timer_str, font=self.font_mono, fill=(*accent_rgb, 215))
 
-        # 3. Interactive STOP pill button (top-right inside capsule)
-        sx1, sy1, sx2, sy2 = _STOP_RECT
-        if hover_stop:
-            pill_fill = (229, 57, 69, 235)
-            pill_border = (255, 130, 140, 255)
-            text_fill = (255, 255, 255, 255)
-        else:
-            pill_fill = (28, 33, 48, 200)
-            pill_border = (90, 102, 128, 165)
-            text_fill = (210, 220, 232, 220)
-        draw.rounded_rectangle((sx1, sy1, sx2, sy2), radius=10, fill=pill_fill, outline=pill_border, width=1)
-        draw.rectangle((sx1 + 11, sy1 + 7, sx1 + 17, sy1 + 13), fill=text_fill)
-        draw.text((sx1 + 23, sy1 + 4), "STOP", font=self.font_label, fill=text_fill)
+# A span is (text, colour): one line of the HUD is a list of spans side by side.
+Span = tuple[str, tuple[int, int, int]]
 
-        # 4. Single-line auto-ellipsized live caption below the dot scope
+
+def layout_text(hud_state: str, status: str, caption: str, timer: str,
+                progress: float | None = None) -> list[list[Span]]:
+    """
+    The HUD's text: at most two lines, each a list of coloured spans.
+
+    - thinking: what it is doing (the brain sets status to the tool's label,
+      e.g. "Searching Google") plus a muted timer, and below it, muted, what
+      it heard ("You: ..."). Two different facts, so no repetition.
+    - everything else: the caption (the sentence, the error, "Listening..."),
+      wrapped to two lines. A longer spoken sentence is shown two lines at a
+      time, paged by how far through the audio Jarvis is (progress, 0..1).
+    """
+    font = _fonts()
+    if hud_state == "thinking":
+        head = status or "Thinking"
+        first: list[Span] = [(_cut(head, font, _TEXT_W - (font.getlength("  " + timer) if timer else 0)), style.TEXT)]
+        if timer:
+            first.append(("  " + timer, style.MUTED))
+        out = [first]
         if caption:
-            max_w = _CW - 210
-            shown = caption
-            if draw.textlength(shown, font=self.font_caption) > max_w:
-                while len(shown) > 3 and draw.textlength(shown + "...", font=self.font_caption) > max_w:
-                    shown = shown[:-1]
-                shown = shown.rstrip() + "..."
-            draw.text((158, 101), shown, font=self.font_caption, fill=(215, 225, 238, 225))
+            out.append([(_cut(caption, font, _TEXT_W), style.MUTED)])
+        return out
 
-        arr = np.asarray(img, dtype=np.float32) / 255.0
-        a = arr[..., 3:4]
-        self._one_minus_a = 1.0 - a
-        self._pm_rgb = arr[..., :3] * a
-        self._key = key
-        return self._pm_rgb, self._one_minus_a
+    text = caption or status or hud_state.capitalize()
+    lines = wrap_lines(text, font, _TEXT_W)
+    if len(lines) > 2:
+        if progress is not None:
+            pages = [lines[i:i + 2] for i in range(0, len(lines), 2)]
+            lines = pages[min(int(progress * len(pages)), len(pages) - 1)]
+        else:
+            lines = [lines[0], _cut(lines[1] + " " + lines[2], font, _TEXT_W)]
+    colour = style.MUTED if hud_state == "stopped" else style.TEXT
+    return [[(line, colour)] for line in lines]
 
 
-def _compose_frame(
-    c: _Canvas,
-    text_cache: _TextCache,
-    dot_rgb: np.ndarray,
-    dot_light: np.ndarray,
-    glow_rgb: np.ndarray,
-    base: np.ndarray,
-    core_c: np.ndarray,
-    energy: float,
-    spin: float,
-    now: float,
-    label: str,
-    timer_str: str,
-    caption: str,
-    hover_stop: bool,
-) -> np.ndarray:
-    """Compose one (_CH, _CW, 3) uint8 RGB frame with #010203 outside the capsule."""
-    cap_rgb = c._cap_buf
-    np.copyto(cap_rgb, c.plate_rgb)
-    cap_rgb += c.inner_glow_3 * (base * (0.12 + 0.14 * energy))
+def caption_pieces(text: str) -> list[str]:
+    """
+    Split text into pieces that each fit the HUD's two text lines whole. A
+    silent (typed) reply shows them one after another instead of cutting a
+    sentence off with "...". A single word too long for a line is cut.
+    """
+    font = _fonts()
+    lines = wrap_lines(text, font, _TEXT_W)
+    return [" ".join(lines[i:i + 2]) for i in range(0, len(lines), 2)]
 
-    # Dot field
-    dots = np.repeat(np.repeat((dot_rgb - c.plate_mid).astype(np.float32), _PITCH_Y, 0), _PITCH_X, 1)
-    glows = np.repeat(np.repeat((glow_rgb * dot_light[..., None]).astype(np.float32), _PITCH_Y, 0), _PITCH_X, 1)
-    cap_rgb[c.field] += dots * c.cover_tile + glows * c.glow_tile
 
-    # Dual-ring Arc Reactor
-    b = c.box
-    rr, ang = c.rr, c.angle
-    seg = (ang - spin) % 120.0
-    arc = np.clip(np.minimum(seg, 80.0 - seg) * (np.pi / 180.0) * rr + 0.5, 0.0, 1.0) * c.ring
-    ticks = (ang + spin * 0.45) % 30.0
-    reticle = np.clip(np.minimum(ticks, 12.0 - ticks) * (np.pi / 180.0) * rr + 0.5, 0.0, 1.0) * c.inner_ring
+class _Wave:
+    """
+    The HUD's one live element: a line of _WAVE_POINTS points whose height
+    follows a smoothed loudness (your mic while listening, Jarvis's audio
+    while speaking), or a bump that travels along it while thinking.
+    """
 
-    ring_rgb = base * (0.65 + 0.45 * energy)
-    part = cap_rgb[b]
-    part += (ring_rgb - part) * (0.20 * c.track)[..., None]
-    part += (ring_rgb - part) * arc[..., None]
-    part += (core_c - part) * (0.55 * reticle)[..., None]
+    def __init__(self) -> None:
+        self.level = 0.0   # smoothed loudness, 0..1
+        self.phase = 0.0   # how far the ripples have travelled
+        self.time = 0.0
 
-    glow_r = 8.2 + 3.4 * energy + 0.7 * math.sin(now * 3.2)
-    core = np.clip(glow_r + 0.5 - rr, 0.0, 1.0)
-    part += (c.plate_mid + (base - c.plate_mid) * (0.35 + 0.5 * energy) - part) * (0.85 * c.halo)[..., None]
-    part += (core_c * (0.80 + 0.20 * energy) - part) * core[..., None]
-    part += core_c * (c.bloom * (0.28 + 0.38 * energy))[..., None]
-    cap_rgb[b] = part
+    def advance(self, dt: float, level: float, hud_state: str) -> None:
+        # Rise fast, fall slowly, so the line doesn't flicker between syllables.
+        tau = 0.035 if level > self.level else 0.12
+        self.level += (level - self.level) * (1 - math.exp(-dt / tau))
+        self.phase = (self.phase + dt * (9.0 if hud_state == "speaking" else 12.0)) % TAU
+        self.time += dt
 
-    # Composite cached text/button overlay
-    accent_u8 = tuple(int(np.clip(v * 255, 0, 255)) for v in core_c)
-    txt_pm_rgb, txt_1ma = text_cache.get(label, timer_str, caption, accent_u8, hover_stop)
-    cap_rgb *= txt_1ma
-    cap_rgb += txt_pm_rgb
+    def offsets(self, hud_state: str) -> list[float]:
+        """Vertical offset (px, + is down) of each point from the line's middle."""
+        out = []
+        for i in range(_WAVE_POINTS):
+            u = i / (_WAVE_POINTS - 1)
+            taper = math.sin(math.pi * u)  # both ends stay pinned to the middle
+            if hud_state in ("listening", "speaking"):
+                amp = self.level * 12.0
+                y = (math.sin(u * 18 + self.phase) + 0.25 * math.sin(u * 41 - self.phase * 0.8)) * amp * taper
+            elif hud_state == "thinking":
+                pos = (self.time * 0.6) % 1.4 - 0.2  # the bump enters left and leaves right
+                y = -math.exp(-((u - pos) ** 2) / 0.006) * 7.0
+            else:
+                y = 0.0  # error / stopped: a flat line
+            out.append(y)
+        return out
 
-    cap_rgb *= 255.0
-    np.clip(cap_rgb, 0.0, 255.0, out=cap_rgb)
-    frame = c._frame_u8
-    np.copyto(frame, cap_rgb, casting="unsafe")
-    frame[c.outside] = _KEY
-    frame[c.edge_mask] = (cap_rgb[c.edge_mask] * c.edge_keep + c.key_rgb * (1.0 - c.edge_keep)).astype(np.uint8)
-    return frame
+
+class _Renderer:
+    """
+    Builds HUD frames. The capsule, the Stop button and the text are drawn
+    once (supersampled for smooth edges) and cached; a frame is a copy of
+    that plus the freshly drawn wave line.
+    """
+
+    def __init__(self) -> None:
+        self._backs: dict = {}
+        self._texts: dict = {}
+
+    def capsule_height(self, lines: list[list[Span]]) -> int:
+        return _H2 if len(lines) > 1 else _H1
+
+    def _back(self, height: int, stop_shown: bool, hover_stop: bool) -> Image.Image:
+        key = (height, stop_shown, hover_stop)
+        if key not in self._backs:
+            k = _SS
+            img = Image.new("RGBA", (_CW * k, _CH * k), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            top = (_CH - height) * k
+            # The capsule: ink fill, 1 px rim. Fully round ends at one line,
+            # a softer 24 px radius when it grows to two lines.
+            radius = height * k // 2 if height == _H1 else 24 * k
+            d.rounded_rectangle((0, top, _CW * k - 1, _CH * k - 1), radius=radius, fill=style.INK + (255,),
+                                outline=style.RIM + (255,), width=k)
+            if stop_shown:
+                cx, cy, r = _STOP_CX * k, top + height * k // 2, _STOP_R * k
+                d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=((38, 43, 52) if hover_stop else style.INK_2) + (255,),
+                          outline=style.RIM + (255,), width=k)
+                s = 5 * k  # the stop square, 10 px across
+                d.rounded_rectangle((cx - s, cy - s, cx + s, cy + s), radius=2 * k, fill=style.TEXT + (255,))
+            small = img.resize((_CW, _CH), Image.Resampling.LANCZOS)
+            # Colour key: a pixel is either drawn or see-through. Mostly-covered
+            # edge pixels are blended onto the key colour, which is near-black like
+            # the ink, so the rounded edge still looks smooth; the rest become key.
+            back = Image.new("RGB", (_CW, _CH), _KEY)
+            back.paste(small, (0, 0), small)
+            alpha = small.getchannel("A").point(lambda a: 255 if a >= 128 else 0)
+            key_img = Image.new("RGB", (_CW, _CH), _KEY)
+            self._backs[key] = Image.composite(back, key_img, alpha)
+        return self._backs[key]
+
+    def _text(self, lines: list[list[Span]]) -> Image.Image:
+        key = tuple(tuple(line) for line in lines)
+        if key not in self._texts:
+            if len(self._texts) > 64:  # captions change all the time; keep the cache small
+                self._texts.clear()
+            font = _fonts()
+            img = Image.new("RGBA", (_TEXT_W + 4, _LINE_H * 2 + 6), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            for row, line in enumerate(lines):
+                x = 0.0
+                for text, colour in line:
+                    d.text((x, row * _LINE_H), text, font=font, fill=colour + (255,))
+                    x += font.getlength(text)
+            self._texts[key] = img
+        return self._texts[key]
+
+    def frame(self, hud_state: str, colour: tuple[int, int, int], offsets: list[float],
+              lines: list[list[Span]], hover_stop: bool) -> Image.Image:
+        """One RGB frame, _KEY outside the capsule."""
+        height = self.capsule_height(lines)
+        top = _CH - height
+        out = self._back(height, hud_state in _BUSY, hover_stop).copy()
+        # Text, vertically centred in the capsule (17 px is about one line's ink height).
+        text = self._text(lines)
+        block_h = _LINE_H * (len(lines) - 1) + 17
+        out.paste(text, (_TEXT_X, top + (height - block_h) // 2 - 2), text)
+        # The wave: drawn at 2x on a small transparent strip, shrunk, pasted.
+        k = 2
+        strip = Image.new("RGBA", (_WAVE_W * k, _WAVE_H * k), (0, 0, 0, 0))
+        mid = _WAVE_H * k / 2
+        step = (_WAVE_W - 4) * k / (_WAVE_POINTS - 1)
+        points = [(2 * k + i * step, mid + y * k) for i, y in enumerate(offsets)]
+        ImageDraw.Draw(strip).line(points, fill=colour + (255,), width=2 * k, joint="curve")
+        strip = strip.reduce(k)
+        out.paste(strip, (_WAVE_X, top + (height - _WAVE_H) // 2), strip)
+        return out
+
+    def stop_hit(self, lines: list[list[Span]], px: int, py: int) -> bool:
+        """Is the window point (px, py) on the Stop button (with a little slack)?"""
+        height = self.capsule_height(lines)
+        cy = _CH - height + height / 2
+        return math.hypot(px - _STOP_CX, py - cy) <= _STOP_R + 4
+
+
+def _speech_progress() -> float | None:
+    """How far through the clip being spoken Jarvis is (0..1), or None if not speaking."""
+    snap = _speech
+    if snap is None:
+        return None
+    start, env, step = snap
+    return min(max((time.monotonic() - start) / (len(env) * step), 0.0), 1.0)
 
 
 def render_preview_image(
@@ -580,29 +435,21 @@ def render_preview_image(
     hover_stop: bool = False,
 ) -> Image.Image:
     """
-    Pure, headless renderer for testing and visual inspection.
-    Returns an RGBA PIL Image of the 640x126 HUD capsule.
+    Pure, headless renderer for tests and visual checks. Returns an RGBA
+    image of the HUD window, fully see-through outside the capsule.
     """
-    canvas = _Canvas()
-    text_cache = _TextCache()
-    scope = Scope()
+    wave = _Wave()
     for _ in range(18):
-        scope.advance(0.03, level)
-    power, fresh = scope.dots(0.03, pulse=(hud_state == "thinking"))
-    base, core_c = _PALETTE.get(hud_state, _PALETTE["listening"])
-    light = np.maximum(power, _GRID)[..., None]
-    colour = base + (core_c - base) * fresh[..., None]
-    dot_rgb = canvas.plate_mid + (colour - canvas.plate_mid) * light
-    label = status or hud_state.capitalize()
-    timer_str = "1.4s" if hud_state == "thinking" else ""
-    rgb = _compose_frame(
-        canvas, text_cache, dot_rgb, power, colour, base, core_c,
-        max(level, 0.5), 42.0, 1.0, label, timer_str, caption, hover_stop,
-    )
-    rgba = np.empty((_CH, _CW, 4), dtype=np.uint8)
-    rgba[..., :3] = rgb
-    rgba[..., 3] = (canvas.inside * 255.0).astype(np.uint8)
-    return Image.fromarray(rgba, "RGBA")
+        wave.advance(0.03, level, hud_state)
+    timer = "1.4s" if hud_state == "thinking" else ""
+    lines = layout_text(hud_state, status or "", caption, timer)
+    rgb = _Renderer().frame(hud_state, _STATE_COLOURS.get(hud_state, style.YOU), wave.offsets(hud_state),
+                            lines, hover_stop)
+    rgba = rgb.convert("RGBA")
+    # Pixels that are exactly the key colour are the ones Windows will hide.
+    see_through = np.all(np.asarray(rgb) == np.array(_KEY, np.uint8), axis=2)
+    rgba.putalpha(Image.fromarray(np.where(see_through, 0, 255).astype(np.uint8), "L"))
+    return rgba
 
 
 # --- Win32 monitor & window helpers ------------------------------------------
@@ -626,43 +473,39 @@ def _active_work_area(user32) -> tuple[int, int, int, int]:
 
 
 # --- the pill -------------------------------------------------------------
-_PW, _PH = 134, 34         # pill size in pixels
-_MIC_X = _PW - 21          # centre of the mic button
-_KEYS_X = _PW - 52         # centre of the keyboard (type) button
-_GEAR_X = _PW - 83         # centre of the settings (gear) button
+# Amber hand design (2026-12-10): a grip you can see is a grip, then the
+# keyboard, then the mic as the main control. The gear moved to right-click
+# (and stays in the tray menu): settings is opened rarely, talking constantly.
+_PW, _PH = 100, 34         # pill size in pixels
+_GRIP_X = 13               # centre of the 2x3 grip dots (the drag area)
+_MIC_X = _PW - 20          # centre of the mic button
+_KEYS_X = _PW - 51         # centre of the keyboard (type) button
 _BOX_W, _BOX_H = 380, 40   # the text box opened by the keyboard button
 _PILL_POS = Path(__file__).resolve().parents[2] / "data" / "pill.json"
 
 
 def _render_pill(hover: str | None) -> Image.Image:
-    """Draw the pill at 3x size and shrink it, for smooth (anti-aliased) edges."""
+    """
+    Draw the pill at 3x size and shrink it, for smooth (anti-aliased) edges.
+    hover: "mic", "keys" or None, for which button lights up under the mouse.
+    """
     k = 3
     w, h = _PW * k, _PH * k
+    cy = h // 2
     img = Image.new("RGB", (w, h), _KEY)
     d = ImageDraw.Draw(img)
-    # Glass capsule with a faint cyan rim, like the HUD.
-    d.rounded_rectangle((0, 0, w - 1, h - 1), radius=h // 2, fill=(13, 16, 24), outline=(38, 92, 120), width=k)
-    # Left: a small reactor ring (the drag handle).
-    cx, cy, r = 17 * k, h // 2, 6 * k
-    d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(40, 200, 245), width=2 * k)
-    d.ellipse((cx - 2 * k, cy - 2 * k, cx + 2 * k, cy + 2 * k), fill=(140, 235, 255))
-    # Middle: the settings gear (eight teeth around a ring).
-    gx = _GEAR_X * k
-    if hover == "gear":
-        d.ellipse((gx - 12 * k, cy - 12 * k, gx + 12 * k, cy + 12 * k), fill=(24, 74, 98))
-    gear_ink = (190, 240, 255) if hover == "gear" else (120, 205, 235)
-    for i in range(8):
-        a = i * math.pi / 4
-        d.line((gx + 4 * k * math.cos(a), cy + 4 * k * math.sin(a), gx + 7.5 * k * math.cos(a), cy + 7.5 * k * math.sin(a)),
-               fill=gear_ink, width=int(2.4 * k))
-    d.ellipse((gx - 5.5 * k, cy - 5.5 * k, gx + 5.5 * k, cy + 5.5 * k), fill=gear_ink)
-    hole_bg = (24, 74, 98) if hover == "gear" else (13, 16, 24)
-    d.ellipse((gx - 2.2 * k, cy - 2.2 * k, gx + 2.2 * k, cy + 2.2 * k), fill=hole_bg)
-    # Middle right: the keyboard button (a key outline, two rows of keys, a space bar).
+    # Ink capsule with a 1 px rim, the same as every other Jarvis surface (style.py).
+    d.rounded_rectangle((0, 0, w - 1, h - 1), radius=h // 2, fill=style.INK, outline=style.RIM, width=k)
+    # Left: six grip dots (two columns of three), the universal "drag me" sign.
+    for col in (-1, 1):
+        for row in (-1, 0, 1):
+            x, y = _GRIP_X * k + col * 2.5 * k, cy + row * 5 * k
+            d.ellipse((x - 1.3 * k, y - 1.3 * k, x + 1.3 * k, y + 1.3 * k), fill=(74, 80, 91))
+    # Middle: the keyboard button. No background until hovered: it is the secondary action.
     kx = _KEYS_X * k
     if hover == "keys":
-        d.ellipse((kx - 12 * k, cy - 12 * k, kx + 12 * k, cy + 12 * k), fill=(24, 74, 98))
-    keys_ink = (190, 240, 255) if hover == "keys" else (120, 205, 235)
+        d.ellipse((kx - 13 * k, cy - 13 * k, kx + 13 * k, cy + 13 * k), fill=style.INK_2)
+    keys_ink = style.TEXT if hover == "keys" else style.MUTED
     d.rounded_rectangle((kx - 8.5 * k, cy - 5.5 * k, kx + 8.5 * k, cy + 5.5 * k), radius=2 * k,
                         outline=keys_ink, width=int(1.5 * k))
     for row, y in enumerate((cy - 2.5 * k, cy + 0.2 * k)):
@@ -670,11 +513,10 @@ def _render_pill(hover: str | None) -> Image.Image:
             x = kx - 5.4 * k + i * 3.6 * k + (0.9 * k if row else 0)
             d.rectangle((x - 0.8 * k, y - 0.7 * k, x + 0.8 * k, y + 0.7 * k), fill=keys_ink)
     d.line((kx - 3.5 * k, cy + 3 * k, kx + 3.5 * k, cy + 3 * k), fill=keys_ink, width=int(1.4 * k))  # space bar
-    # Right: the mic button.
-    hover_mic = hover == "mic"
+    # Right: the mic, the main control, so it always sits on a raised disc.
     mx, br = _MIC_X * k, 13 * k
-    d.ellipse((mx - br, cy - br, mx + br, cy + br), fill=(24, 74, 98) if hover_mic else (20, 30, 44))
-    ink = (190, 240, 255) if hover_mic else (120, 205, 235)
+    d.ellipse((mx - br, cy - br, mx + br, cy + br), fill=(38, 43, 52) if hover == "mic" else style.INK_2)
+    ink = style.TEXT
     d.rounded_rectangle((mx - 3 * k, cy - 8 * k, mx + 3 * k, cy + 2 * k), radius=3 * k, fill=ink)  # mic head
     d.arc((mx - 6 * k, cy - 6 * k, mx + 6 * k, cy + 5 * k), start=10, end=170, fill=ink, width=int(1.5 * k))
     d.line((mx, cy + 5 * k, mx, cy + 8 * k), fill=ink, width=int(1.5 * k))  # stand
@@ -759,26 +601,24 @@ def _run(show_hud: bool, show_pill: bool) -> None:
     user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
     user32.SetWindowDisplayAffinity(hwnd, 0x00000011)
 
-    canvas = _Canvas()
-    text_cache = _TextCache()
+    renderer = _Renderer()
     photo = ImageTk.PhotoImage(Image.new("RGB", (_CW, _CH), _KEY))
     label_w = tk.Label(root, image=photo, bd=0, bg=key)
     label_w.pack()
 
-    scope, auto = Scope(), _AutoLevel()
-    base, core_c = _PALETTE["listening"]
-    alpha, spin = 0.0, 0.0
+    wave, auto = _Wave(), _AutoLevel()
+    colour = style.YOU            # the line's colour, eased toward the state's colour
+    alpha = 0.0
     last = time.monotonic()
     was_active = False
     custom_pos: tuple[int, int] | None = None
     hover_stop = False
     drag_state: dict = {"active": False, "dx": 0, "dy": 0}
+    # What the last frame showed, so a click can be tested against the same layout.
+    shown: dict = {"lines": [], "state": "idle"}
 
     def _in_stop_target(px: int, py: int) -> bool:
-        sx1, sy1, sx2, sy2 = _STOP_RECT
-        if sx1 - 6 <= px <= sx2 + 6 and sy1 - 6 <= py <= sy2 + 6:
-            return True
-        return math.hypot(px - _RX, py - _RY) <= 36.0
+        return shown["state"] in _BUSY and renderer.stop_hit(shown["lines"], px, py)
 
     def _on_motion(event) -> None:
         nonlocal hover_stop
@@ -835,7 +675,7 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         pill_ex = user32.GetWindowLongPtrW(pill_hwnd, GWL_EXSTYLE)
         user32.SetWindowLongPtrW(pill_hwnd, GWL_EXSTYLE, pill_ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
         user32.SetWindowDisplayAffinity(pill_hwnd, 0x00000011)  # hidden from screenshots
-        pill_images = {hover: ImageTk.PhotoImage(_render_pill(hover)) for hover in (None, "mic", "keys", "gear")}
+        pill_images = {hover: ImageTk.PhotoImage(_render_pill(hover)) for hover in (None, "mic", "keys")}
         pill_label = tk.Label(pill, image=pill_images[None], bd=0, bg=key)
         pill_label.pack()
         pill_drag: dict = {"active": False, "dx": 0, "dy": 0, "moved": False}
@@ -847,10 +687,13 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         box.withdraw()
         box.overrideredirect(True)
         box.attributes("-topmost", True)
-        box.configure(bg="#265c78")  # the 1 px frame colour: the pill's cyan rim
+        # Colours from style.py, written as "#rrggbb" because tkinter wants text.
+        # The 1 px frame is dim amber: "Jarvis is waiting for you to type".
+        box.configure(bg=style.to_hex(style.AMBER_DIM))
         box_entry = tk.Entry(
-            box, font=("Segoe UI", 12), bd=0, relief="flat", bg="#0d1018", fg="#e6f0ff",
-            insertbackground="#1ac7fa", selectbackground="#185068", highlightthickness=0,
+            box, font=("Segoe UI", 12), bd=0, relief="flat", bg=style.to_hex(style.INK), fg=style.to_hex(style.TEXT),
+            insertbackground=style.to_hex(style.AMBER), selectbackground=style.to_hex(style.AMBER_DIM),
+            selectforeground=style.to_hex(style.TEXT), highlightthickness=0,
         )
         box_entry.pack(fill="both", expand=True, padx=1, pady=1, ipadx=10)
         box.update_idletasks()
@@ -903,13 +746,11 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         box_entry.bind("<FocusOut>", _box_focus_out)
 
         def _button_at(px: int, py: int) -> str | None:
-            """Which pill button is under the mouse: "mic", "keys", "gear" or None (the drag area)."""
+            """Which pill button is under the mouse: "mic", "keys" or None (the drag area)."""
             if math.hypot(px - _MIC_X, py - _PH / 2) <= 15:
                 return "mic"
-            if math.hypot(px - _KEYS_X, py - _PH / 2) <= 13:
+            if math.hypot(px - _KEYS_X, py - _PH / 2) <= 14:
                 return "keys"
-            if math.hypot(px - _GEAR_X, py - _PH / 2) <= 13:
-                return "gear"
             return None
 
         def _pill_motion(event) -> None:
@@ -932,12 +773,6 @@ def _run(show_hud: bool, show_pill: bool) -> None:
                 else:
                     _open_box()
                 return
-            if button == "gear":
-                pill_drag["active"] = False
-                from jarvis.settings.launch import open_settings  # here, so the HUD loads without it
-
-                threading.Thread(target=open_settings, daemon=True, name="pill-settings").start()
-                return
             pill_drag.update(active=True, moved=False, dx=event.x_root - pill_x, dy=event.y_root - pill_y)
 
         def _pill_drag(event) -> None:
@@ -957,6 +792,16 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         pill_label.bind("<ButtonPress-1>", _pill_press)
         pill_label.bind("<B1-Motion>", _pill_drag)
         pill_label.bind("<ButtonRelease-1>", _pill_release)
+
+        # Right-click: the rarely used things (they used to be a gear button on the pill).
+        def _open_settings() -> None:
+            from jarvis.settings.launch import open_settings  # here, so the HUD loads without it
+
+            threading.Thread(target=open_settings, daemon=True, name="pill-settings").start()
+
+        pill_menu = tk.Menu(pill, tearoff=0)
+        pill_menu.add_command(label="Settings...", command=_open_settings)
+        pill_label.bind("<Button-3>", lambda e: pill_menu.tk_popup(e.x_root, e.y_root))
 
     user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
                                     ctypes.c_int, ctypes.c_int, ctypes.c_uint]
@@ -988,7 +833,7 @@ def _run(show_hud: bool, show_pill: bool) -> None:
     label_w.bind("<Double-Button-1>", _on_double_click)
 
     def tick() -> None:
-        nonlocal base, core_c, alpha, spin, last, scope, was_active, anchor_x, anchor_y
+        nonlocal colour, alpha, last, was_active, anchor_x, anchor_y, wave
         now = time.monotonic()
         dt, last = now - last, now
         cur_state, status_txt, caption_txt, think_t0 = _snapshot_hud()
@@ -1007,42 +852,28 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         alpha += (target_alpha - alpha) * min(1.0, dt / 0.14)
         if not active and alpha < 0.02:
             root.attributes("-alpha", 0.0)
-            scope = Scope()
+            wave = _Wave()  # start flat next time
             root.after(100, tick)
             return
         root.attributes("-alpha", alpha)
 
-        if cur_state in _PALETTE:
-            tb, tc = _PALETTE[cur_state]
-            k = min(1.0, dt / 0.20)
-            base = base + (tb - base) * k
-            core_c = core_c + (tc - core_c) * k
+        # Ease the line's colour toward the state's colour over about 0.2 s.
+        target = _STATE_COLOURS.get(cur_state, style.YOU)
+        k = min(1.0, dt / 0.20)
+        colour = tuple(round(c + (t - c) * k) for c, t in zip(colour, target))
 
         if cur_state == "listening":
-            db = 20 * math.log10(max(mic_rms, 1e-6))
-            level = auto.step(db, dt)
+            level = auto.step(20 * math.log10(max(mic_rms, 1e-6)), dt)
         elif cur_state == "speaking":
             level = _speech_level()
         else:
             level = 0.0
+        wave.advance(dt, level, cur_state)
 
-        scope.advance(dt, level)
-        power, fresh = scope.dots(dt, pulse=(cur_state == "thinking"))
-
-        light = np.maximum(power, _GRID)[..., None]
-        colour = base + (core_c - base) * fresh[..., None]
-        dot_rgb = canvas.plate_mid + (colour - canvas.plate_mid) * light
-
-        energy = max(scope.voices[0].level, 0.55 if cur_state == "thinking" else 0.0)
-        spin = (spin + dt * (65.0 + 270.0 * energy)) % 360.0
-
-        label = status_txt or cur_state.capitalize()
-        timer_str = f"{now - think_t0:.1f}s" if (cur_state == "thinking" and think_t0 is not None) else ""
-        frame = _compose_frame(
-            canvas, text_cache, dot_rgb, power, colour, base, core_c,
-            energy, spin, now, label, timer_str, caption_txt, hover_stop,
-        )
-        photo.paste(Image.fromarray(frame, "RGB"))
+        timer = f"{now - think_t0:.1f}s" if (cur_state == "thinking" and think_t0 is not None) else ""
+        lines = layout_text(cur_state, status_txt, caption_txt, timer, _speech_progress())
+        shown.update(lines=lines, state=cur_state)
+        photo.paste(renderer.frame(cur_state, colour, wave.offsets(cur_state), lines, hover_stop))
         root.after(max(1, int(1000 / _FPS - (time.monotonic() - now) * 1000)), tick)
 
     tick()

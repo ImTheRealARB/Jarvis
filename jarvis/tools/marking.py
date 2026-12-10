@@ -1,6 +1,6 @@
 """
 marking.py: the mark_screen tool. "Circle the Insert tab", "which buttons
-do I need?", "show me the steps to add a table" put cyan marks on your
+do I need?", "show me the steps to add a table" put amber marks on your
 screen: a highlight box (or a ring), an arrow, or numbered steps. They stay
 while Jarvis answers and fade when you click anywhere, or after 8 seconds.
 
@@ -134,7 +134,7 @@ TOOLS = [
     (
         tool(
             "mark_screen",
-            "Draw cyan marks on the user's screen: 'highlight' (a box or ring around it), 'arrow' "
+            "Draw amber marks on the user's screen: 'highlight' (a box or ring around it), 'arrow' "
             "(an arrow pointing at it) or 'step' (numbered 1, 2, 3 in the order given). Use it to "
             "show several things at once, an order of steps, or when the user says highlight, circle, "
             "mark or 'which ones'. For one thing ('where is X') use point_at. Call it straight away: "

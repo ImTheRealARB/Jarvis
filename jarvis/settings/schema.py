@@ -38,6 +38,15 @@ class Setting:
 
 
 SECTIONS = ["You", "Activation", "Voice", "Hearing", "Brain", "Cursor", "Permissions", "Keys and integrations", "App"]
+# The heading each section sits under in the settings window's left menu
+# ("" = no heading). Groups make nine sections scannable: how you talk to
+# Jarvis, what it may do on your screen, and the plumbing.
+SECTION_GROUPS = {
+    "You": "",
+    "Activation": "Talking", "Voice": "Talking", "Hearing": "Talking", "Brain": "Talking",
+    "Cursor": "Acting", "Permissions": "Acting",
+    "Keys and integrations": "System", "App": "System",
+}
 
 SETTINGS: list[Setting] = [
     # --- You
@@ -81,7 +90,7 @@ SETTINGS: list[Setting] = [
             hint="Any OpenAI-compatible endpoint."),
     # --- Cursor
     Setting("JARVIS_POINTER", "Point at things on screen", "Cursor", "bool", "true",
-            "\"Where's the save button?\" A cyan cursor shows you."),
+            "\"Where's the save button?\" An amber cursor shows you."),
     Setting("JARVIS_CURSOR_SHOW_ACTIONS", "Show the cursor when Jarvis clicks or types", "Cursor", "bool", "true"),
     # --- Permissions
     Setting("JARVIS_ALLOW_DESKTOP", "Control apps and the browser", "Permissions", "bool", "false",

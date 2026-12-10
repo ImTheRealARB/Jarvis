@@ -10,19 +10,21 @@
   appears here without touching this file.
 -->
 <style>
+  /* Amber hand palette. These repeat the colours in jarvis/voice/style.py
+     (HTML can't import Python): change one, change the other. */
   :root {
-    --bg: #0b0e15; --panel: #11151f; --panel-2: #161b27; --line: #222a3a;
-    --text: #dbe6ef; --muted: #7f8ea3; --accent: #28c8f5; --accent-ink: #04202b;
-    --danger: #f0586a; --ok: #4fd69c;
+    --bg: #0f1115; --panel: #0b0d10; --panel-2: #1a1e25; --line: #1e2229; --rim: #2b3038;
+    --text: #eceef1; --muted: #9aa1ac; --faint: #5f6672; --accent: #ffb020; --accent-ink: #0f1115;
+    --danger: #ff5a4e; --ok: #4fd69c;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
     font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
   body { display: grid; grid-template-columns: 210px 1fr; grid-template-rows: 1fr auto; }
   nav { grid-row: 1 / 3; background: var(--panel); border-right: 1px solid var(--line); padding: 18px 10px; }
-  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 10px 18px; font-weight: 600; letter-spacing: .04em; }
-  .reactor { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid var(--accent); position: relative; }
-  .reactor::after { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: #8ce9ff; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 10px 18px; font-weight: 600; }
+  .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+  nav .group { font-size: 11.5px; color: var(--faint); padding: 14px 12px 4px; }
   nav button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--muted);
     padding: 8px 12px; border-radius: 8px; font: inherit; cursor: pointer; }
   nav button:hover { color: var(--text); background: var(--panel-2); }
@@ -41,20 +43,22 @@
     width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
     border-radius: 8px; padding: 7px 10px; font: inherit; outline: none; }
   input:focus, select:focus { border-color: var(--accent); }
-  input::placeholder { color: #566377; }
+  /* Placeholders read "Default: ..." and stay clearly dimmer than a typed value,
+     so an empty field never looks like a saved one. */
+  input::placeholder { color: var(--faint); font-style: italic; }
   select option { background: var(--panel-2); }
   .btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
     padding: 7px 14px; font: inherit; cursor: pointer; white-space: nowrap; }
-  .btn:hover { border-color: #33405a; }
+  .btn:hover { border-color: #3a404b; }
   .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
   .btn:disabled { opacity: .4; cursor: default; }
   .switch { position: relative; width: 42px; height: 24px; flex: none; }
   .switch input { opacity: 0; width: 0; height: 0; }
-  .switch span { position: absolute; inset: 0; background: #2a3346; border-radius: 12px; cursor: pointer; transition: background .15s; }
+  .switch span { position: absolute; inset: 0; background: var(--rim); border-radius: 12px; cursor: pointer; transition: background .15s; }
   .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px;
     border-radius: 50%; background: #c9d5e2; transition: transform .15s; }
   .switch input:checked + span { background: var(--accent); }
-  .switch input:checked + span::after { transform: translateX(18px); background: #fff; }
+  .switch input:checked + span::after { transform: translateX(18px); background: var(--accent-ink); }
   .tag { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
   .tag.on { color: var(--ok); }
   footer { grid-column: 2; display: flex; align-items: center; gap: 10px; padding: 12px 34px;
@@ -66,7 +70,7 @@
 </head>
 <body>
 <nav>
-  <div class="brand"><div class="reactor"></div>JARVIS</div>
+  <div class="brand"><div class="brand-dot"></div>Jarvis</div>
   <div id="nav"></div>
 </nav>
 <main><h1 id="title"></h1><div id="rows"></div></main>
@@ -113,12 +117,18 @@ function change(r, value) {
 // --- drawing ------------------------------------------------------------------
 function drawNav() {
   const nav = document.getElementById("nav");
-  nav.replaceChildren(...data.sections.map(s => {
+  const items = [];
+  let group = "";
+  for (const s of data.sections) {
+    // A small heading whenever the group changes (groups come from schema.SECTION_GROUPS).
+    if (s.group && s.group !== group) items.push(el("div", { className: "group" }, s.group));
+    group = s.group;
     const dirty = s.settings.some(r => r.env in changes || r.env in errors);
     const b = el("button", { className: s.name === current ? "active" : "", onclick: () => { current = s.name; draw(); } }, s.name);
     if (dirty) b.append(el("span", { className: "dot" }));
-    return b;
-  }));
+    items.push(b);
+  }
+  nav.replaceChildren(...items);
 }
 
 // Readable names for key choices: "right_alt" -> "Right Alt", "f13" -> "F13".
@@ -160,7 +170,7 @@ function control(r) {
     return el("div", { className: "control" }, ...kids);
   }
   const input = el("input", { type: r.kind === "number" ? "number" : "text", value: value,
-    placeholder: r.default ?? "", oninput: e => change(r, e.target.value) });
+    placeholder: r.default ? `Default: ${r.default}` : "", oninput: e => change(r, e.target.value) });
   if (r.kind === "number") { input.step = "any"; if (r.min !== null) input.min = r.min; if (r.max !== null) input.max = r.max; }
   return input;
 }

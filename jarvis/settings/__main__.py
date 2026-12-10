@@ -30,7 +30,7 @@ import webview
 
 from jarvis.settings import store
 from jarvis.stop import KEEP_OPEN
-from jarvis.settings.schema import SECTIONS, SETTINGS
+from jarvis.settings.schema import SECTION_GROUPS, SECTIONS, SETTINGS
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data"
@@ -95,7 +95,7 @@ class Api:
                 if s.kind == "mic":
                     row["choices"] = _microphones()
                 rows.append(row)
-            sections.append({"name": name, "settings": rows})
+            sections.append({"name": name, "group": SECTION_GROUPS[name], "settings": rows})
         voices = {p.stem.removeprefix("kokoro_") for p in (DATA / "voice_samples").glob("kokoro_*.wav")}
         return {
             "sections": sections,

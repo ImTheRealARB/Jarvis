@@ -1,6 +1,6 @@
 """
 guiding.py: the guide tool. "How do I insert a table?" makes Jarvis teach
-you instead of doing it: the cyan cursor points at the next thing to
+you instead of doing it: the amber cursor points at the next thing to
 click, Jarvis says one short line ("Click Insert, top left."), and waits
 for YOU to click. Then it looks again and gives the next step, until the
 goal is done.
@@ -359,7 +359,7 @@ TOOLS = [
         tool(
             "guide",
             "Teach the user to do something themselves, step by step: use it for 'how do I...', "
-            "'walk me through...', 'teach me to...', 'show me how to...'. Each step a cyan cursor points "
+            "'walk me through...', 'teach me to...', 'show me how to...'. Each step an amber cursor points "
             "at the next thing and a short line is spoken; it waits for the user's own click, then gives "
             "the next step, until the goal is done. The user does every click; nothing is clicked for them. "
             "Call it straight away (it reads the screen itself, so never call look_at_screen first). "

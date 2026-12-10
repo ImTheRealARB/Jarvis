@@ -37,14 +37,16 @@ def test_pill_draws_the_keyboard_button_and_its_hover():
 
 
 # --- silent replies ----------------------------------------------------------------
-def test_caption_pieces_fit_the_line_and_keep_every_word_in_order():
+def test_caption_pieces_fit_two_lines_and_keep_every_word_in_order():
+    # The HUD shows up to two lines of text, so each piece must wrap into at most two.
     text = ("The Nifty closed up 0.8 percent at a record high, led by banks and IT, while "
-            "midcaps lagged and the rupee was flat against the dollar.")
+            "midcaps lagged and the rupee was flat against the dollar. Crude slipped and gold "
+            "held steady ahead of the Fed meeting on Wednesday.")
     pieces = indicator.caption_pieces(text)
     assert len(pieces) >= 2
     assert " ".join(pieces) == " ".join(text.split())
-    font = indicator._load_fonts()[2]
-    assert all(font.getlength(p) <= indicator._CW - 210 for p in pieces)
+    font = indicator._fonts()
+    assert all(len(indicator.wrap_lines(p, font, indicator._TEXT_W)) <= 2 for p in pieces)
     assert indicator.caption_pieces("Done.") == ["Done."]
     assert indicator.caption_pieces("   ") == []
 

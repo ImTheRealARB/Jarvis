@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from jarvis.settings import store
-from jarvis.settings.schema import BY_ENV, HOTKEY_CHOICES, SETTINGS
+from jarvis.settings.schema import BY_ENV, HOTKEY_CHOICES, SECTION_GROUPS, SECTIONS, SETTINGS
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = (ROOT / "jarvis" / "config.py").read_text(encoding="utf-8")
@@ -70,3 +70,9 @@ def test_hotkey_none_is_written_as_empty(tmp_path):
     env = tmp_path / ".env"
     assert store.save({"JARVIS_HOTKEY": ""}, env) == {}
     assert store.read(env) == {"JARVIS_HOTKEY": ""}
+
+
+def test_every_section_has_a_menu_group():
+    # The settings window's left menu groups sections under headings; a section
+    # added to SECTIONS without a group would crash state() with a KeyError.
+    assert set(SECTION_GROUPS) == set(SECTIONS)

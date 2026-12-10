@@ -3,10 +3,13 @@ tray.py: Jarvis's icon in the Windows system tray (the icons next to the clock).
 
 Jarvis runs with no window, so this icon is your quick control panel:
   - left-click        = Talk when Jarvis is idle, Stop when it is busy
-  - right-click menu  = Stop / Pause or Resume Listening / Settings / Open Log /
-                        Open Sheets Folder / Quit Jarvis
-The icon ring also changes colour to reflect Jarvis's live state (cyan idle/
-listening, violet thinking, gold speaking, crimson stopped, gray paused).
+  - right-click menu  = a status line (what Jarvis is doing right now), then
+                        Talk or Stop / Pause or Resume Listening / Settings /
+                        Open Log / Open Sheets Folder / Quit Jarvis
+The icon also changes colour with Jarvis's live state, using the Amber hand
+palette (voice/style.py): amber idle and speaking, white listening (your
+turn), dim amber thinking, red error, grey stopped, and a hollow grey ring
+while paused.
 """
 
 import os
@@ -19,7 +22,7 @@ from PIL import Image, ImageDraw
 
 from jarvis import config, stop
 from jarvis.settings.launch import open_settings
-from jarvis.voice import indicator
+from jarvis.voice import indicator, style
 
 # Optional pause/resume hooks registered by main.py when voice mode is enabled.
 _get_paused = None
@@ -41,25 +44,44 @@ def set_pause_toggle(getter, setter) -> None:
     _set_paused = setter
 
 
-def _make_icon(rgb: tuple[int, int, int]) -> Image.Image:
-    """Draw a crisp 64x64 ring + core dot in the given RGB colour."""
+def _make_icon(rgb: tuple[int, int, int], core: bool = True) -> Image.Image:
+    """Draw a crisp 64x64 ring (+ core dot unless core=False) in the given RGB colour."""
     size = 64
     image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     draw.ellipse((6, 6, size - 6, size - 6), outline=(*rgb, 255), width=8)
-    draw.ellipse((23, 23, size - 23, size - 23), fill=(*rgb, 255))
+    if core:
+        draw.ellipse((23, 23, size - 23, size - 23), fill=(*rgb, 255))
     return image
 
 
 _STATE_ICONS = {
-    "idle": _make_icon((65, 185, 235)),
-    "listening": _make_icon((40, 225, 255)),
-    "thinking": _make_icon((145, 110, 255)),
-    "speaking": _make_icon((255, 168, 45)),
-    "stopped": _make_icon((235, 65, 80)),
-    "error": _make_icon((240, 90, 50)),
-    "paused": _make_icon((130, 140, 155)),
+    "idle": _make_icon(style.AMBER),
+    "listening": _make_icon(style.YOU),       # white: it is your turn to talk
+    "thinking": _make_icon(style.AMBER_DIM),
+    "speaking": _make_icon(style.AMBER),
+    "stopped": _make_icon(style.GREY),
+    "error": _make_icon(style.RED),
+    "paused": _make_icon(style.GREY, core=False),  # hollow, so it differs from a brief "stopped"
 }
+
+# The first, greyed-out line of the right-click menu: what Jarvis is doing now,
+# so you can check on it without opening anything.
+_STATUS_LINES = {
+    "idle": 'Jarvis is waiting for "Hey Jarvis"' if config.WAKE_WORD else "Jarvis is ready",
+    "listening": "Jarvis is listening",
+    "thinking": "Jarvis is thinking",
+    "speaking": "Jarvis is speaking",
+    "stopped": "Jarvis stopped",
+    "error": "Jarvis hit an error (see Open Log)",
+}
+
+
+def status_line() -> str:
+    """The menu's status line for the current state (paused wins over everything)."""
+    if _get_paused and _get_paused():
+        return "Jarvis is paused (not listening)"
+    return _STATUS_LINES.get(indicator.get_state(), "Jarvis is ready")
 
 
 def _toggle_pause() -> None:
@@ -89,6 +111,10 @@ def _watch_state(icon: pystray.Icon) -> None:
             key = "idle"
         if key != last_key:
             icon.icon = _STATE_ICONS[key]
+            # pystray builds the Windows menu once and only rebuilds it when told to,
+            # so labels that depend on state (the status line, "Talk" vs "Stop")
+            # would otherwise stay stuck at whatever they were at startup.
+            icon.update_menu()
             last_key = key
         time.sleep(0.4)
 
@@ -107,6 +133,9 @@ def _run() -> None:
             stop.stop_everything()
 
     menu = pystray.Menu(
+        # Greyed out (enabled=False): it is information, not something to click.
+        pystray.MenuItem(lambda _item: status_line(), None, enabled=False),
+        pystray.Menu.SEPARATOR,
         # default=True: runs on plain left-click of the tray icon.
         pystray.MenuItem(click_label, lambda: click_action(), default=True),
         pystray.MenuItem(

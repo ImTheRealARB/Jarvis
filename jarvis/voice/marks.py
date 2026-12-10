@@ -4,15 +4,15 @@ me the three buttons in order"). This file only draws; pointer.py puts the
 picture in a see-through window, and tools/marking.py decides what to mark.
 
 Three kinds of mark:
-  - highlight: a cyan box around a control whose edges we know (from the
+  - highlight: an amber outline (no fill) around a control whose edges we know (from the
     control list), or a ring around a spot found by looking at a screenshot
     (only its centre is known, so a box would pretend to know its edges).
   - arrow: a thick arrow coming in from the side toward the screen's
     middle, its tip just outside the thing.
   - step: a thinner box or ring with a numbered badge on its top-left
     corner, for "first this, then this".
-Any mark can carry a short label in a dark bubble, the same look as the
-pointing cursor's bubble.
+Any mark can carry a short label in an ink chip with an amber stripe, the
+same look as the pointing cursor's label (style.chip).
 
 How the picture is made: each mark becomes its own small picture (a
 "sprite") placed at its spot on screen, then all sprites are pasted onto
@@ -29,8 +29,14 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageDraw, ImageFont
 
-CYAN = (26, 199, 250)  # the same cyan as pointer.CYAN (a test checks they match)
-DARK = (10, 16, 26)  # outline under the cyan, so marks read on white pages and dark ones
+from jarvis.voice import style
+
+# Jarvis's marks are amber (style.py: "everything Jarvis does is amber"). Amber, not
+# blue or cyan, because Windows and most apps use blue for their OWN selection and
+# focus rings: a blue mark on a blue ribbon was hard to tell from the app's state.
+AMBER = style.AMBER
+DARK = style.INK  # the casing under the amber, so marks read on white pages and dark ones
+CASING_ALPHA = 220  # how solid that casing is; high enough to separate amber from yellow/orange content
 SS = 2  # supersampling factor (see above)
 KINDS = ("highlight", "arrow", "step")
 
@@ -135,7 +141,7 @@ def keep_on(left: float, top: float, width: float, height: float,
 
 # --- the pieces ---------------------------------------------------------------------
 def _bubble(label: str, scale: float) -> Image.Image:
-    """A label in a dark rounded bubble with a cyan edge (the pointing cursor's look)."""
+    """A label chip: ink with an amber stripe on the left (the pointing cursor's look)."""
     k = scale * SS
     font = _font(round(13 * k))
     ascent_top, text_bottom = font.getbbox("Ag")[1], font.getbbox("Ag")[3]
@@ -145,8 +151,7 @@ def _bubble(label: str, scale: float) -> Image.Image:
     width, height = width + (-width) % SS, height + (-height) % SS  # whole pixels after shrinking
     image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((0, 0, width - 1, height - 1), radius=8 * k, fill=DARK + (238,),
-                           outline=CYAN + (200,), width=max(1, round(k)))
+    style.chip(draw, (0, 0, width - 1, height - 1), radius=8 * k, bar=style.CHIP_BAR * k)
     # getbbox's top is the gap above the tallest letter; subtract it so the text sits centred.
     draw.text((pad_x, pad_y - ascent_top), label, font=font, fill=(240, 248, 255, 255))
     return image.resize((width // SS, height // SS), Image.Resampling.LANCZOS)
@@ -160,15 +165,16 @@ def _outline(mark: Mark, scale: float, thick: bool) -> tuple[_Sprite, tuple[floa
     pen = _Pen((rect[0] - under, rect[1] - under, rect[2] + under, rect[3] + under))
     outer = pen.rect(rect[0] - 1.25 * scale, rect[1] - 1.25 * scale, rect[2] + 1.25 * scale, rect[3] + 1.25 * scale)
     inner = pen.rect(*rect)
-    fill = CYAN + ((34,) if thick else (0,))  # a faint cyan wash inside a highlight, none for a step
+    # No fill inside, on purpose: the old faint wash tinted the very control we were
+    # pointing at. The outline alone says "this one"; the inside stays the app's own pixels.
     if shape == "box":
         radius = 6 * scale * SS
-        pen.draw.rounded_rectangle(outer, radius=radius + 1.25 * scale * SS, outline=DARK + (150,),
+        pen.draw.rounded_rectangle(outer, radius=radius + 1.25 * scale * SS, outline=DARK + (CASING_ALPHA,),
                                    width=round(under * SS))
-        pen.draw.rounded_rectangle(inner, radius=radius, fill=fill, outline=CYAN + (255,), width=round(line * SS))
+        pen.draw.rounded_rectangle(inner, radius=radius, outline=AMBER + (255,), width=round(line * SS))
     else:
-        pen.draw.ellipse(outer, outline=DARK + (150,), width=round(under * SS))
-        pen.draw.ellipse(inner, fill=fill, outline=CYAN + (255,), width=round(line * SS))
+        pen.draw.ellipse(outer, outline=DARK + (CASING_ALPHA,), width=round(under * SS))
+        pen.draw.ellipse(inner, outline=AMBER + (255,), width=round(line * SS))
     return pen.done(), rect
 
 
@@ -184,12 +190,12 @@ def _label_above(label: str, rect, monitor, scale: float, indent: float = 0.0) -
 
 
 def _badge(number: int, centre: tuple[float, float], monitor, scale: float) -> _Sprite:
-    """A cyan disc with the step number in dark text, kept fully on screen."""
+    """An amber disc with the step number in ink, kept fully on screen."""
     radius = 13 * scale
     left, top = keep_on(centre[0] - radius, centre[1] - radius, 2 * radius, 2 * radius, monitor)
     pen = _Pen((left - scale, top - scale, left + 2 * radius + scale, top + 2 * radius + scale))
-    pen.draw.ellipse(pen.rect(left, top, left + 2 * radius, top + 2 * radius), fill=CYAN + (255,),
-                     outline=DARK + (200,), width=round(1.5 * scale * SS))
+    pen.draw.ellipse(pen.rect(left, top, left + 2 * radius, top + 2 * radius), fill=AMBER + (255,),
+                     outline=DARK + (CASING_ALPHA,), width=round(1.5 * scale * SS))
     font = _font(round(15 * scale * SS))
     cx, cy = pen.p(left + radius, top + radius)
     pen.draw.text((cx, cy), str(number), font=font, fill=DARK + (255,), anchor="mm")  # "mm": centred both ways
@@ -208,9 +214,9 @@ def _arrow(mark: Mark, monitor, scale: float) -> list[_Sprite]:
     xs, ys = [tail_x, *(x for x, _ in head)], [tail_y, *(y for _, y in head)]
     pen = _Pen((min(xs) - margin, min(ys) - margin, max(xs) + margin, max(ys) + margin))
     shaft = [pen.p(tail_x, tail_y), pen.p(base_x, base_y)]
-    pen.draw.line(shaft, fill=DARK + (150,), width=round(11 * scale * SS))
-    pen.draw.line(shaft, fill=CYAN + (255,), width=round(6 * scale * SS))
-    pen.draw.polygon([pen.p(x, y) for x, y in head], fill=CYAN + (255,), outline=DARK + (200,),
+    pen.draw.line(shaft, fill=DARK + (CASING_ALPHA,), width=round(11 * scale * SS))
+    pen.draw.line(shaft, fill=AMBER + (255,), width=round(6 * scale * SS))
+    pen.draw.polygon([pen.p(x, y) for x, y in head], fill=AMBER + (255,), outline=DARK + (CASING_ALPHA,),
                      width=round(1.5 * scale * SS))
     sprites = [pen.done()]
     if mark.label:

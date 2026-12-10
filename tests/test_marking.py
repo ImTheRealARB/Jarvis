@@ -12,7 +12,7 @@ import pytest
 
 from jarvis.tools import marking, uia
 from jarvis.tools.pointing import Found
-from jarvis.voice import marks, pointer
+from jarvis.voice import marks, pointer, style
 from jarvis.voice.marks import Mark
 
 MONITOR = (0, 0, 1920, 1080)
@@ -111,10 +111,12 @@ def test_render_covers_every_mark_and_reports_where_the_picture_goes():
     tip, tail = marks.arrow_ends(mark_list[1], MONITOR, 1.0)
     for x, y in (tip, tail):  # the arrow (coming from the upper left here) is all in the picture
         assert left <= x < left + image.width and top <= y < top + image.height
-    # The box line is drawn (opaque cyan-ish) and the inside is only a faint wash.
+    # The box line is drawn (opaque amber: lots of red, little blue) and the inside is
+    # left fully see-through. Amber hand design: the old faint wash tinted the very
+    # control Jarvis was pointing at, so highlights are outline-only now.
     r, g, b, a = image.getpixel((round(97.5 - left), round(120 - top)))
-    assert a > 200 and b > 200
-    assert image.getpixel((150 - left, 120 - top))[3] < 60
+    assert a > 200 and r > 200 and b < 100
+    assert image.getpixel((150 - left, 120 - top))[3] == 0
     # Far from every mark, the picture is see-through.
     assert image.getpixel((1000 - left, 200 - top))[3] == 0
 
@@ -142,8 +144,11 @@ def test_render_refuses_unknown_kinds_and_unnumbered_steps():
         marks.render([Mark("step", (0, 0, 10, 10), True)], [(MONITOR, 1.0)])
 
 
-def test_marks_use_the_pointer_cyan():
-    assert marks.CYAN == pointer.CYAN
+def test_marks_and_pointer_share_one_amber():
+    # Both come from style.py now, so they cannot drift apart; this guards against
+    # someone re-adding a local colour constant in one file.
+    assert marks.AMBER == pointer.AMBER == style.AMBER
+
 
 
 # --- fading out ---------------------------------------------------------------------

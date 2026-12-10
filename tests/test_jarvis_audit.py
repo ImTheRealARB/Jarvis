@@ -203,40 +203,62 @@ def test_indicator_preview_renders_all_states_fast(tmp_path):
 
     # First verify headless preview rendering for all visual states.
     states = [
-        ("listening", "Listening", "Jarvis, check Bengaluru weather and Nifty", 0.65, False),
+        ("listening", "Listening", "Listening...", 0.65, False),
         ("thinking", "Searching Google", "You: Who won the last Formula 1 race?", 0.35, False),
         ("speaking", "Speaking", "Bengaluru is 24 degrees and mostly clear today.", 0.80, False),
+        ("error", "Error", "Could not reach brain", 0.0, False),
         ("stopped", "Stopped", "Stopped", 0.10, True),
     ]
     for st, lbl, cap, lvl, hov in states:
         img = indicator.render_preview_image(st, status=lbl, caption=cap, level=lvl, hover_stop=hov)
-        assert img.size == (640, 126)
+        assert img.size == (indicator._CW, indicator._CH)
         assert img.mode == "RGBA"
         arr = np.asarray(img)
-        assert arr[..., 3].max() > 200  # opaque capsule center
-        assert arr[0, 0, 3] == 0        # transparent outer corner
+        assert arr[-indicator._H1 // 2, indicator._CW // 2, 3] == 255  # opaque capsule middle
+        assert arr[0, 0, 3] == 0        # see-through outer corner
         img.save(tmp_path / f"hud_{st}.png")
 
-    # Then benchmark steady-state per-frame composition (reusing _Canvas and _TextCache,
-    # exactly as _run() does at 40 FPS).
-    canvas = indicator._Canvas()
-    text_cache = indicator._TextCache()
-    scope = indicator.Scope()
-    base, core_c = indicator._PALETTE["listening"]
+    # Then time steady-state frames, reusing one renderer exactly as _run() does at 40 FPS.
+    renderer, wave = indicator._Renderer(), indicator._Wave()
+    lines = indicator.layout_text("speaking", "Speaking", "Bengaluru is 24 degrees and mostly clear today.", "")
     t0 = time.perf_counter()
-    for i in range(30):
-        scope.advance(1 / 40, 0.6)
-        power, fresh = scope.dots(1 / 40, pulse=False)
-        light = np.maximum(power, indicator._GRID)[..., None]
-        colour = base + (core_c - base) * fresh[..., None]
-        dot_rgb = canvas.plate_mid + (colour - canvas.plate_mid) * light
-        rgb = indicator._compose_frame(
-            canvas, text_cache, dot_rgb, power, colour, base, core_c,
-            0.6, float(i * 4), 1.0, "Listening", "", "Jarvis, check weather", False,
-        )
-        assert rgb.shape == (126, 640, 3)
-    per_frame_ms = (time.perf_counter() - t0) * 1000 / 30
-    assert per_frame_ms < 25.0  # 40 FPS frame budget = 25 ms
+    for _ in range(60):
+        wave.advance(1 / 40, 0.6, "speaking")
+        frame = renderer.frame("speaking", indicator.style.AMBER, wave.offsets("speaking"), lines, False)
+        assert frame.size == (indicator._CW, indicator._CH)
+    per_frame_ms = (time.perf_counter() - t0) * 1000 / 60
+    # The old dot-grid HUD took about 7.5 ms a frame (AUDIT.md). The redesign's point
+    # is to be far cheaper; 4 ms leaves room for a slow CI machine.
+    assert per_frame_ms < 4.0
+
+
+def test_hud_text_says_one_thing_per_state():
+    from jarvis.voice import indicator, style
+
+    # Speaking: the sentence only, no "Speaking" label repeating what the line shows.
+    lines = indicator.layout_text("speaking", "Speaking", "It is 24 degrees.", "")
+    assert [[t for t, _ in line] for line in lines] == [["It is 24 degrees."]]
+    # Thinking: what it is doing plus a muted timer, then what it heard, muted.
+    lines = indicator.layout_text("thinking", "Searching Google", "You: who won?", "1.4s")
+    assert lines[0] == [("Searching Google", style.TEXT), ("  1.4s", style.MUTED)]
+    assert lines[1] == [("You: who won?", style.MUTED)]
+
+
+def test_long_spoken_sentence_pages_instead_of_cutting_off():
+    from jarvis.voice import indicator
+
+    # Regression: the old HUD cut long captions to one line ending in "...".
+    sentence = ("Max Verstappen won the Abu Dhabi Grand Prix on Sunday, his fourth win of the season, "
+                "finishing eleven seconds ahead of Lando Norris and Charles Leclerc in third place.")
+    all_lines = indicator.wrap_lines(sentence, indicator._fonts(), indicator._TEXT_W)
+    assert len(all_lines) > 2
+    first = indicator.layout_text("speaking", "", sentence, "", progress=0.0)
+    last = indicator.layout_text("speaking", "", sentence, "", progress=0.99)
+    shown_first = [line[0][0] for line in first]
+    shown_last = [line[0][0] for line in last]
+    assert shown_first == all_lines[:2] and shown_last != shown_first
+    assert shown_last[-1] == all_lines[-1]  # the end of the sentence is reached, uncut
+    assert not any(text.endswith("...") for text in shown_first + shown_last)
 
 
 # --- 5. Desktop, Spreadsheet, Reminders, Info, Web, Browse tests --------------
