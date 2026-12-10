@@ -219,16 +219,20 @@ def test_indicator_preview_renders_all_states_fast(tmp_path):
         img.save(tmp_path / f"hud_{st}.png")
 
     # Then time steady-state frames, reusing one renderer exactly as _run() does at 40 FPS.
-    renderer, wave = indicator._Renderer(), indicator._Wave()
+    renderer, scope = indicator._Renderer(), indicator.Scope()
+    base, core = indicator._PALETTE["speaking"]
     lines = indicator.layout_text("speaking", "Speaking", "Bengaluru is 24 degrees and mostly clear today.", "")
     t0 = time.perf_counter()
     for _ in range(60):
-        wave.advance(1 / 40, 0.6, "speaking")
-        frame = renderer.frame("speaking", indicator.style.AMBER, wave.offsets("speaking"), lines, False)
+        # Everything one tick does: simulate, paint the dots, compose the frame.
+        scope.advance(1 / 40, 0.6)
+        power, fresh = scope.dots(1 / 40, pulse=False)
+        frame = renderer.frame("speaking", indicator.paint_field(power, fresh, base, core), lines, False)
         assert frame.size == (indicator._CW, indicator._CH)
     per_frame_ms = (time.perf_counter() - t0) * 1000 / 60
-    # The old dot-grid HUD took about 7.5 ms a frame (AUDIT.md). The redesign's point
-    # is to be far cheaper; 4 ms leaves room for a slow CI machine.
+    # The first dot-scope HUD took about 7.5 ms a frame (AUDIT.md) because it
+    # repainted the whole window in numpy. Painting only the dot field must
+    # stay well under that; 4 ms leaves room for a slow machine.
     assert per_frame_ms < 4.0
 
 

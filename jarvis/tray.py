@@ -6,7 +6,7 @@ Jarvis runs with no window, so this icon is your quick control panel:
   - right-click menu  = a status line (what Jarvis is doing right now), then
                         Talk or Stop / Pause or Resume Listening / Settings /
                         Open Log / Open Sheets Folder / Quit Jarvis
-The icon also changes colour with Jarvis's live state, using the Amber hand
+The icon is the Jarvis mark (style.mark) and changes colour with Jarvis's live state, using the Amber hand
 palette (voice/style.py): amber idle and speaking, white listening (your
 turn), dim amber thinking, red error, grey stopped, and a hollow grey ring
 while paused.
@@ -18,7 +18,7 @@ import threading
 import time
 
 import pystray
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from jarvis import config, stop
 from jarvis.settings.launch import open_settings
@@ -45,14 +45,8 @@ def set_pause_toggle(getter, setter) -> None:
 
 
 def _make_icon(rgb: tuple[int, int, int], core: bool = True) -> Image.Image:
-    """Draw a crisp 64x64 ring (+ core dot unless core=False) in the given RGB colour."""
-    size = 64
-    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    draw.ellipse((6, 6, size - 6, size - 6), outline=(*rgb, 255), width=8)
-    if core:
-        draw.ellipse((23, 23, size - 23, size - 23), fill=(*rgb, 255))
-    return image
+    """The Jarvis mark (style.mark) at 64 px in the state's colour; Windows shrinks it for the tray."""
+    return style.mark(64, rgb, core=core)
 
 
 _STATE_ICONS = {

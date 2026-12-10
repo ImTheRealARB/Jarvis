@@ -36,6 +36,30 @@ def test_pill_draws_the_keyboard_button_and_its_hover():
     assert plain.getpixel(centre) != hover.getpixel(centre)
 
 
+def test_pill_has_a_gear_button_that_opens_nothing_else():
+    # The gear is a real button again (not a right-click menu): clicking its
+    # centre must hit "gear", and the grip must stay a drag area.
+    mid = indicator._PH / 2
+    assert indicator.pill_button_at(indicator._GEAR_X, mid) == "gear"
+    assert indicator.pill_button_at(indicator._KEYS_X, mid) == "keys"
+    assert indicator.pill_button_at(indicator._MIC_X, mid) == "mic"
+    assert indicator.pill_button_at(indicator._GRIP_X, mid) is None
+    plain, hover = indicator._render_pill(None), indicator._render_pill("gear")
+    centre = (indicator._GEAR_X + 10, indicator._PH // 2 + 9)  # inside the hover disc, off the cog
+    assert plain.getpixel(centre) != hover.getpixel(centre)
+
+
+def test_typed_box_send_button_lights_amber_only_with_text():
+    idle, ready = indicator.render_box(False), indicator.render_box(True)
+    assert idle.size == (indicator._BOX_W, indicator._BOX_H)
+    # A point on the send disc, beside the arrow.
+    spot = (indicator._SEND_CX + 9, indicator._BOX_H // 2 + 6)
+    assert ready.getpixel(spot) == indicator.style.AMBER
+    assert idle.getpixel(spot) != indicator.style.AMBER
+    # The corners are the colour-key colour, so Windows makes them see-through.
+    assert idle.getpixel((0, 0)) == indicator._KEY
+
+
 # --- silent replies ----------------------------------------------------------------
 def test_caption_pieces_fit_two_lines_and_keep_every_word_in_order():
     # The HUD shows up to two lines of text, so each piece must wrap into at most two.

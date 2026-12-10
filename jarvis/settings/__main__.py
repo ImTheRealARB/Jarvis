@@ -35,6 +35,7 @@ from jarvis.settings.schema import SECTION_GROUPS, SECTIONS, SETTINGS
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data"
 TITLE = "Jarvis Settings"
+ICON = ROOT / "jarvis" / "assets" / "jarvis.ico"  # made by python -m jarvis.assets.make_icon
 TASK = "Jarvis"  # the Windows login task that runs main.py
 _NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: helper commands flash no console
 
@@ -168,9 +169,12 @@ def main() -> None:
         _focus_existing()
         sys.exit(0)
     page = (Path(__file__).parent / "window.html").read_text(encoding="utf-8")
-    webview.create_window(TITLE, html=page, js_api=Api(), width=920, height=680, min_size=(760, 520),
-                          background_color="#0b0e15")
-    webview.start()
+    # Windows groups taskbar buttons by an "app ID"; without our own, this
+    # window would join python.exe's group and show Python's icon there.
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Jarvis.Settings")
+    webview.create_window(TITLE, html=page, js_api=Api(), width=960, height=700, min_size=(780, 540),
+                          background_color="#0f1115")
+    webview.start(icon=str(ICON))  # the Jarvis mark in the title bar and taskbar
     del mutex
 
 

@@ -56,7 +56,7 @@ To start Jarvis at login (hidden, restarted if it crashes), run `powershell -Exe
 <details>
 <summary><b>Configuration</b></summary>
 
-Settings live in `.env`; only the key and your name are required. To change them without editing the file, right-click the pill or the tray icon and choose **Settings...**, or say "open settings" (or run `python -m jarvis.settings`). Changes apply after the window's **Restart Jarvis** button. [`.env.example`](.env.example) lists all of them.
+Settings live in `.env`; only the key and your name are required. To change them without editing the file, click the gear on the pill, or right-click the tray icon and choose **Settings...**, or say "open settings" (or run `python -m jarvis.settings`). Changes apply after the window's **Restart Jarvis** button. [`.env.example`](.env.example) lists all of them.
 
 | Name | Default | What it does |
 |---|---|---|
@@ -115,4 +115,4 @@ $env:OPENCODE_GO_API_KEY = "test"; $env:JARVIS_OWNER_NAME = "Test"; python -m py
 
 ## License
 
-[MIT](LICENSE). The HUD in `jarvis/voice/indicator.py` began as a port of the "dot scope" from [Hex](https://github.com/anomalyco/hex) (MIT, Copyright (c) 2026 Christopher Langton); its microphone auto-level (`_AutoLevel`) still comes from that port. The pointing cursor borrows two ideas, written fresh for Jarvis: a cursor that flies to what the model points at, from [Clicky](https://github.com/farzaa/clicky) (MIT), and reading the front window's controls as a numbered list, from [Nus Companion](https://github.com/potlakai/nus-companion) (Apache-2.0). The Kokoro, Whisper and openWakeWord models are downloaded from their own sources and keep their own licences. Built on [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and [openWakeWord](https://github.com/dscripka/openWakeWord).
+[MIT](LICENSE). The HUD's waveform in `jarvis/voice/indicator.py` is a port of the "dot scope" from [Hex](https://github.com/anomalyco/hex) (MIT, Copyright (c) 2026 Christopher Langton), as is its microphone auto-level (`_AutoLevel`). The pointing cursor borrows two ideas, written fresh for Jarvis: a cursor that flies to what the model points at, from [Clicky](https://github.com/farzaa/clicky) (MIT), and reading the front window's controls as a numbered list, from [Nus Companion](https://github.com/potlakai/nus-companion) (Apache-2.0). The Kokoro, Whisper and openWakeWord models are downloaded from their own sources and keep their own licences. Built on [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and [openWakeWord](https://github.com/dscripka/openWakeWord).
