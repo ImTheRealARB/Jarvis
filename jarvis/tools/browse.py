@@ -19,8 +19,6 @@ import json
 import threading
 from pathlib import Path
 
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
 
 from jarvis.tools.schema import tool
 
@@ -40,6 +38,12 @@ async def _serve(ready: asyncio.Future) -> None:
     """Open the MCP connection, then process queued scripts until it breaks."""
     global _requests
     _requests = asyncio.Queue()
+    # Imported here, not at the top: the MCP library costs about 0.3 s to
+    # import, and Browse now connects only after Jarvis is ready, so this
+    # keeps that cost off startup.
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
     params = StdioServerParameters(command=str(_BROWSE_EXE), args=["mcp"])
     log_path = Path(__file__).resolve().parents[2] / "data" / "browse.log"
     with open(log_path, "a", encoding="utf-8") as errlog:

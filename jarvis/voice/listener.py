@@ -40,11 +40,14 @@ openWakeWord and Whisper expect. We read it in chunks of 1,280 samples
 """
 
 import concurrent.futures
+import importlib.machinery
+import importlib.util
 import queue
 import re
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from jarvis import config
 
@@ -55,12 +58,9 @@ if config.WHISPER_DEVICE == "cuda":
     add_cuda_dlls()
 
 import numpy as np  # noqa: E402
-import openwakeword  # noqa: E402
 import requests  # noqa: E402
 import sounddevice as sd  # noqa: E402
 from faster_whisper import WhisperModel  # noqa: E402
-from openwakeword.model import Model
-from openwakeword.vad import VAD
 
 from jarvis import brain, stop  # noqa: E402
 from jarvis.tools import laptop, screen  # noqa: E402
@@ -168,14 +168,44 @@ def _load_whisper() -> WhisperModel:
         print(f"[voice] Whisper {config.WHISPER_MODEL} is not downloaded yet; downloading it once...")
         return WhisperModel(config.WHISPER_MODEL, device=config.WHISPER_DEVICE, compute_type=compute)
 
+def _load_vad_class():
+    """
+    The Silero speech detector (VAD: voice activity detection) class from
+    openWakeWord, loaded WITHOUT the rest of the openWakeWord package.
+
+    Why: `from openwakeword.vad import VAD` first runs the package's
+    __init__.py, which imports its verifier-training code and with it
+    scikit-learn and SciPy: about 1,670 modules and 1.2 s (more on a cold
+    start), every start, for code Jarvis never uses. vad.py itself needs
+    only onnxruntime and numpy, so we run that one file directly (measured
+    0.04 s). If a future openWakeWord moves vad.py, this fails loudly at
+    startup instead of silently.
+    """
+    spec = importlib.machinery.PathFinder.find_spec("openwakeword")
+    if spec is None or not spec.submodule_search_locations:
+        raise RuntimeError("openwakeword is not installed (pip install -r requirements.txt)")
+    path = Path(spec.submodule_search_locations[0]) / "vad.py"
+    if not path.exists():
+        raise RuntimeError(f"openwakeword has no vad.py at {path}; the speech detector moved in this version")
+    file_spec = importlib.util.spec_from_file_location("_jarvis_openwakeword_vad", path)
+    module = importlib.util.module_from_spec(file_spec)
+    file_spec.loader.exec_module(module)
+    return module.VAD
+
+
 class Listener:
     def __init__(self) -> None:
         self.wake = None
         if config.WAKE_WORD:
+            # Only the wake word needs the full openWakeWord package (and its
+            # scikit-learn import), so only then is it loaded.
+            import openwakeword
+            from openwakeword.model import Model
+
             print("[voice] loading wake word model (hey_jarvis)...")
             openwakeword.utils.download_models(["hey_jarvis"])  # no-op once downloaded
             self.wake = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
-        self.vad = VAD()
+        self.vad = _load_vad_class()()
         # What the hotkey and the pill ask for: "start", "send", "cancel",
         # "lock" (from hotkey.py) and "click" (pill / tray icon).
         self.events: queue.Queue = queue.Queue()

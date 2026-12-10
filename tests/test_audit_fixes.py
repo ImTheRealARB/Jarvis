@@ -429,3 +429,20 @@ def test_m3_audio_just_after_release_is_kept():
     threading.Thread(target=late_mic, daemon=True).start()
     assert lis._record_held() == "hello"
     assert got == [1]
+
+
+# --- Startup: the speech detector loads without scikit-learn -----------------
+def test_startup_vad_loads_without_sklearn():
+    # A fresh interpreter, so modules other tests imported don't count.
+    code = (
+        "import sys, numpy as np\n"
+        "from jarvis.voice import listener\n"
+        "vad = listener._load_vad_class()()\n"
+        "assert 0.0 <= vad.predict(np.zeros(1280, np.int16)) <= 1.0\n"
+        "loaded = [m for m in sys.modules if m.split('.')[0] in ('sklearn', 'openwakeword', 'mcp')]\n"
+        "print(loaded)\n"
+    )
+    env = dict(os.environ, PYTHONPATH=str(ROOT), OPENCODE_GO_API_KEY="test", JARVIS_OWNER_NAME="Test")
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-800:]
+    assert done.stdout.strip().splitlines()[-1] == "[]"
