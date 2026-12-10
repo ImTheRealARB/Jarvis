@@ -15,7 +15,7 @@
   <img src="docs/screenshots/jarvis-speaking.png" alt="Jarvis HUD while speaking" width="600">
 </p>
 
-You hold a key (or click the pill near the taskbar, or turn on the "Jarvis" wake word), Jarvis turns speech into text with Whisper, lets a tool-calling language model do the task, and speaks the answer with Kokoro. Speech recognition and voice run on your machine, and with the wake word off the microphone is closed while Jarvis is idle; only the text request goes to the model. Out of the box it handles timers, reminders, notes, weather, news, market quotes, volume, brightness, media keys and "what's on my screen?". Optional integrations add Spotify, Obsidian memory, app and browser control, and Gmail, Calendar and Drive through Claude Code.
+You hold a key (or click the pill near the taskbar, or turn on the "Jarvis" wake word), Jarvis turns speech into text with Whisper, lets a tool-calling language model do the task, and speaks the answer with Kokoro. Speech recognition and voice run on your machine, and with the wake word off the microphone is closed while Jarvis is idle; only the text request goes to the model. Out of the box it handles timers, reminders, notes, weather, news, market quotes, volume, brightness, media keys, "what's on my screen?" and "where's the save button?" (a cyan cursor flies to it). Optional integrations add Spotify, Obsidian memory, app and browser control, and Gmail, Calendar and Drive through Claude Code.
 
 ## Installation
 
@@ -100,7 +100,7 @@ pip install --no-deps kokoro-onnx==0.6.1
 - Windows only: app control, volume, the HUD and single-instance locking use Win32 APIs.
 - The system prompt in `jarvis/brain.py` and a few tool descriptions address the author by name and assume Brave. Edit them to make Jarvis yours.
 - Conversations are kept in memory and forgotten on restart (Obsidian memory persists).
-- Screenshots ("what's on my screen?") and memory notes are sent to your model provider.
+- Screenshots ("what's on my screen?") and memory notes are sent to your model provider. Pointing sends the names of the front window's buttons and tabs, and a screenshot only when those don't match.
 - `server.py` and `alexa_skill/` are an unused Alexa relay, kept for reference.
 
 </details>
@@ -115,4 +115,4 @@ $env:OPENCODE_GO_API_KEY = "test"; $env:JARVIS_OWNER_NAME = "Test"; python -m py
 
 ## License
 
-[MIT](LICENSE). The HUD waveform in `jarvis/voice/indicator.py` is a port of the "dot scope" from [Hex](https://github.com/anomalyco/hex) (MIT, Copyright (c) 2026 Christopher Langton). The Kokoro, Whisper and openWakeWord models are downloaded from their own sources and keep their own licences. Built on [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and [openWakeWord](https://github.com/dscripka/openWakeWord).
+[MIT](LICENSE). The HUD waveform in `jarvis/voice/indicator.py` is a port of the "dot scope" from [Hex](https://github.com/anomalyco/hex) (MIT, Copyright (c) 2026 Christopher Langton). The pointing cursor borrows two ideas, written fresh for Jarvis: a cursor that flies to what the model points at, from [Clicky](https://github.com/farzaa/clicky) (MIT), and reading the front window's controls as a numbered list, from [Nus Companion](https://github.com/potlakai/nus-companion) (Apache-2.0). The Kokoro, Whisper and openWakeWord models are downloaded from their own sources and keep their own licences. Built on [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and [openWakeWord](https://github.com/dscripka/openWakeWord).

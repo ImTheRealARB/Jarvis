@@ -93,6 +93,7 @@ _TOOL_LABELS = {
     "read_webpage": "Reading page",
     "use_browser": "Using browser",
     "look_at_screen": "Reading screen",
+    "point_at": "Pointing",
     "build_spreadsheet": "Building sheet",
     "ask_my_accounts": "Checking accounts",
     "open_app": "Opening app",
@@ -164,9 +165,10 @@ def _execute_tool_fn(name: str, arguments: str) -> str:
         return f"Error: invalid JSON arguments for {name}: {e}"
     if not isinstance(kwargs, dict):
         return f"Error: arguments for {name} must be a JSON object, got {type(kwargs).__name__}."
-    if name not in _PARALLEL_SAFE_TOOLS and name != "look_at_screen":
+    if name not in _PARALLEL_SAFE_TOOLS and name not in ("look_at_screen", "point_at"):
         # This tool may change the screen, so the screenshot from your key
         # press is out of date: later looks must take a fresh one.
+        # (point_at only draws the cursor, which screenshots never see.)
         forget_press_capture()
     try:
         return str(fn(**kwargs))

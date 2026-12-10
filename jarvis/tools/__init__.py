@@ -28,6 +28,12 @@ def load_tools():
     modules = [basic, laptop, reminders, notes, info, screen, web, settings_tool]
     enabled = ["time", "laptop basics", "reminders", "notes", "weather/news/markets", "screen reading", "web pages", "settings"]
 
+    if config.POINTER:
+        from jarvis.tools import pointing
+
+        modules.append(pointing)
+        enabled.append("pointing cursor")
+
     if config.OBSIDIAN_VAULT:
         from jarvis.tools import memory
 

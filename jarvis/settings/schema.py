@@ -37,7 +37,7 @@ class Setting:
     required: bool = False   # config.py refuses to start without it
 
 
-SECTIONS = ["You", "Activation", "Voice", "Hearing", "Brain", "Permissions", "Keys and integrations", "App"]
+SECTIONS = ["You", "Activation", "Voice", "Hearing", "Brain", "Cursor", "Permissions", "Keys and integrations", "App"]
 
 SETTINGS: list[Setting] = [
     # --- You
@@ -77,6 +77,9 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_VISION_MODEL", "Screen-reading model", "Brain", default="claude-haiku-5-5"),
     Setting("OPENCODE_GO_BASE_URL", "Model endpoint", "Brain", default="https://opencode.ai/inference/go/v1",
             hint="Any OpenAI-compatible endpoint."),
+    # --- Cursor
+    Setting("JARVIS_POINTER", "Point at things on screen", "Cursor", "bool", "true",
+            "\"Where's the save button?\" A cyan cursor shows you."),
     # --- Permissions
     Setting("JARVIS_ALLOW_DESKTOP", "Control apps and the browser", "Permissions", "bool", "false",
             "Open apps, type, click, use your signed-in browser."),

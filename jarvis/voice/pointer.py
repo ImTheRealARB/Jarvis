@@ -1,0 +1,467 @@
+"""
+pointer.py: Jarvis's ghost cursor. A small cyan arrow with a label flies
+to a spot on the screen to show you where something is ("where's the save
+button?"). It never moves or clicks your real mouse.
+
+What the window is (plain Win32 through ctypes, not tkinter):
+  - WS_EX_LAYERED + UpdateLayeredWindow: the window's pixels come straight
+    from an image with an alpha (see-through) channel, so the arrow has
+    soft edges and everything around it is invisible.
+  - WS_EX_TRANSPARENT: clicks pass through it to the app underneath.
+  - WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW: it never takes focus and never
+    shows in the taskbar or Alt+Tab.
+  - WDA_EXCLUDEFROMCAPTURE: screenshots, including Jarvis's own
+    look_at_screen, don't see it (the HUD does the same).
+It is a small window that moves, not a see-through layer over both
+monitors: moving a 300 x 60 window is cheap, while repainting 3840 x 1083
+pixels 120 times a second is not.
+
+Pixels: this window's thread is per-monitor DPI aware (v2), so every
+coordinate here is a real screen pixel, the same units UI Automation
+boxes and screenshots use. On a monitor scaled to 150% the arrow is drawn
+1.5 times bigger so it looks the same size as on a 100% monitor.
+
+Its own thread: Windows delivers a window's messages to the thread that
+made it, and that thread must keep reading them. Other threads talk to it
+only through a queue (point / release / hide).
+
+How it moves: from where it is (or from your mouse, if it was hidden)
+along a curved path (a quadratic Bezier: a line bent toward a control
+point off to the side), eased so it speeds up and slows down, in 0.25 to
+0.45 s depending on the distance. It fades a second after Jarvis has
+finished answering, and vanishes at once when you press stop.
+
+Credit: a cursor that flies along a curve to what the model points at,
+with a label bubble, is Clicky's idea (Farza, MIT,
+https://github.com/farzaa/clicky). This code is written for Jarvis.
+"""
+
+import ctypes
+import math
+import queue
+import threading
+import time
+from ctypes import wintypes
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from jarvis import stop
+
+# Matches the HUD's "listening" cyan (indicator._PALETTE).
+CYAN = (26, 199, 250)
+FRAME_SECONDS = 1 / 120  # animation step while moving or fading
+FADE_IN_SECONDS = 0.12
+FADE_OUT_SECONDS = 0.3
+LINGER_SECONDS = 1.0  # stays this long after Jarvis finishes answering
+
+
+# --- the maths (pure, tested in tests/test_pointing.py) --------------------
+def ease(t: float) -> float:
+    """Ease in and out (cubic): slow start, fast middle, gentle landing. 0 -> 0, 1 -> 1."""
+    t = min(1.0, max(0.0, t))
+    return 4 * t * t * t if t < 0.5 else 1 - (-2 * t + 2) ** 3 / 2
+
+
+def flight_seconds(start: tuple[float, float], end: tuple[float, float]) -> float:
+    """0.25 s for a short hop, up to 0.45 s across both monitors, so the eye can follow."""
+    return min(0.45, 0.25 + math.dist(start, end) / 10000)
+
+
+def curve(start: tuple[float, float], end: tuple[float, float], t: float) -> tuple[float, float]:
+    """
+    Point at fraction t (0..1) along a gentle arc from start to end. The arc's
+    control point sits off the middle of the straight line, at a right angle
+    to it, by a fifth of the distance; it always bows upward on screen.
+    """
+    (x0, y0), (x2, y2) = start, end
+    dx, dy = x2 - x0, y2 - y0
+    length = math.hypot(dx, dy)
+    if length < 1:
+        return float(x2), float(y2)
+    nx, ny = -dy / length, dx / length  # a unit vector at a right angle to the line
+    if ny > 0:  # screen y grows downward: flip so the bow is upward
+        nx, ny = -nx, -ny
+    cx, cy = (x0 + x2) / 2 + nx * length * 0.2, (y0 + y2) / 2 + ny * length * 0.2
+    u = 1 - t
+    return u * u * x0 + 2 * u * t * cx + t * t * x2, u * u * y0 + 2 * u * t * cy + t * t * y2
+
+
+def label_side(tip: tuple[int, int], size: tuple[int, int], monitor: tuple[int, int, int, int]) -> tuple[bool, bool]:
+    """
+    Whether the label must go left of the arrow and/or above it, so that a
+    sprite of `size` with its arrow tip at `tip` stays on the monitor.
+    """
+    x, y = tip
+    width, height = size
+    return x + width > monitor[2], y + height > monitor[3]
+
+
+# --- the picture -------------------------------------------------------------
+# The arrow, in units of a 100% monitor's pixels, tip at (0, 0): the classic
+# Windows pointer shape.
+_ARROW = [(0, 0), (0, 21), (5.2, 16.4), (9, 24.6), (12.4, 23.2), (8.7, 15.2), (15.6, 15.2)]
+_PAD = 6  # room around the arrow for its shadow
+
+
+def _font(size: int) -> ImageFont.FreeTypeFont:
+    # Segoe UI Semibold ships with every copy of Windows 10 and 11.
+    return ImageFont.truetype("seguisb.ttf", size)
+
+
+def render(label: str, scale: float, flip_x: bool = False, flip_y: bool = False) -> tuple[Image.Image, tuple[int, int]]:
+    """
+    The cursor picture (RGBA) and where its tip is inside it. The label sits
+    right of the arrow and just below the tip, or flips left / up near a
+    monitor's edge so it stays on screen.
+    """
+    ss = 4  # draw 4x bigger, then shrink: smooth (anti-aliased) edges
+    k = scale * ss
+    font = _font(round(13 * k))
+    ascent_top, text_bottom = font.getbbox("Ag")[1], font.getbbox("Ag")[3]
+    pad_x, pad_y = 9 * k, 5 * k
+    bubble_w = font.getbbox(label)[2] + 2 * pad_x
+    bubble_h = text_bottom - ascent_top + 2 * pad_y
+
+    # Lay everything out around the tip at (0, 0), in drawing pixels.
+    bx = -bubble_w - 4 * k if flip_x else 14 * k  # clear of the arrow's tail either way
+    by = -bubble_h - 6 * k if flip_y else 17 * k
+    left = min(0, bx) - _PAD * k
+    top = min(0, by) - _PAD * k
+    right = max(16 * k, bx + bubble_w) + _PAD * k
+    bottom = max(25 * k, by + bubble_h) + _PAD * k
+    # Shift so the top-left corner is (0, 0); the tip moves with it.
+    tip = (-left, -top)
+    bubble = (bx - left, by - top)
+    width, height = math.ceil(right - left), math.ceil(bottom - top)
+    width, height = width + (-width) % ss, height + (-height) % ss  # whole pixels after shrinking
+
+    image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    arrow = [(tip[0] + x * k, tip[1] + y * k) for x, y in _ARROW]
+
+    # Soft shadow under everything, so it reads on white pages and dark ones.
+    shadow = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow)
+    offset = 1.5 * k
+    sd.polygon([(x + offset, y + offset) for x, y in arrow], fill=(0, 0, 0, 120))
+    sd.rounded_rectangle(
+        (bubble[0] + offset, bubble[1] + offset, bubble[0] + bubble_w + offset, bubble[1] + bubble_h + offset),
+        radius=8 * k, fill=(0, 0, 0, 110),
+    )
+    image = Image.alpha_composite(image, shadow.filter(ImageFilter.GaussianBlur(2.5 * k)))
+
+    draw = ImageDraw.Draw(image)
+    draw.polygon(arrow, fill=CYAN + (255,), outline=(255, 255, 255, 255), width=max(1, round(1.4 * k)))
+    draw.rounded_rectangle(
+        (bubble[0], bubble[1], bubble[0] + bubble_w, bubble[1] + bubble_h),
+        radius=8 * k, fill=(10, 16, 26, 238), outline=CYAN + (200,), width=max(1, round(1 * k)),
+    )
+    # getbbox's top is the gap above the tallest letter; subtract it so the text sits centred.
+    draw.text((bubble[0] + pad_x, bubble[1] + pad_y - ascent_top), label, font=font, fill=(240, 248, 255, 255))
+
+    final = image.resize((width // ss, height // ss), Image.Resampling.LANCZOS)
+    return final, (round(tip[0] / ss), round(tip[1] / ss))
+
+
+def _premultiplied_bgra(image: Image.Image) -> bytes:
+    """Windows wants each pixel as blue, green, red, alpha, with colour already multiplied by alpha."""
+    rgba = np.asarray(image, dtype=np.uint16)
+    alpha = rgba[..., 3:4]
+    out = np.empty(rgba.shape, dtype=np.uint8)
+    out[..., :3] = (rgba[..., 2::-1] * alpha // 255).astype(np.uint8)  # RGB -> BGR, premultiplied
+    out[..., 3] = rgba[..., 3]
+    return out.tobytes()
+
+
+# --- Win32 ------------------------------------------------------------------
+# Our own handles to the Windows libraries, not the shared ctypes.windll ones:
+# argtypes set on ctypes.windll.user32 apply to the whole process, so ours
+# would overwrite (and break) the ones screen.py and indicator.py set on the
+# same functions. use_last_error keeps Windows' error code for WinError.
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+_shcore = ctypes.WinDLL("shcore", use_last_error=True)
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+
+def _error() -> OSError:
+    """Windows' own error for the call that just failed, as a Python exception."""
+    return ctypes.WinError(ctypes.get_last_error())
+
+LRESULT = ctypes.c_ssize_t
+_WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+
+class _WNDCLASSEXW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT), ("style", wintypes.UINT), ("lpfnWndProc", _WNDPROC),
+        ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE),
+        ("hIcon", wintypes.HICON), ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH),
+        ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR), ("hIconSm", wintypes.HICON),
+    ]
+
+
+class _BLENDFUNCTION(ctypes.Structure):
+    _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
+                ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+        ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
+        ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
+
+
+# 64-bit-safe signatures: without them ctypes passes handles as 32-bit ints.
+_user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+_user32.DefWindowProcW.restype = LRESULT
+_user32.RegisterClassExW.argtypes = [ctypes.POINTER(_WNDCLASSEXW)]
+_user32.RegisterClassExW.restype = wintypes.ATOM
+_user32.CreateWindowExW.argtypes = [
+    wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int, ctypes.c_int,
+    ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+]
+_user32.CreateWindowExW.restype = wintypes.HWND
+_user32.UpdateLayeredWindow.argtypes = [
+    wintypes.HWND, wintypes.HDC, ctypes.POINTER(wintypes.POINT), ctypes.POINTER(wintypes.SIZE), wintypes.HDC,
+    ctypes.POINTER(wintypes.POINT), wintypes.COLORREF, ctypes.POINTER(_BLENDFUNCTION), wintypes.DWORD,
+]
+_user32.UpdateLayeredWindow.restype = wintypes.BOOL
+_user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+_user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                 ctypes.c_int, wintypes.UINT]
+_user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+_user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
+_user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+_user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+_user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+_user32.MonitorFromPoint.restype = wintypes.HMONITOR
+_user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+_user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+_user32.GetDC.argtypes = [wintypes.HWND]
+_user32.GetDC.restype = wintypes.HDC
+_user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT]
+_user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+_user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+_shcore.GetDpiForMonitor.argtypes = [wintypes.HMONITOR, ctypes.c_int, ctypes.POINTER(wintypes.UINT),
+                                     ctypes.POINTER(wintypes.UINT)]
+_gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+_gdi32.CreateCompatibleDC.restype = wintypes.HDC
+_gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p),
+                                    wintypes.HANDLE, wintypes.DWORD]
+_gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+_gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+_gdi32.SelectObject.restype = wintypes.HGDIOBJ
+_gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+_kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+_kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
+_WS_POPUP = 0x80000000
+_WS_EX = 0x00080000 | 0x00000020 | 0x00000008 | 0x00000080 | 0x08000000  # LAYERED|TRANSPARENT|TOPMOST|TOOLWINDOW|NOACTIVATE
+_WM_DPICHANGED = 0x02E0
+_ULW_ALPHA = 2
+_SWP_NOACTIVATE_NOMOVE_NOSIZE = 0x0010 | 0x0002 | 0x0001
+_HWND_TOPMOST = wintypes.HWND(-1)
+_SW_HIDE, _SW_SHOWNOACTIVATE = 0, 4
+
+
+def _monitor_at(x: int, y: int) -> tuple[tuple[int, int, int, int], float]:
+    """(box of the monitor under the point, its scale: 1.0 at 100%, 1.5 at 150%)."""
+    monitor = _user32.MonitorFromPoint(wintypes.POINT(x, y), 2)  # 2 = nearest monitor
+    info = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
+    if not _user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+        raise _error()
+    dpi_x, dpi_y = wintypes.UINT(), wintypes.UINT()
+    _shcore.GetDpiForMonitor(monitor, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y))  # 0 = effective DPI
+    r = info.rcMonitor
+    return (r.left, r.top, r.right, r.bottom), dpi_x.value / 96
+
+
+class _Window:
+    """The layered window. Every method runs on the pointer thread."""
+
+    def __init__(self) -> None:
+        # Must come before CreateWindowExW: a window keeps the DPI mode of the thread that made it.
+        _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # per-monitor aware v2
+        instance = _kernel32.GetModuleHandleW(None)
+        self._proc = _WNDPROC(self._window_proc)  # kept on self: Windows calls it for as long as the window lives
+        cls = _WNDCLASSEXW(cbSize=ctypes.sizeof(_WNDCLASSEXW), lpfnWndProc=self._proc, hInstance=instance,
+                           lpszClassName="JarvisPointer")
+        if not _user32.RegisterClassExW(ctypes.byref(cls)):
+            raise _error()
+        self.hwnd = _user32.CreateWindowExW(_WS_EX, "JarvisPointer", "Jarvis pointer", _WS_POPUP,
+                                            0, 0, 1, 1, None, None, instance, None)
+        if not self.hwnd:
+            raise _error()
+        _user32.SetWindowDisplayAffinity(self.hwnd, 0x00000011)  # WDA_EXCLUDEFROMCAPTURE
+        self._screen_dc = _user32.GetDC(None)
+        self._dc = _gdi32.CreateCompatibleDC(self._screen_dc)
+        self._bitmap = None
+        self.tip = (0, 0)  # where the arrow tip is inside the picture
+        self.size = (1, 1)
+
+    @staticmethod
+    def _window_proc(hwnd, msg, wparam, lparam):
+        if msg == _WM_DPICHANGED:
+            return 0  # we size the picture ourselves; don't let Windows stretch it
+        return _user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def set_picture(self, image: Image.Image, tip: tuple[int, int], at: tuple[float, float], alpha: float) -> None:
+        """Swap in a new picture (32-bit, see-through) with its tip at screen point `at`."""
+        width, height = image.size
+        header = _BITMAPINFOHEADER(biSize=ctypes.sizeof(_BITMAPINFOHEADER), biWidth=width,
+                                   biHeight=-height, biPlanes=1, biBitCount=32)  # negative height: rows top-down
+        bits = ctypes.c_void_p()
+        bitmap = _gdi32.CreateDIBSection(self._screen_dc, ctypes.byref(header), 0, ctypes.byref(bits), None, 0)
+        if not bitmap:
+            raise _error()
+        data = _premultiplied_bgra(image)
+        ctypes.memmove(bits, data, len(data))
+        _gdi32.SelectObject(self._dc, bitmap)
+        if self._bitmap:
+            _gdi32.DeleteObject(self._bitmap)
+        self._bitmap = bitmap
+        self.tip, self.size = tip, (width, height)
+        self._update(at, alpha, with_picture=True)
+
+    def move(self, at: tuple[float, float], alpha: float) -> None:
+        self._update(at, alpha, with_picture=False)
+
+    def _update(self, at, alpha: float, with_picture: bool) -> None:
+        where = wintypes.POINT(round(at[0]) - self.tip[0], round(at[1]) - self.tip[1])
+        blend = _BLENDFUNCTION(0, 0, max(0, min(255, round(alpha * 255))), 1)  # AC_SRC_OVER, AC_SRC_ALPHA
+        if with_picture:
+            size = wintypes.SIZE(*self.size)
+            ok = _user32.UpdateLayeredWindow(self.hwnd, self._screen_dc, ctypes.byref(where), ctypes.byref(size),
+                                             self._dc, ctypes.byref(wintypes.POINT(0, 0)), 0, ctypes.byref(blend),
+                                             _ULW_ALPHA)
+        else:  # same picture: only the position and fade change
+            ok = _user32.UpdateLayeredWindow(self.hwnd, None, ctypes.byref(where), None, None, None, 0,
+                                             ctypes.byref(blend), _ULW_ALPHA)
+        if not ok:
+            raise _error()
+
+    def show(self) -> None:
+        _user32.ShowWindow(self.hwnd, _SW_SHOWNOACTIVATE)
+        # Back on top of other always-on-top windows (the HUD) every time it appears.
+        _user32.SetWindowPos(self.hwnd, _HWND_TOPMOST, 0, 0, 0, 0, _SWP_NOACTIVATE_NOMOVE_NOSIZE)
+
+    def hide(self) -> None:
+        _user32.ShowWindow(self.hwnd, _SW_HIDE)
+
+
+def _pump_messages() -> None:
+    msg = wintypes.MSG()
+    while _user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):  # 1 = PM_REMOVE
+        _user32.TranslateMessage(ctypes.byref(msg))
+        _user32.DispatchMessageW(ctypes.byref(msg))
+
+
+# --- the pointer thread --------------------------------------------------------
+_commands: queue.Queue = queue.Queue()
+_thread: threading.Thread | None = None
+_start_lock = threading.Lock()
+
+
+def _run() -> None:
+    window = _Window()
+    visible = False
+    position = (0.0, 0.0)  # where the tip is now
+    alpha = 0.0
+    flight = None  # (start, end, started_at, seconds) while flying
+    shown_at = 0.0
+    fade_at = None  # when to start fading out
+
+    while True:
+        commands = []
+        if flight is not None or fade_at is not None:
+            # Moving or about to fade: wake every frame. time.sleep is precise
+            # to about 1 ms on Windows in Python 3.11+; a queue timeout is not.
+            time.sleep(FRAME_SECONDS)
+        else:
+            try:  # idle: sleep until a command comes, waking now and then to read window messages
+                commands.append(_commands.get(timeout=0.25))
+            except queue.Empty:
+                pass
+        while True:  # take everything queued, so a stop is never behind a stale point
+            try:
+                commands.append(_commands.get_nowait())
+            except queue.Empty:
+                break
+
+        now = time.monotonic()
+        for command in commands:
+            if command[0] == "point":
+                _, x, y, label = command
+                monitor, scale = _monitor_at(x, y)
+                probe, _ = render(label, scale)
+                flip_x, flip_y = label_side((x, y), probe.size, monitor)
+                image, tip = render(label, scale, flip_x, flip_y)
+                if not visible:  # appear at your mouse, then fly from there
+                    mouse = wintypes.POINT()
+                    _user32.GetCursorPos(ctypes.byref(mouse))
+                    position, alpha, shown_at = (float(mouse.x), float(mouse.y)), 0.0, now
+                window.set_picture(image, tip, position, alpha)
+                if not visible:
+                    window.show()
+                    visible = True
+                flight = (position, (float(x), float(y)), now, flight_seconds(position, (x, y)))
+                fade_at = None
+            elif command[0] == "release":
+                if visible and fade_at is None:
+                    # Linger, then fade (unless still flying: then linger after landing).
+                    land = flight[2] + flight[3] if flight else now
+                    fade_at = max(now, land) + LINGER_SECONDS
+            elif command[0] == "hide":
+                window.hide()
+                visible, flight, fade_at, alpha = False, None, None, 0.0
+
+        if visible:
+            if flight is not None:
+                start, end, began, seconds = flight
+                t = (now - began) / seconds
+                position = curve(start, end, ease(t))
+                if t >= 1:
+                    position, flight = end, None
+            alpha = min(1.0, (now - shown_at) / FADE_IN_SECONDS)
+            if fade_at is not None and now >= fade_at:
+                alpha = min(alpha, 1 - (now - fade_at) / FADE_OUT_SECONDS)
+                if alpha <= 0:
+                    window.hide()
+                    visible, fade_at, alpha = False, None, 0.0
+            if visible:
+                window.move(position, alpha)
+        _pump_messages()
+
+
+def point(x: int, y: int, label: str) -> None:
+    """Fly the cursor's tip to screen pixel (x, y) with `label` beside it."""
+    global _thread
+    with _start_lock:
+        if _thread is None:  # first use: make the window (a few milliseconds)
+            _thread = threading.Thread(target=_run, daemon=True, name="pointer")
+            _thread.start()
+            stop.on_stop(hide)  # pressing stop removes the cursor at once
+        elif not _thread.is_alive():
+            raise RuntimeError("the pointer window crashed earlier (its error is in the log); restart Jarvis")
+    _commands.put(("point", int(x), int(y), label))
+
+
+def release() -> None:
+    """Jarvis finished answering: fade the cursor out a second from now."""
+    if _thread is not None:
+        _commands.put(("release",))
+
+
+def hide() -> None:
+    """Remove the cursor now (stop pressed)."""
+    if _thread is not None:
+        _commands.put(("hide",))

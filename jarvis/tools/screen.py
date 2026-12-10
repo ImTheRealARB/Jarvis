@@ -81,7 +81,7 @@ class _MONITORINFO(ctypes.Structure):
     _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", _RECT), ("rcWork", _RECT), ("dwFlags", ctypes.c_ulong)]
 
 
-def _front_monitor_box() -> tuple[int, int, int, int]:
+def front_monitor_box() -> tuple[int, int, int, int]:
     """
     (left, top, right, bottom) of the monitor showing the window in front,
     in real pixels. Why: Ankith has two monitors side by side (3840 x 1083
@@ -119,7 +119,7 @@ def _desktop_origin() -> tuple[int, int]:
 def capture_at_press() -> None:
     """Grab the whole desktop now and keep it for this request (memory only)."""
     global _press
-    box = _front_monitor_box()
+    box = front_monitor_box()
     image = ImageGrab.grab(all_screens=True)
     with _press_lock:
         _press = (image, box, _desktop_origin())
@@ -154,7 +154,7 @@ def _screenshot_jpeg(all_monitors: bool) -> str:
     elif all_monitors:
         image = ImageGrab.grab(all_screens=True)
     else:
-        image = ImageGrab.grab(bbox=_front_monitor_box(), all_screens=True)
+        image = ImageGrab.grab(bbox=front_monitor_box(), all_screens=True)
     image.thumbnail((_MAX_SIDE, _MAX_SIDE), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     # Quality 80 + subsampling=0 (4:4:4 chroma) keeps coloured spreadsheet/UI text razor-sharp.

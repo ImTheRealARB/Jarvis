@@ -63,7 +63,7 @@ from openwakeword.vad import VAD
 
 from jarvis import brain, stop  # noqa: E402
 from jarvis.tools import laptop, screen  # noqa: E402
-from jarvis.voice import audio, hotkey, indicator  # noqa: E402
+from jarvis.voice import audio, hotkey, indicator, pointer  # noqa: E402
 
 RATE = 16000
 CHUNK = 1280  # 80 ms
@@ -245,6 +245,12 @@ class Listener:
             except Exception as e:  # a failed grab must not block listening
                 print(f"[voice] screen capture at press failed: {e}")
         threading.Thread(target=grab, daemon=True, name="press-capture").start()
+        if config.POINTER:
+            # Wakes up Chromium apps' accessibility now, so point_at can read
+            # their pages a few seconds later (see tools/uia.py).
+            from jarvis.tools import uia
+
+            uia.warm_up()
 
     # --- recording and transcription -------------------------------------
     def record_utterance(self, start_timeout: float, keep_queued: bool = False, watch_key: bool = False) -> str | None:
@@ -493,6 +499,7 @@ class Listener:
                 indicator.set_caption(f"You: {text}")
                 speaker = audio.SentenceSpeaker()
                 self._listen_for_stop_while(lambda: self._respond(text, speaker))
+                pointer.release()  # answer spoken: the cursor fades a second later
                 self.last_talk = time.monotonic()
                 if stop.requested():
                     stopped = True
@@ -510,6 +517,7 @@ class Listener:
                     text = self.record_utterance(START_TIMEOUT_FOLLOW_UP, watch_key=bool(config.HOTKEY))
         finally:
             screen.forget_press_capture()  # the screenshot lives for one conversation only
+            pointer.release()  # also after an error mid-answer
             indicator.set_state("idle")
             indicator.set_caption("")
         if not stopped:

@@ -44,6 +44,7 @@ Decided 2026-12-10. Each phase is built, tested, committed, merged into local `m
 - New tool `point_at(target)`: the brain picks a control number from the list as text. That costs no image-model call. If the list is empty or has no match, the press-time screenshot with a labelled grid goes to the image model. The pointer flies there while Jarvis speaks.
 - Credit: the pointing prompt and the idea of screenshot pixel space come from Clicky (MIT). The control-list approach comes from Nūs Companion (Apache-2.0). Any copied text or logic keeps its licence notice in the file header and in `THIRD-PARTY.md`.
 - Tests: control-list formatting and trimming, grid to pixel to screen-point conversion on two monitors at different scales, and the curve maths. Live: "where is the save button", "where's the Insert tab".
+- Shipped 2026-12-10, with these changes from the plan: the control number is picked by a separate small call to the brain's model inside `point_at` (the list never enters the conversation); the tool lives in `jarvis/tools/pointing.py`; the press of the talk key also warms up UI Automation, because Chromium apps (Brave, Electron) only describe their pages from the second query on; the setting is `JARVIS_POINTER` (Settings > Cursor). Nothing was copied from Clicky or Nus, so there is no `THIRD-PARTY.md`; both are credited in the file headers and the README.
 
 ## Phase 4: the cursor shows Jarvis's actions
 

@@ -152,6 +152,10 @@ PILL = os.getenv("JARVIS_PILL", "true").strip().lower() == "true"
 if not (HOTKEY or WAKE_WORD or PILL):
     raise SystemExit("JARVIS_HOTKEY, JARVIS_WAKE_WORD and JARVIS_PILL are all off: there is no way to start Jarvis.")
 
+# --- The pointing cursor -------------------------------------------------------
+# "Where's the save button?": a cyan cursor flies to it (the point_at tool).
+POINTER = os.getenv("JARVIS_POINTER", "true").strip().lower() == "true"
+
 # Part of the microphone's name; empty = Windows default microphone.
 MIC_DEVICE = _optional("JARVIS_MIC_DEVICE")
 # Optional URL called (in the background) every time you say "Hey Jarvis",
