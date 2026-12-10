@@ -34,8 +34,13 @@ $Settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
-    -MultipleInstances IgnoreNew
+    -MultipleInstances IgnoreNew -Priority 4
 # ExecutionTimeLimit 0 = no limit (the default would kill Jarvis after 3 days).
+# Priority 4 = Normal, like an app you start yourself. Task Scheduler's
+# default is 7 (BelowNormal): whenever the laptop was busy, Windows served
+# everything else first and Jarvis waited. Measured 2026-12-10: a startup
+# at BelowNormal on a busy CPU did not finish in 10 minutes; at Normal, 19 s.
+# It applies to answers too, not only startup.
 # Restart: if Jarvis crashes, try again up to 3 times, a minute apart.
 # IgnoreNew: never run two copies at once.
 $Principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited

@@ -21,6 +21,8 @@ import threading
 import time
 from pathlib import Path
 
+import psutil
+
 # The log path is built from this file's own folder, NOT from jarvis.config:
 # importing config can fail (a missing .env key), and under pythonw (the login
 # task) there is no window, so that failure must land in the log to be seen.
@@ -158,19 +160,32 @@ args = parser.parse_args()
 from jarvis import brain, tray  # noqa: E402  (brain loads tools; prints which are on)
 from jarvis.tools import reminders  # noqa: E402
 
+_t_imports = time.monotonic()  # for the startup timing line below
+
 tray.start()  # tray icon: click = Talk (or Stop when busy), right-click = menu
 
 reminders.start_scheduler()
+# A network call in a background thread: it barely uses the CPU, so it can
+# overlap the model loading below without slowing it.
 brain.warm_up()  # one tiny request now, so your first command isn't the slow one
-if config.ALLOW_DESKTOP:
-    from jarvis.tools import browse
 
-    browse.warm_up()  # connect to OpenCode Browse now (~4 s), not on the first search
 
-if config.CLAUDE_CONNECTORS:
-    from jarvis.tools import claude_connectors  # noqa: E402
+def _start_helpers() -> None:
+    """
+    Boot the helper programs (OpenCode Browse, the hidden Claude Code
+    process). Called only once Jarvis is READY: Claude Code is a whole Node.js
+    program, and booting it while Whisper and the voice load made them fight
+    over the CPU and disk, which delayed "ready". Started after, they are
+    still up long before anyone asks for a web search or their email.
+    """
+    if config.ALLOW_DESKTOP:
+        from jarvis.tools import browse
 
-    claude_connectors.warm_up()  # boot the hidden Claude Code process now, not on first use
+        browse.warm_up()  # connect to OpenCode Browse (~4 s), not on the first search
+    if config.CLAUDE_CONNECTORS:
+        from jarvis.tools import claude_connectors
+
+        claude_connectors.warm_up()  # boot the hidden Claude Code process, not on first use
 
 if args.server:
     import uvicorn  # noqa: E402
@@ -183,10 +198,13 @@ if args.server:
     ).start()
 
 if args.no_voice:
+    _start_helpers()
     threading.Event().wait()  # keep the program alive for reminders/server
 else:
     from jarvis.voice import indicator, listener as listener_mod  # noqa: E402
     from jarvis.voice.listener import Listener  # noqa: E402
+
+    _t_voice_imports = time.monotonic()
 
     # Let the tray menu pause/resume microphone listening without importing
     # listener.py from tray.py (avoids circular imports and GPU init in --no-voice).
@@ -198,4 +216,15 @@ else:
     indicator.set_talk_handler(listener.request_talk)
     indicator.set_type_handler(listener.request_typed)  # Enter in the pill's text box
     tray.set_talk_action(listener.request_talk)
-    listener.run()
+    # One line per start in data/jarvis.log, so a slow start shows WHERE the
+    # time went. "python" is from the moment Windows created the process
+    # (psutil reads that), which covers starting the interpreter itself.
+    _now = time.monotonic()
+    _since_launch = time.time() - psutil.Process().create_time()
+    _launch = _now - _since_launch  # the process start, on the monotonic clock
+    print(
+        f"[timing] startup {_since_launch:.1f}s to ready: python + imports {_t_imports - _launch:.1f}s, "
+        f"voice imports {_t_voice_imports - _t_imports:.1f}s, models and mic {_now - _t_voice_imports:.1f}s"
+    )
+    _start_helpers()  # only now, so they don't slow the start (see _start_helpers)
+    listener.run()  # prints "[voice] ready"

@@ -39,6 +39,7 @@ openWakeWord and Whisper expect. We read it in chunks of 1,280 samples
 (80 milliseconds), the chunk size openWakeWord is built for.
 """
 
+import concurrent.futures
 import queue
 import re
 import threading
@@ -135,6 +136,13 @@ def is_paused() -> bool:
 
 
 
+def _timed(fn) -> float:
+    """Run fn() and return how many seconds it took (for the startup timing line)."""
+    started = time.monotonic()
+    fn()
+    return time.monotonic() - started
+
+
 def _load_whisper() -> WhisperModel:
     """
     Load the speech-to-text model from the local cache, without the internet.
@@ -174,8 +182,21 @@ class Listener:
         # True while Jarvis thinks or talks: then the hotkey and a click mean Stop.
         self._busy = False
 
-        print(f"[voice] loading Whisper {config.WHISPER_MODEL} on {config.WHISPER_DEVICE}...")
-        self.whisper = _load_whisper()
+        # Load the two big models AT THE SAME TIME: the voice (Kokoro) in a
+        # helper thread, Whisper here. They are separate libraries
+        # (onnxruntime and CTranslate2) that spend most of their load time
+        # outside Python, so the waits overlap. voice.result() below hands
+        # any voice-load error back to this thread, so a broken voice model
+        # still stops Jarvis at startup, loudly, before "ready".
+        print(f"[voice] loading Whisper {config.WHISPER_MODEL} and the voice on {config.WHISPER_DEVICE}...")
+        started = time.monotonic()
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-load")
+        voice = pool.submit(_timed, audio.warm_up)
+        whisper_s = _timed(lambda: setattr(self, "whisper", _load_whisper()))
+        voice_s = voice.result()  # waits for the voice; re-raises its error here
+        pool.shutdown(wait=False)
+        print(f"[timing] models: Whisper {whisper_s:.1f}s, voice {voice_s:.1f}s, "
+              f"{time.monotonic() - started:.1f}s together")
 
         # Bounded queue (~20 s max audio) prevents unbounded RAM growth if the
         # consumer ever pauses temporarily.
@@ -184,9 +205,6 @@ class Listener:
         self.last_talk = 0.0
         self.heard_at = 0.0  # monotonic timestamp when user stopped talking
         self._last_frame_at = time.monotonic()  # detects sleep/resume or unplugged mics
-        # The voice's first run on the GPU is slow (CUDA setup); later ones
-        # ~0.2 s. Pay that cost now, not on your first question.
-        audio.warm_up()
 
     # --- microphone ------------------------------------------------------
     def _on_audio(self, indata, frame_count, time_info, status) -> None:
