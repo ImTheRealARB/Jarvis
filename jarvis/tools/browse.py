@@ -177,7 +177,7 @@ TOOLS = [
     (
         tool(
             "web_search",
-            "Search Google (in Ankith's own browser, in the background). Use it for anything current or "
+            "Search Google (in the user's own browser, in the background). Use it for anything current or "
             "factual you aren't sure of: news, prices, scores, how-tos, places, people, companies. "
             "Returns the top results and the results page text, which usually holds the answer. "
             "For details, read_webpage the best link.",
@@ -189,12 +189,12 @@ TOOLS = [
     (
         tool(
             "use_browser",
-            "Do something on a website in Ankith's real browser, where he is signed in (Gmail, LinkedIn, "
+            "Do something on a website in the user's real browser, where they are signed in (Gmail, LinkedIn, "
             "shopping sites...), in a background tab. `code` is JavaScript run with a Playwright-style `page`: "
             "start with `await page.goto(url)`, read with `await page.evaluate(() => document.body.innerText.slice(0, 4000))`, "
             "act with `await page.getByRole('button', {name: 'Search'}).click()` or `await page.getByLabel('Email').fill('x')`, "
             "and `return` what you need. No require/fetch/fs. The tab closes afterwards. "
-            "Never send, post, delete, buy or submit without Ankith's yes. "
+            "Never send, post, delete, buy or submit without the user's yes. "
             "To just show him a page, use open_website instead.",
             {"code": {"type": "string", "description": "The script body (it runs inside an async function)"}},
             ["code"],

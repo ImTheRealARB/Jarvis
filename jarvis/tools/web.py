@@ -81,7 +81,7 @@ def read_webpage(url: str) -> str:
 _READ = (
     tool(
         "read_webpage",
-        "Read the text of one web page (a link from web_search, or one Ankith gives you).",
+        "Read the text of one web page (a link from web_search, or one the user gives you).",
         {"url": {"type": "string"}},
         ["url"],
     ),

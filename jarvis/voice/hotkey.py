@@ -1,0 +1,224 @@
+"""
+hotkey.py: push-to-talk. Hold a key to talk to Jarvis, let go to send.
+
+How the key behaves (the "state machine" below decides this):
+  - HOLD the key and talk, RELEASE it: Jarvis answers what you said.
+  - DOUBLE-TAP it: Jarvis keeps listening (hands free) until you tap again,
+    for long requests where holding a key is awkward.
+  - A single short TAP while idle: nothing (the half-second of audio is dropped).
+  - TAP it while Jarvis is thinking or talking: Stop, like the tray icon.
+
+How it sees the key: a Windows "low-level keyboard hook" (WH_KEYBOARD_LL).
+A normal registered hotkey (RegisterHotKey) only reports "pressed"; we also
+need "released", and only a hook sees that. Two rules for hooks:
+  1. The hook function must return fast. Windows silently removes a hook that
+     takes too long (about 1 s), so it only writes (down/up, time) on a queue.
+     A worker thread reads the queue and runs the state machine.
+  2. The hook never swallows keys: every key still reaches your apps, so
+     AltGr and every shortcut keep working.
+
+Why we send an invisible extra key when you press Alt: pressing and releasing
+Alt on its own tells the app in front to select its menu bar (try it in
+Notepad). Sending an unassigned key code (0xE8) while Alt is down makes
+Windows treat the press as a combination, so the menu bar stays put.
+AutoHotkey uses the same trick ("menu mask key").
+"""
+
+import ctypes
+import queue
+import threading
+import time
+from ctypes import wintypes
+
+from jarvis import stop
+
+# A press shorter than this is a "tap", not a "hold".
+TAP_MAX_SECONDS = 0.30
+# After a tap, a second press within this time makes a double-tap.
+DOUBLE_TAP_GAP_SECONDS = 0.35
+
+# Names you can put in JARVIS_HOTKEY -> Windows virtual-key codes.
+# Only single keys: a held combination like ctrl+space is awkward to hold.
+_KEYS = {
+    "right_alt": 0xA5,
+    "left_alt": 0xA4,
+    "right_ctrl": 0xA3,
+    "right_shift": 0xA1,
+    "caps_lock": 0x14,
+    "scroll_lock": 0x91,
+    "pause": 0x13,
+    "insert": 0x2D,
+    "menu": 0x5D,  # the "context menu" key, next to Right Ctrl on many keyboards
+    **{f"f{n}": 0x70 + n - 1 for n in range(1, 25)},  # f1..f24 (0x70..0x87)
+}
+_ALT_KEYS = {0xA4, 0xA5}
+
+
+def key_code(name: str) -> int:
+    """Turn a JARVIS_HOTKEY name into a key code, or stop with a clear message."""
+    code = _KEYS.get(name.strip().lower())
+    if code is None:
+        raise SystemExit(
+            f"Unknown JARVIS_HOTKEY '{name}'. Use one of: {', '.join(sorted(_KEYS))}."
+        )
+    return code
+
+
+class KeyMachine:
+    """
+    Turns key presses and releases into what Jarvis should do. Pure logic:
+    no Windows calls, so tests can drive it with made-up times.
+
+    Every method returns a list of events (usually zero or one):
+      "start"  start recording (key went down while Jarvis was idle)
+      "send"   stop recording and answer it
+      "cancel" stop recording and throw it away (a lone short tap)
+      "lock"   keep recording after the key is let go (double-tap)
+      "stop"   halt Jarvis (key pressed while Jarvis was busy)
+    """
+
+    def __init__(self, is_busy) -> None:
+        self._is_busy = is_busy  # function: True while Jarvis thinks or talks
+        self.state = "idle"
+        self._pressed_at = 0.0
+        self._released_at = 0.0
+
+    def reset(self) -> None:
+        self.state = "idle"
+
+    def down(self, now: float) -> list[str]:
+        if self.state == "idle":
+            if self._is_busy():
+                self.state = "ignore_up"  # this press was a Stop; its release means nothing
+                return ["stop"]
+            self.state, self._pressed_at = "holding", now
+            return ["start"]
+        if self.state == "tap_wait":  # second press soon after a tap: double-tap
+            self.state = "locked_down"
+            return ["lock"]
+        if self.state == "locked":  # a tap while hands-free: send it
+            self.state = "ignore_up"
+            return ["send"]
+        return []  # holding / locked_down / ignore_up: key auto-repeat while held
+
+    def up(self, now: float) -> list[str]:
+        if self.state == "holding":
+            if now - self._pressed_at >= TAP_MAX_SECONDS:
+                self.state = "idle"
+                return ["send"]
+            # A short tap: maybe the first half of a double-tap. Keep recording
+            # until poll() decides (a cancel then costs nothing).
+            self.state, self._released_at = "tap_wait", now
+            return []
+        if self.state == "locked_down":
+            self.state = "locked"
+        elif self.state == "ignore_up":
+            self.state = "idle"
+        return []
+
+    def poll(self, now: float) -> list[str]:
+        """Called often (every 50 ms): ends a lone tap once no second press came."""
+        if self.state == "tap_wait" and now - self._released_at > DOUBLE_TAP_GAP_SECONDS:
+            self.state = "idle"
+            return ["cancel"]
+        return []
+
+
+# --- the Windows side ----------------------------------------------------------
+_WH_KEYBOARD_LL = 13
+_WM_KEYDOWN, _WM_KEYUP, _WM_SYSKEYDOWN, _WM_SYSKEYUP = 0x0100, 0x0101, 0x0104, 0x0105
+_LLKHF_INJECTED = 0x10
+_MASK_KEY = 0xE8  # unassigned key code, used to stop Alt opening menu bars
+
+
+class _KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [
+        ("vkCode", wintypes.DWORD),
+        ("scanCode", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+# LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam)
+_HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_user32.SetWindowsHookExW.argtypes = [ctypes.c_int, _HOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+_user32.SetWindowsHookExW.restype = ctypes.c_void_p
+_user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+_user32.CallNextHookEx.restype = ctypes.c_ssize_t
+_user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+_user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
+_kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+_kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
+
+def _tap_mask_key() -> None:
+    """Send key 0xE8 down and up (does nothing, but cancels Alt's menu-bar action)."""
+    _user32.keybd_event(_MASK_KEY, 0, 0, 0)
+    _user32.keybd_event(_MASK_KEY, 0, 2, 0)  # 2 = KEYEVENTF_KEYUP
+
+
+def start(key_name: str, is_busy, on_event) -> None:
+    """
+    Start watching the push-to-talk key in background threads.
+    is_busy(): True while Jarvis is thinking or talking.
+    on_event(name): receives "start", "send", "cancel" and "lock"
+    ("stop" is handled here directly by pressing Jarvis's brake).
+    """
+    vk = key_code(key_name)
+    raw: queue.Queue = queue.Queue()  # (is_down, time) from the hook
+
+    def hook(n_code, w_param, l_param):
+        # Runs inside Windows' input handling: do almost nothing, return fast.
+        if n_code == 0:
+            info = ctypes.cast(l_param, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
+            if info.vkCode == vk and not (info.flags & _LLKHF_INJECTED):
+                if w_param in (_WM_KEYDOWN, _WM_SYSKEYDOWN):
+                    raw.put((True, time.monotonic()))
+                elif w_param in (_WM_KEYUP, _WM_SYSKEYUP):
+                    raw.put((False, time.monotonic()))
+        return _user32.CallNextHookEx(None, n_code, w_param, l_param)
+
+    proc = _HOOKPROC(hook)  # kept alive by the closure below; ctypes would free it otherwise
+
+    def hook_thread() -> None:
+        handle = _user32.SetWindowsHookExW(_WH_KEYBOARD_LL, proc, _kernel32.GetModuleHandleW(None), 0)
+        if not handle:
+            print(f"[hotkey] could not watch the keyboard (Windows error {ctypes.get_last_error()})")
+            return
+        print(f"[hotkey] hold {key_name} to talk, double-tap for hands-free, tap to stop")
+        msg = wintypes.MSG()
+        # A hook only runs while its thread is waiting for messages.
+        while _user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            pass
+
+    machine = KeyMachine(is_busy)
+
+    def worker() -> None:
+        held = False
+        while True:
+            try:
+                is_down, at = raw.get(timeout=0.05)
+            except queue.Empty:
+                events = machine.poll(time.monotonic())
+            else:
+                if is_down:
+                    if not held and vk in _ALT_KEYS:
+                        _tap_mask_key()
+                    events = machine.down(at)
+                    held = True
+                else:
+                    events = machine.up(at)
+                    held = False
+            for event in events:
+                if event == "stop":
+                    stop.stop_everything()
+                else:
+                    on_event(event)
+
+    threading.Thread(target=hook_thread, daemon=True, name="hotkey-hook").start()
+    threading.Thread(target=worker, daemon=True, name="hotkey").start()

@@ -2,7 +2,7 @@
 tray.py: Jarvis's icon in the Windows system tray (the icons next to the clock).
 
 Jarvis runs with no window, so this icon is your quick control panel:
-  - left-click        = Stop (halt whatever it is doing right now)
+  - left-click        = Talk when Jarvis is idle, Stop when it is busy
   - right-click menu  = Stop / Pause or Resume Listening / Open Log /
                         Open Sheets Folder / Quit Jarvis
 The icon ring also changes colour to reflect Jarvis's live state (cyan idle/
@@ -23,6 +23,14 @@ from jarvis.voice import indicator
 # Optional pause/resume hooks registered by main.py when voice mode is enabled.
 _get_paused = None
 _set_paused = None
+# Talk/stop hook registered by main.py when voice mode is enabled.
+_talk = None
+
+
+def set_talk_action(fn) -> None:
+    """Register what a left-click does when voice is on (listen, or stop if busy)."""
+    global _talk
+    _talk = fn
 
 
 def set_pause_toggle(getter, setter) -> None:
@@ -88,9 +96,18 @@ def _run() -> None:
     def pause_label(_item) -> str:
         return "Resume Listening" if (_get_paused and _get_paused()) else "Pause Listening"
 
+    def click_label(_item) -> str:
+        return "Talk" if (_talk and indicator.get_state() == "idle") else "Stop"
+
+    def click_action() -> None:
+        if _talk:
+            _talk()  # the listener decides: listen when idle, stop when busy
+        else:
+            stop.stop_everything()
+
     menu = pystray.Menu(
         # default=True: runs on plain left-click of the tray icon.
-        pystray.MenuItem("Stop", lambda: stop.stop_everything(), default=True),
+        pystray.MenuItem(click_label, lambda: click_action(), default=True),
         pystray.MenuItem(
             pause_label,
             lambda: _toggle_pause(),
@@ -102,7 +119,7 @@ def _run() -> None:
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit Jarvis", lambda: stop.quit_jarvis()),
     )
-    icon = pystray.Icon("jarvis", _STATE_ICONS["idle"], "Jarvis (click to stop)", menu)
+    icon = pystray.Icon("jarvis", _STATE_ICONS["idle"], "Jarvis (click to talk or stop)", menu)
     threading.Thread(target=_watch_state, args=(icon,), daemon=True, name="tray-watch").start()
     icon.run()
 

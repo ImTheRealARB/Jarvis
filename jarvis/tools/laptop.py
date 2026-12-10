@@ -161,7 +161,7 @@ TOOLS = [
     (
         tool(
             "screenshot",
-            "Save a screenshot to Ankith's Pictures folder, only when he asks to save one. "
+            "Save a screenshot to the user's Pictures folder, only when they ask to save one. "
             "You cannot see it: to see or check the screen, use look_at_screen.",
         ),
         screenshot,

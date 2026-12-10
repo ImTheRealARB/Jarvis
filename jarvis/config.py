@@ -97,6 +97,12 @@ CLAUDE_CONNECTORS = os.getenv("JARVIS_CLAUDE_CONNECTORS", "false").strip().lower
 _vault = _optional("JARVIS_VAULT")
 OBSIDIAN_VAULT = Path(_vault) if _vault else None
 
+# --- Who you are --------------------------------------------------------------
+# Your first name. Jarvis uses it in its instructions ("You are Jarvis,
+# <name>'s assistant") and Whisper gets it as a spelling hint, so it hears
+# your name right. Required: there is no sensible stand-in for a name.
+OWNER_NAME = _required("JARVIS_OWNER_NAME")
+
 # --- Where you are (weather, news, time) --------------------------------------
 CITY = os.getenv("JARVIS_CITY", "Bengaluru")
 TIMEZONE = os.getenv("JARVIS_TIMEZONE", "Asia/Kolkata")
@@ -127,6 +133,24 @@ INDICATOR = os.getenv("JARVIS_INDICATOR", "true").strip().lower() == "true"
 WAKE_THRESHOLD = float(os.getenv("JARVIS_WAKE_THRESHOLD", "0.5"))
 # How much silence after your last word before Whisper transcribes it (seconds).
 END_SILENCE_SECONDS = float(os.getenv("JARVIS_END_SILENCE", "0.65"))
+# --- How you start Jarvis -----------------------------------------------------
+# Push-to-talk key: hold it to talk, double-tap for hands-free, tap to stop.
+# Names: right_alt, left_alt, right_ctrl, right_shift, caps_lock, scroll_lock,
+# pause, insert, menu, f1..f24. Empty = no hotkey.
+HOTKEY = os.getenv("JARVIS_HOTKEY", "right_alt").strip()
+# "Jarvis, ..." / "Hey Jarvis" by voice. Off by default: with it off the
+# microphone is closed whenever Jarvis is idle (more private, and the GPU
+# stops transcribing every sound in the room).
+WAKE_WORD = os.getenv("JARVIS_WAKE_WORD", "false").strip().lower() == "true"
+# After answering, keep listening this many seconds so you can reply
+# without pressing the key again.
+FOLLOW_UP = os.getenv("JARVIS_FOLLOW_UP", "true").strip().lower() == "true"
+FOLLOW_UP_SECONDS = float(os.getenv("JARVIS_FOLLOW_UP_SECONDS", "4"))
+# The small always-visible pill near the taskbar: click its mic to talk.
+PILL = os.getenv("JARVIS_PILL", "true").strip().lower() == "true"
+if not (HOTKEY or WAKE_WORD or PILL):
+    raise SystemExit("JARVIS_HOTKEY, JARVIS_WAKE_WORD and JARVIS_PILL are all off: there is no way to start Jarvis.")
+
 # Part of the microphone's name; empty = Windows default microphone.
 MIC_DEVICE = _optional("JARVIS_MIC_DEVICE")
 # Optional URL called (in the background) every time you say "Hey Jarvis",

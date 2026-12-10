@@ -45,7 +45,7 @@ _BLOCKED = [
 ]
 
 _INSTRUCTIONS = (
-    "You are the account helper for Jarvis, Ankith's voice assistant. Use the Gmail, Google Calendar and "
+    "You are the account helper for Jarvis, a personal voice assistant. Use the Gmail, Google Calendar and "
     "Google Drive tools to answer. Your answer is read aloud: under 60 words, plain sentences, no markdown, "
     "no lists, no URLs or IDs. Use calendarId 'primary' unless told otherwise. You may create Gmail drafts and "
     "calendar events, but never send, reply, forward, delete or share anything, and never add attendees. "
@@ -184,8 +184,8 @@ TOOLS = [
     (
         tool(
             "ask_my_accounts",
-            "Ask Claude, which has Ankith's Gmail, Google Calendar and Google Drive connected. Use for "
-            "anything about his email, schedule/meetings/events, or Drive files: reading, searching, "
+            "Ask Claude, which has the user's Gmail, Google Calendar and Google Drive connected. Use for "
+            "anything about their email, schedule/meetings/events, or Drive files: reading, searching, "
             "summarising, drafting an email, adding a calendar event. Slow (20-40 s). It cannot send emails.",
             {"request": {"type": "string", "description": "The full request in plain words, with any names, dates and details"}},
             ["request"],

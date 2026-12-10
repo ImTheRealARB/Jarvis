@@ -1,8 +1,17 @@
 """
-listener.py: Jarvis's ears. The "Jarvis" / "Hey Jarvis" voice loop.
+listener.py: Jarvis's ears. Push-to-talk, the pill, and the optional wake word.
+
+Three ways to start Jarvis (each can be switched off in .env):
+  - HOTKEY (hotkey.py): hold the key, talk, let go. Double-tap = hands-free
+    until you tap again. A tap while Jarvis is busy = Stop.
+  - PILL / TRAY: click the mic on the pill (or the tray icon): a chime, then
+    Jarvis listens until you stop talking.
+  - WAKE WORD (JARVIS_WAKE_WORD=true): say "Jarvis, ...". The mic then stays
+    open all the time. With it off, the mic is only open while Jarvis is in
+    a conversation, and closed when idle.
 
 The pipeline, step by step:
-  1. WAKE WORD   Two detectors run on the mic all the time, locally
+  1. WAKE WORD   (only with JARVIS_WAKE_WORD=true) Two detectors run on the mic all the time, locally
                  (nothing leaves your laptop at this stage):
                  - openWakeWord, a tiny model trained on "Hey Jarvis".
                    It does NOT fire on a plain "Jarvis" (we measured a
@@ -17,11 +26,13 @@ The pipeline, step by step:
                  a tiny model that tells speech from silence) decides when
                  you've finished.
   3. TRANSCRIBE  faster-whisper turns the recording into text, locally,
-                 on your GPU (or CPU), primed with Ankith's common names.
+                 on your GPU (or CPU), primed with your name and city.
   4. THINK       brain.ask() sends the text to DeepSeek and runs tools.
   5. SPEAK       audio.speak() reads the answer out.
   6. FOLLOW-UP   for a few seconds after answering, Jarvis keeps listening
-                 without the wake word, so you can just keep talking.
+                 without the key or the wake word, so you can just keep
+                 talking (JARVIS_FOLLOW_UP). Pressing the key during it
+                 switches to push-to-talk; a short tap ends the conversation.
 
 Mic audio is 16,000 samples per second, 16-bit, mono: the format both
 openWakeWord and Whisper expect. We read it in chunks of 1,280 samples
@@ -51,18 +62,21 @@ from openwakeword.model import Model
 from openwakeword.vad import VAD
 
 from jarvis import brain, stop  # noqa: E402
-from jarvis.tools import laptop  # noqa: E402
-from jarvis.voice import audio, indicator  # noqa: E402
+from jarvis.tools import laptop, screen  # noqa: E402
+from jarvis.voice import audio, hotkey, indicator  # noqa: E402
 
 RATE = 16000
 CHUNK = 1280  # 80 ms
 
 # How long to wait for you to START talking after the chime / after a reply.
 START_TIMEOUT_AFTER_WAKE = 5.0
-START_TIMEOUT_FOLLOW_UP = 4.0
+START_TIMEOUT_FOLLOW_UP = config.FOLLOW_UP_SECONDS
 # How much silence means "you've finished the sentence" (from config, default 0.65 s).
 END_SILENCE_SECONDS = config.END_SILENCE_SECONDS
 MAX_UTTERANCE_SECONDS = 20.0
+# Push-to-talk: the longest a held or hands-free (double-tap) recording may run.
+MAX_HELD_SECONDS = 60.0
+MAX_LOCKED_SECONDS = 180.0
 # A conversation within this many seconds of the last one keeps its memory.
 SESSION_GAP_SECONDS = 180
 
@@ -92,8 +106,9 @@ STOP_CHECK_EVERY = 1.0  # ...this often
 _WHISPER_JUNK = {"", "you", "thank you.", "thanks for watching!", "bye.", "."}
 
 # Proper-noun hint passed to Whisper (zero extra latency, big accuracy boost).
+# The owner's name and city come from .env, so Whisper spells them right.
 _INITIAL_PROMPT = (
-    "Jarvis, Ankith, Bengaluru, Nifty, Sensex, GridCraft, Brave, "
+    f"Jarvis, {config.OWNER_NAME}, {config.CITY}, Nifty, Sensex, GridCraft, Brave, "
     "Instagram Reels, YouTube Shorts, Spotify, WhatsApp."
 )
 
@@ -119,10 +134,17 @@ def is_paused() -> bool:
 
 class Listener:
     def __init__(self) -> None:
-        print("[voice] loading wake word model (hey_jarvis)...")
-        openwakeword.utils.download_models(["hey_jarvis"])  # no-op once downloaded
-        self.wake = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
+        self.wake = None
+        if config.WAKE_WORD:
+            print("[voice] loading wake word model (hey_jarvis)...")
+            openwakeword.utils.download_models(["hey_jarvis"])  # no-op once downloaded
+            self.wake = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
         self.vad = VAD()
+        # What the hotkey and the pill ask for: "start", "send", "cancel",
+        # "lock" (from hotkey.py) and "click" (pill / tray icon).
+        self.events: queue.Queue = queue.Queue()
+        # True while Jarvis thinks or talks: then the hotkey and a click mean Stop.
+        self._busy = False
 
         print(f"[voice] loading Whisper {config.WHISPER_MODEL} on {config.WHISPER_DEVICE}...")
         compute = "float16" if config.WHISPER_DEVICE == "cuda" else "int8"
@@ -175,8 +197,57 @@ class Listener:
                 return i
         raise SystemExit(f"No microphone matching JARVIS_MIC_DEVICE='{config.MIC_DEVICE}'.")
 
+    def _mic_stream(self) -> sd.InputStream:
+        """The microphone as a stream that feeds self.frames (use it in a `with`)."""
+        return sd.InputStream(
+            samplerate=RATE,
+            channels=1,
+            dtype="int16",
+            blocksize=CHUNK,
+            device=self._mic_device(),
+            callback=self._on_audio,
+        )
+
+    def _next_frame(self, timeout: float):
+        """The next mic chunk, or None after `timeout`. Raises if the mic went silent."""
+        try:
+            return self.frames.get(timeout=timeout)
+        except queue.Empty:
+            if time.monotonic() - self._last_frame_at > 5.0:
+                raise RuntimeError("microphone stream stalled (no audio for 5 s)")
+            return None
+
+    # --- the hotkey, the pill and the tray icon ----------------------------
+    def is_busy(self) -> bool:
+        """True while Jarvis is thinking or talking (hotkey.py asks this)."""
+        return self._busy
+
+    def request_talk(self) -> None:
+        """The pill's mic or the tray icon was clicked: Stop if busy, else listen."""
+        if self._busy:
+            stop.stop_everything()
+        elif indicator.get_state() == "idle":
+            self.events.put("click")
+        # Already listening (a conversation is open): the click changes nothing.
+
+    def _next_event(self) -> str | None:
+        """The next hotkey/pill event, or None if there is none right now."""
+        try:
+            return self.events.get_nowait()
+        except queue.Empty:
+            return None
+
+    def _grab_screen(self) -> None:
+        """Remember the screen as it is when you press (look_at_screen uses it)."""
+        def grab() -> None:
+            try:
+                screen.capture_at_press()
+            except Exception as e:  # a failed grab must not block listening
+                print(f"[voice] screen capture at press failed: {e}")
+        threading.Thread(target=grab, daemon=True, name="press-capture").start()
+
     # --- recording and transcription -------------------------------------
-    def record_utterance(self, start_timeout: float, keep_queued: bool = False) -> str | None:
+    def record_utterance(self, start_timeout: float, keep_queued: bool = False, watch_key: bool = False) -> str | None:
         """
         Record one spoken sentence and return it as text (None = silence).
 
@@ -184,15 +255,24 @@ class Listener:
         Jarvis speaks, that audio is Jarvis's own voice. keep_queued=True
         keeps it: right after the wake chime it holds the start of your
         command.
+
+        watch_key=True (the follow-up window): if you press the hotkey
+        before speaking, switch to push-to-talk (a short tap ends it).
         """
         if not keep_queued:
             self._drain()
         self.vad.reset_states()
         chunks, started, silent_for, waited = [], False, 0.0, 0.0
         while True:
-            try:
-                chunk = self.frames.get(timeout=2.0)
-            except queue.Empty:
+            if watch_key and not started and self._next_event() == "start":
+                return self._record_held()
+            chunk = self._next_frame(timeout=0.1 if watch_key else 2.0)
+            if chunk is None:
+                if watch_key:
+                    waited += 0.1
+                    if waited > start_timeout:
+                        return None
+                    continue
                 return None
             seconds = len(chunk) / RATE
             is_speech = self.vad.predict(chunk) > 0.35
@@ -209,6 +289,44 @@ class Listener:
             if silent_for > END_SILENCE_SECONDS or len(chunks) * seconds > MAX_UTTERANCE_SECONDS:
                 break
         self.heard_at = time.monotonic()  # you just stopped talking (timing log)
+        return self._transcribe(chunks)
+
+    def _record_held(self) -> str | None:
+        """
+        Push-to-talk recording: record until the key says "send" (released,
+        or tapped when hands-free) or "cancel" (a lone short tap).
+        Returns the text, or None if cancelled or nothing was said.
+        """
+        indicator.set_state("listening")
+        indicator.set_status("Listening")
+        indicator.set_caption("Listening...")
+        chunks: list = []
+        while True:  # keep ~0.3 s of audio from just before the press
+            try:
+                chunks = (chunks + [self.frames.get_nowait()])[-4:]
+            except queue.Empty:
+                break
+        locked, started = False, time.monotonic()
+        while True:
+            event = self._next_event()
+            if event == "lock":
+                locked = True
+                indicator.set_status("Hands-free")
+            elif event == "send":
+                break
+            elif event == "cancel":
+                print("[voice] push-to-talk: short tap, nothing sent")
+                return None
+            chunk = self._next_frame(timeout=0.05)
+            if chunk is not None:
+                chunks.append(chunk)
+            limit = MAX_LOCKED_SECONDS if locked else MAX_HELD_SECONDS
+            if time.monotonic() - started > limit:
+                print(f"[voice] push-to-talk: {limit:.0f} s limit reached, sending")
+                break
+        self.heard_at = time.monotonic()
+        if not chunks:
+            return None
         return self._transcribe(chunks)
 
     def _transcribe(
@@ -285,6 +403,16 @@ class Listener:
 
         self.vad.reset_states()
         worker = threading.Thread(target=run, daemon=True, name="answer")
+        self._busy = True
+        try:
+            self._watch_while(worker)
+        finally:
+            self._busy = False
+        if failure:
+            raise failure[0]
+
+    def _watch_while(self, worker: threading.Thread) -> None:
+        """Listen for a spoken "stop" until the answer thread finishes."""
         worker.start()
         burst, in_speech, silent_for, next_check = [], False, 0.0, STOP_COMMAND_SECONDS
         while worker.is_alive():
@@ -314,8 +442,6 @@ class Listener:
                 burst = burst[-window:]
                 self._check_stop(burst, _STOP_CALLED)
                 next_check = len(burst) * seconds + STOP_CHECK_EVERY
-        if failure:
-            raise failure[0]
 
     def _check_stop(self, chunks: list, pattern: re.Pattern) -> None:
         # beam_size=1 is 2-3x faster during live barge-in stop detection.
@@ -324,20 +450,34 @@ class Listener:
             print(f"[voice] stop heard: {text!r}")
             stop.stop_everything()
 
-    def converse(self, text: str | None = None) -> None:
+    def converse(self, text: str | None = None, trigger: str = "wake") -> None:
         """
-        One conversation. `text` is the command if you said it in the same
-        breath as the name ("Jarvis, what's the time"); None means you only
-        said the name, so we chime and listen for the command.
+        One conversation. `trigger` says how it started:
+          "wake"  the wake word. `text` is the command if you said it in the
+                  same breath as the name ("Jarvis, what's the time"); None
+                  means you only said the name, so we chime and listen.
+          "start" the push-to-talk key went down: record until it's let go.
+          "click" the pill's mic or the tray icon: chime, then listen.
         """
         if config.WAKE_WEBHOOK:
             threading.Thread(target=self._wake_webhook, daemon=True).start()
         if time.monotonic() - self.last_talk > SESSION_GAP_SECONDS:
             self.session_id = str(uuid.uuid4())  # fresh conversation
+        if trigger in ("start", "click"):
+            self._grab_screen()  # what you're looking at as you ask
 
         stopped = False
         try:
-            if text is None:
+            if trigger == "start":
+                # The chime plays in the background so recording starts at once.
+                threading.Thread(
+                    target=audio.play, args=(audio.LISTEN_CHIME,), kwargs={"interruptible": False}, daemon=True
+                ).start()
+                with laptop.ducked_volume():
+                    text = self._record_held()
+                if text is None:
+                    return  # a lone tap or silence: end quietly, no chime
+            elif text is None:
                 indicator.set_state("listening")
                 indicator.set_status("Listening")
                 indicator.set_caption("Listening...")
@@ -361,12 +501,15 @@ class Listener:
                     indicator.set_caption("Stopped")
                     time.sleep(0.55)  # brief crimson feedback pulse on the HUD
                     break
+                if not config.FOLLOW_UP:
+                    break
                 indicator.set_state("listening")
                 indicator.set_status("Listening")
                 indicator.set_caption("Listening for follow-up...")
                 with laptop.ducked_volume():
-                    text = self.record_utterance(START_TIMEOUT_FOLLOW_UP)
+                    text = self.record_utterance(START_TIMEOUT_FOLLOW_UP, watch_key=bool(config.HOTKEY))
         finally:
+            screen.forget_press_capture()  # the screenshot lives for one conversation only
             indicator.set_state("idle")
             indicator.set_caption("")
         if not stopped:
@@ -389,33 +532,75 @@ class Listener:
         return text if heard_hey_jarvis else None
 
     def run(self) -> None:
+        if config.HOTKEY:
+            hotkey.start(config.HOTKEY, self.is_busy, self.events.put)
+        if config.WAKE_WORD:
+            self._run_with_wake_word()
+        else:
+            self._run_on_demand()
+
+    def _run_on_demand(self) -> None:
+        """
+        No wake word: the mic stays CLOSED until the hotkey or the pill asks
+        for it, and closes again when the conversation ends.
+        """
+        print("[voice] ready. Hold the hotkey or click the pill's mic to talk.")
+        while True:
+            event = self.events.get()
+            if event not in ("start", "click"):
+                continue  # a stray "send"/"cancel" from a key released after a stop
+            if _paused.is_set():
+                print("[voice] listening is paused (tray menu); ignoring the key")
+                continue
+            try:
+                with self._mic_stream():
+                    self._last_frame_at = time.monotonic()
+                    self.converse(trigger=event)
+            except (sd.PortAudioError, RuntimeError) as e:
+                print(f"[voice] microphone problem: {e}")
+                audio.play(audio.ERROR_CHIME, interruptible=False)
+            except Exception as e:  # keep running even if one turn fails
+                print(f"[voice] conversation failed: {e}")
+                audio.play(audio.ERROR_CHIME, interruptible=False)
+            finally:
+                indicator.mic_rms = 0.0
+                self._drain()
+
+    def _run_with_wake_word(self) -> None:
+        """The mic is open all the time and listens for "Jarvis" (and the hotkey/pill)."""
         while True:
             try:
-                stream = sd.InputStream(
-                    samplerate=RATE,
-                    channels=1,
-                    dtype="int16",
-                    blocksize=CHUNK,
-                    device=self._mic_device(),
-                    callback=self._on_audio,
-                )
-                with stream:
+                with self._mic_stream():
                     self._last_frame_at = time.monotonic()
-                    print("[voice] listening. Say 'Jarvis' or 'Hey Jarvis'.")
+                    print("[voice] listening. Say 'Jarvis' or 'Hey Jarvis', or use the hotkey/pill.")
                     burst, before, in_speech, silent_for, heard_hey = [], [], False, 0.0, False
                     while True:
                         if _paused.is_set():
                             burst, before, in_speech, silent_for, heard_hey = [], [], False, 0.0, False
                             self._drain()
+                            while self._next_event():  # ignore the key while paused
+                                pass
                             time.sleep(0.1)
                             if time.monotonic() - self._last_frame_at > 5.0:
                                 raise RuntimeError("microphone stream stalled while paused")
                             continue
 
-                        try:
-                            chunk = self.frames.get(timeout=5.0)
-                        except queue.Empty:
-                            raise RuntimeError("microphone stream stalled (no audio for 5 s)")
+                        event = self._next_event()
+                        if event in ("start", "click"):
+                            try:
+                                self.converse(trigger=event)
+                            except Exception as e:  # keep listening even if one turn fails
+                                print(f"[voice] conversation failed: {e}")
+                                audio.play(audio.ERROR_CHIME, interruptible=False)
+                            burst, before, in_speech, silent_for, heard_hey = [], [], False, 0.0, False
+                            self.wake.reset()
+                            self._drain()
+                            self.vad.reset_states()
+                            continue
+
+                        chunk = self._next_frame(timeout=0.1)
+                        if chunk is None:
+                            continue  # no audio yet; look at the hotkey again
 
                         seconds = len(chunk) / RATE
                         score = self.wake.predict(chunk)["hey_jarvis"]

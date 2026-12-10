@@ -16,9 +16,15 @@ How it renders cleanly on Windows:
   (WS_EX_NOACTIVATE), so it never steals focus or photobombs look_at_screen.
 - Interactive: click STOP or the reactor to halt Jarvis, drag anywhere else
   to reposition, double-click to re-center above the active monitor's taskbar.
+
+The pill: while Jarvis is idle (and the HUD is hidden) a small capsule sits
+near the taskbar. Click its mic to talk (or to stop Jarvis if it is busy);
+drag the rest of it to move it. Its position is saved in data/pill.json.
+It lives in this same window thread as a second (Toplevel) window.
 """
 
 import ctypes
+import json
 import math
 import threading
 import time
@@ -39,6 +45,15 @@ _caption_text = ""  # live user transcript or Jarvis sentence
 _thinking_started: float | None = None
 mic_rms = 0.0  # loudness of the latest microphone chunk, 0..1 of full scale
 _speech: tuple[float, np.ndarray, float] | None = None
+# What clicking the pill's mic does (set by main.py; the listener decides
+# whether that means "listen" or "stop").
+_talk_handler = None
+
+
+def set_talk_handler(fn) -> None:
+    """Register the function the pill's mic button calls."""
+    global _talk_handler
+    _talk_handler = fn
 
 
 def set_state(new_state: str) -> None:
@@ -567,7 +582,48 @@ def _active_work_area(user32) -> tuple[int, int, int, int]:
     return 0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
 
 
-def _run() -> None:
+# --- the pill -------------------------------------------------------------
+_PW, _PH = 78, 34          # pill size in pixels
+_MIC_X = _PW - 21          # centre of the mic button
+_PILL_POS = Path(__file__).resolve().parents[2] / "data" / "pill.json"
+
+
+def _render_pill(hover_mic: bool) -> Image.Image:
+    """Draw the pill at 3x size and shrink it, for smooth (anti-aliased) edges."""
+    k = 3
+    w, h = _PW * k, _PH * k
+    img = Image.new("RGB", (w, h), _KEY)
+    d = ImageDraw.Draw(img)
+    # Glass capsule with a faint cyan rim, like the HUD.
+    d.rounded_rectangle((0, 0, w - 1, h - 1), radius=h // 2, fill=(13, 16, 24), outline=(38, 92, 120), width=k)
+    # Left: a small reactor ring (the drag handle).
+    cx, cy, r = 17 * k, h // 2, 6 * k
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(40, 200, 245), width=2 * k)
+    d.ellipse((cx - 2 * k, cy - 2 * k, cx + 2 * k, cy + 2 * k), fill=(140, 235, 255))
+    # Right: the mic button.
+    mx, br = _MIC_X * k, 13 * k
+    d.ellipse((mx - br, cy - br, mx + br, cy + br), fill=(24, 74, 98) if hover_mic else (20, 30, 44))
+    ink = (190, 240, 255) if hover_mic else (120, 205, 235)
+    d.rounded_rectangle((mx - 3 * k, cy - 8 * k, mx + 3 * k, cy + 2 * k), radius=3 * k, fill=ink)  # mic head
+    d.arc((mx - 6 * k, cy - 6 * k, mx + 6 * k, cy + 5 * k), start=10, end=170, fill=ink, width=int(1.5 * k))
+    d.line((mx, cy + 5 * k, mx, cy + 8 * k), fill=ink, width=int(1.5 * k))  # stand
+    d.line((mx - 3 * k, cy + 8 * k, mx + 3 * k, cy + 8 * k), fill=ink, width=int(1.5 * k))
+    return img.resize((_PW, _PH), Image.Resampling.LANCZOS)
+
+
+def _load_pill_pos() -> tuple[int, int] | None:
+    try:
+        data = json.loads(_PILL_POS.read_text(encoding="utf-8"))
+        return int(data["x"]), int(data["y"])
+    except FileNotFoundError:
+        return None
+
+
+def _save_pill_pos(x: int, y: int) -> None:
+    _PILL_POS.write_text(json.dumps({"x": x, "y": y}), encoding="utf-8")
+
+
+def _run(show_hud: bool, show_pill: bool) -> None:
     import tkinter as tk
     from PIL import ImageTk
 
@@ -672,6 +728,85 @@ def _run() -> None:
             anchor_x, anchor_y = _default_pos()
             root.geometry(f"{_CW}x{_CH}+{anchor_x}+{anchor_y}")
 
+    # --- the pill window ---------------------------------------------------
+    pill = None
+    if show_pill:
+        pill = tk.Toplevel(root)
+        pill.overrideredirect(True)
+        pill.configure(bg=key)
+        pill.attributes("-transparentcolor", key)
+        pill.attributes("-topmost", True)
+        saved = _load_pill_pos()
+        if saved is None:  # first run: centred just above the taskbar
+            wl, wt, wr, wb = _active_work_area(user32)
+            saved = (wl + ((wr - wl) - _PW) // 2, wb - _PH - 14)
+        pill_x, pill_y = saved
+        pill.geometry(f"{_PW}x{_PH}+{pill_x}+{pill_y}")
+        pill.update_idletasks()
+        pill_hwnd = user32.GetAncestor(ctypes.c_void_p(pill.winfo_id()), 2) or ctypes.c_void_p(pill.winfo_id())
+        pill_ex = user32.GetWindowLongPtrW(pill_hwnd, GWL_EXSTYLE)
+        user32.SetWindowLongPtrW(pill_hwnd, GWL_EXSTYLE, pill_ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
+        user32.SetWindowDisplayAffinity(pill_hwnd, 0x00000011)  # hidden from screenshots
+        pill_images = {hover: ImageTk.PhotoImage(_render_pill(hover)) for hover in (False, True)}
+        pill_label = tk.Label(pill, image=pill_images[False], bd=0, bg=key)
+        pill_label.pack()
+        pill_drag: dict = {"active": False, "dx": 0, "dy": 0, "moved": False}
+
+        def _on_mic(px: int, py: int) -> bool:
+            return math.hypot(px - _MIC_X, py - _PH / 2) <= 15
+
+        def _pill_motion(event) -> None:
+            pill_label.configure(image=pill_images[_on_mic(event.x, event.y)])
+
+        def _pill_leave(_event) -> None:
+            pill_label.configure(image=pill_images[False])
+
+        def _pill_press(event) -> None:
+            if _on_mic(event.x, event.y):
+                pill_drag["active"] = False
+                if _talk_handler is not None:
+                    threading.Thread(target=_talk_handler, daemon=True, name="pill-talk").start()
+                return
+            pill_drag.update(active=True, moved=False, dx=event.x_root - pill_x, dy=event.y_root - pill_y)
+
+        def _pill_drag(event) -> None:
+            nonlocal pill_x, pill_y
+            if pill_drag["active"]:
+                pill_x, pill_y = event.x_root - pill_drag["dx"], event.y_root - pill_drag["dy"]
+                pill_drag["moved"] = True
+                pill.geometry(f"{_PW}x{_PH}+{pill_x}+{pill_y}")
+
+        def _pill_release(_event) -> None:
+            if pill_drag["active"] and pill_drag["moved"]:
+                _save_pill_pos(pill_x, pill_y)
+            pill_drag["active"] = False
+
+        pill_label.bind("<Motion>", _pill_motion)
+        pill_label.bind("<Leave>", _pill_leave)
+        pill_label.bind("<ButtonPress-1>", _pill_press)
+        pill_label.bind("<B1-Motion>", _pill_drag)
+        pill_label.bind("<ButtonRelease-1>", _pill_release)
+
+    user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+    pill_shown = True
+    last_raise = 0.0
+
+    def _update_pill(active: bool, now: float) -> None:
+        """Show the pill only while Jarvis is idle; keep it above the taskbar."""
+        nonlocal pill_shown, last_raise
+        if pill is None:
+            return
+        want = not active
+        if want != pill_shown:
+            pill.attributes("-alpha", 1.0 if want else 0.0)
+            pill_shown = want
+        if want and now - last_raise > 2.0:
+            # Clicking the taskbar can cover it; push it back on top without
+            # taking focus (HWND_TOPMOST=-1, flags NOMOVE|NOSIZE|NOACTIVATE).
+            user32.SetWindowPos(pill_hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010)
+            last_raise = now
+
     label_w.bind("<Motion>", _on_motion)
     label_w.bind("<Leave>", _on_leave)
     label_w.bind("<ButtonPress-1>", _on_press)
@@ -685,6 +820,9 @@ def _run() -> None:
         dt, last = now - last, now
         cur_state, status_txt, caption_txt, think_t0 = _snapshot_hud()
         active = cur_state != "idle"
+        _update_pill(active, now)
+        if not show_hud:
+            active = False  # JARVIS_INDICATOR=false: the pill only, no HUD capsule
 
         if active and not was_active:
             anchor_x, anchor_y = custom_pos if custom_pos is not None else _default_pos()
@@ -738,6 +876,6 @@ def _run() -> None:
     root.mainloop()
 
 
-def start() -> None:
-    """Open the HUD window in its own background thread."""
-    threading.Thread(target=_run, daemon=True, name="indicator").start()
+def start(show_hud: bool = True, show_pill: bool = True) -> None:
+    """Open the HUD window (and the pill) in their own background thread."""
+    threading.Thread(target=_run, args=(show_hud, show_pill), daemon=True, name="indicator").start()

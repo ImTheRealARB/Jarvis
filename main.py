@@ -1,7 +1,7 @@
 """
 main.py: starts everything. This is what runs at login.
 
-  python main.py            voice ("Jarvis" / "Hey Jarvis") + reminders clock
+  python main.py            voice (hotkey, pill, optional wake word) + reminders clock
   python main.py --server   also the web API (server.py) on 127.0.0.1:8000
   python main.py --no-voice reminders (+ server) only, no microphone
 
@@ -100,7 +100,7 @@ args = parser.parse_args()
 from jarvis import brain, tray  # noqa: E402  (brain loads tools; prints which are on)
 from jarvis.tools import reminders  # noqa: E402
 
-tray.start()  # tray icon: click = Stop, right-click = Stop / Quit Jarvis
+tray.start()  # tray icon: click = Talk (or Stop when busy), right-click = menu
 
 reminders.start_scheduler()
 brain.warm_up()  # one tiny request now, so your first command isn't the slow one
@@ -133,6 +133,10 @@ else:
     # Let the tray menu pause/resume microphone listening without importing
     # listener.py from tray.py (avoids circular imports and GPU init in --no-voice).
     tray.set_pause_toggle(listener_mod.is_paused, listener_mod.set_paused)
-    if config.INDICATOR:
-        indicator.start()  # the on-screen badge with the waveform
-    Listener().run()
+    if config.INDICATOR or config.PILL:
+        indicator.start(show_hud=config.INDICATOR, show_pill=config.PILL)  # HUD + pill
+    listener = Listener()
+    # The pill's mic and a left-click on the tray icon: talk, or stop if busy.
+    indicator.set_talk_handler(listener.request_talk)
+    tray.set_talk_action(listener.request_talk)
+    listener.run()

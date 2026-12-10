@@ -9,14 +9,23 @@ look_at_screen(question):
      TLS pool (jarvis/llm.py),
   3. returns that model's answer as plain text so brain.py stays text-only.
 
-Screenshots are taken only when the model asks (never on a timer), and
-they are not saved to disk. Jarvis's own HUD uses WDA_EXCLUDEFROMCAPTURE so
+Screenshots are taken only when the model asks or when you press the
+hotkey / click the pill (never on a timer), and they are not saved to disk.
+
+The screenshot at the press: when you start talking, capture_at_press()
+grabs the screen (about 50 ms) and keeps it in memory. That is the screen
+you were looking at when you asked, so the first look_at_screen of that
+request uses it instead of a new one taken seconds later (by then Jarvis's
+own HUD or a changed page may be in the way). It is dropped as soon as
+Jarvis does anything that can change the screen, and when the
+conversation ends. Jarvis's own HUD uses WDA_EXCLUDEFROMCAPTURE so
 it never blocks what is on your screen.
 """
 
 import base64
 import ctypes
 import io
+import threading
 import time
 import uuid
 
@@ -47,10 +56,12 @@ _user32.MonitorFromWindow.restype = ctypes.c_void_p
 _user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 _user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
 _user32.GetMonitorInfoW.restype = ctypes.c_bool
+_user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+_user32.GetSystemMetrics.restype = ctypes.c_int
 
 
 def front_window_title() -> str:
-    """Title of the window Ankith is looking at (the one in front)."""
+    """Title of the window the user is looking at (the one in front)."""
     hwnd = _user32.GetForegroundWindow()
     if not hwnd:
         return ""
@@ -89,9 +100,58 @@ def _front_monitor_box() -> tuple[int, int, int, int]:
         _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous))
 
 
+# The screen at the moment you pressed: (whole desktop image, front
+# monitor's box in desktop pixels, desktop's top-left corner). Guarded by a
+# lock because the press thread writes it while the brain thread reads it.
+_press: tuple[Image.Image, tuple[int, int, int, int], tuple[int, int]] | None = None
+_press_lock = threading.Lock()
+
+
+def _desktop_origin() -> tuple[int, int]:
+    """Top-left of the whole desktop. Negative when a monitor sits left of or above the main one."""
+    previous = _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    try:
+        return _user32.GetSystemMetrics(76), _user32.GetSystemMetrics(77)  # SM_X/YVIRTUALSCREEN
+    finally:
+        _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous))
+
+
+def capture_at_press() -> None:
+    """Grab the whole desktop now and keep it for this request (memory only)."""
+    global _press
+    box = _front_monitor_box()
+    image = ImageGrab.grab(all_screens=True)
+    with _press_lock:
+        _press = (image, box, _desktop_origin())
+
+
+def forget_press_capture() -> None:
+    """Drop the press-time screenshot (the screen may have changed, or the conversation ended)."""
+    global _press
+    with _press_lock:
+        _press = None
+
+
+def _take_press_capture(all_monitors: bool) -> Image.Image | None:
+    """The press-time screenshot (cropped to the front monitor unless all_monitors), used once."""
+    global _press
+    with _press_lock:
+        press, _press = _press, None
+    if press is None:
+        return None
+    image, (left, top, right, bottom), (ox, oy) = press
+    if all_monitors:
+        return image
+    # The grab starts at the desktop's top-left, so shift the monitor box by it.
+    return image.crop((left - ox, top - oy, right - ox, bottom - oy))
+
+
 def _screenshot_jpeg(all_monitors: bool) -> str:
     """The screen as a base64 JPEG (in memory only, never on disk)."""
-    if all_monitors:
+    image = _take_press_capture(all_monitors)
+    if image is not None:
+        print("[screen] using the screenshot taken when you pressed")
+    elif all_monitors:
         image = ImageGrab.grab(all_screens=True)
     else:
         image = ImageGrab.grab(bbox=_front_monitor_box(), all_screens=True)
@@ -141,7 +201,7 @@ TOOLS = [
             "look_at_screen",
             "See what is on the laptop screen right now and answer a question about it. "
             "Use it whenever the screen matters: 'what's this', 'read this', 'what am I looking at', "
-            "and to CHECK clicks or complex typing before you tell Ankith it's done. "
+            "and to CHECK clicks or complex typing before you tell the user it's done. "
             "Ask a specific question, e.g. 'Which cells in column B show an error?'.",
             {
                 "question": {"type": "string", "description": "What you want to know about the screen"},

@@ -46,7 +46,7 @@ def context() -> str:
             return _cache[1]
         profile = PROFILE.read_text(encoding="utf-8").strip()
         memories = MEMORY.read_text(encoding="utf-8").strip()
-        text = f"About Ankith (his Obsidian profile):\n{profile}\n\nThings he asked you to remember:\n{memories}"
+        text = f"About {config.OWNER_NAME} (their Obsidian profile):\n{profile}\n\nThings {config.OWNER_NAME} asked you to remember:\n{memories}"
         if len(text) > _MAX_CHARS:
             print(f"[memory] profile + memory is {len(text)} chars; only the first {_MAX_CHARS} are used.")
             text = text[:_MAX_CHARS]
@@ -87,8 +87,8 @@ TOOLS = [
         tool(
             "remember",
             "Save a lasting fact about the user (preference, habit, person, plan) to long-term memory. "
-            "Use when he says 'remember that...' or shares something clearly worth keeping.",
-            {"fact": {"type": "string", "description": "The fact, short, in third person: 'Ankith ...'"}},
+            "Use when the user says 'remember that...' or shares something clearly worth keeping.",
+            {"fact": {"type": "string", "description": f"The fact, short, in third person: '{config.OWNER_NAME} ...'"}},
             ["fact"],
         ),
         remember,

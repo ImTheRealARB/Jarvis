@@ -53,7 +53,7 @@ TOOLS = [
     (
         tool(
             "get_time",
-            "Get the current date and time in another city or timezone. Do NOT call for Ankith's local time (already in your prompt).",
+            "Get the current date and time in another city or timezone. Do NOT call for the user's local time (already in your prompt).",
             {"timezone": {"type": "string", "description": "City or IANA timezone, e.g. 'London', 'New York', 'Asia/Tokyo'"}},
         ),
         get_time,

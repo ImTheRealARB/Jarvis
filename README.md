@@ -1,7 +1,7 @@
 <h1 align="center">Jarvis</h1>
 
 <p align="center">
-  A voice assistant for your Windows laptop: say "Jarvis", ask, and it answers out loud.
+  A voice assistant for your Windows laptop: hold a key, ask, and it answers out loud.
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
   <img src="docs/screenshots/jarvis-speaking.png" alt="Jarvis HUD while speaking" width="600">
 </p>
 
-Jarvis listens for its wake word, turns speech into text with Whisper, lets a tool-calling language model do the task, and speaks the answer with Kokoro. Wake word, speech recognition and voice all run on your machine; only the text request goes to the model. Out of the box it handles timers, reminders, notes, weather, news, market quotes, volume, brightness, media keys and "what's on my screen?". Optional integrations add Spotify, Obsidian memory, app and browser control, and Gmail, Calendar and Drive through Claude Code.
+You hold a key (or click the pill near the taskbar, or turn on the "Jarvis" wake word), Jarvis turns speech into text with Whisper, lets a tool-calling language model do the task, and speaks the answer with Kokoro. Speech recognition and voice run on your machine, and with the wake word off the microphone is closed while Jarvis is idle; only the text request goes to the model. Out of the box it handles timers, reminders, notes, weather, news, market quotes, volume, brightness, media keys and "what's on my screen?". Optional integrations add Spotify, Obsidian memory, app and browser control, and Gmail, Calendar and Drive through Claude Code.
 
 ## Installation
 
@@ -27,7 +27,7 @@ cd Jarvis
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-copy .env.example .env      # then set OPENCODE_GO_API_KEY in .env
+copy .env.example .env      # then set OPENCODE_GO_API_KEY and JARVIS_OWNER_NAME in .env
 ```
 
 Download the two Kokoro voice files (about 340 MB) into `models\`:
@@ -49,18 +49,19 @@ python main.py                  # voice assistant, tray icon and reminders
 python main.py --no-voice       # reminders only, no microphone
 ```
 
-Wait for `[voice] listening`, then say "Jarvis, what's the weather?" in one breath, or "Jarvis", wait for the chime, and ask. Follow-ups within about 4 seconds need no wake word. Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`.
+Wait for `[voice] ready`, then hold **Right Alt**, ask "what's the weather?", and let go. Double-tap Right Alt to talk hands-free until you tap again; tap it while Jarvis is talking to stop it. You can also click the mic on the pill near the taskbar, or left-click the tray icon. Follow-ups within about 4 seconds need no key. Prefer a wake word? Set `JARVIS_WAKE_WORD=true` and say "Jarvis, what's the weather?". Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`.
 
 To start Jarvis at login (hidden, restarted if it crashes), run `powershell -ExecutionPolicy Bypass -File install_startup.ps1`; run it again to remove it.
 
 <details>
 <summary><b>Configuration</b></summary>
 
-Settings live in `.env`; only the key is required. [`.env.example`](.env.example) lists all of them.
+Settings live in `.env`; only the key and your name are required. [`.env.example`](.env.example) lists all of them.
 
 | Name | Default | What it does |
 |---|---|---|
 | `OPENCODE_GO_API_KEY` | required | Key for the model provider |
+| `JARVIS_OWNER_NAME` | required | Your first name; Jarvis calls you by it |
 | `OPENCODE_GO_BASE_URL` | OpenCode Go | Any OpenAI-compatible endpoint |
 | `JARVIS_MODEL` | `deepseek-v4.1-flash` | The model that plans and calls tools |
 | `JARVIS_TTS_VOICE` | `bm_george` | Kokoro voice (`bm_daniel`, `bf_emma`, ...) |
@@ -109,7 +110,7 @@ pip install --no-deps kokoro-onnx==0.6.1
 Issues and pull requests are welcome. Run the tests (about 10 seconds) before sending a change; the config import needs a key, but any value works:
 
 ```powershell
-$env:OPENCODE_GO_API_KEY = "test"; python -m pytest
+$env:OPENCODE_GO_API_KEY = "test"; $env:JARVIS_OWNER_NAME = "Test"; python -m pytest
 ```
 
 ## License
