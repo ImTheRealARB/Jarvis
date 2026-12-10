@@ -29,10 +29,10 @@ def load_tools():
     enabled = ["time", "laptop basics", "reminders", "notes", "weather/news/markets", "screen reading", "web pages", "settings"]
 
     if config.POINTER:
-        from jarvis.tools import pointing
+        from jarvis.tools import guiding, pointing
 
-        modules.append(pointing)
-        enabled.append("pointing cursor")
+        modules += [pointing, guiding]  # guide mode points too, so it lives under the same switch
+        enabled.append("pointing cursor and guide mode")
 
     if config.OBSIDIAN_VAULT:
         from jarvis.tools import memory

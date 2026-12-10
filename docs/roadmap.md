@@ -59,6 +59,8 @@ Decided 2026-12-10. Each phase is built, tested, committed, merged into local `m
 - New tool `guide(goal)`: a loop that reads the controls, picks the next step, points and says one short line. It then waits for your click inside the target (a low-level mouse hook) or for the window to change, and repeats. It stops when the goal is done, after 15 steps, or when you say "stop" or tap the key.
 - Routing by wording ("how do I", "where is", "show me") lives in the system prompt.
 
+- Shipped 2026-12-10: `guide(goal)` in `jarvis/tools/guiding.py`, loaded with the pointing cursor (`JARVIS_POINTER`), so no new setting. Each step: read the controls, one call to the brain's model returns JSON (`progress`, `say`, and `control`, `look_for` or `done`), point, speak, wait. Changes from the plan: any click counts as your move, not only a click on the target; a click elsewhere makes the model look again, and when it points at the same thing it stays quiet instead of repeating itself. The mouse hook is on only while waiting for you (never during a model call), and Enter is checked every 30 ms. A step with no click for 120 s ends the guide. Tools speak mid-request through the new `jarvis/narrate.py`. Routing in the prompt: "how do I / walk me through / teach me" = guide; "where is / show me X" = point_at; "do it / open / make" = act. Live: "work out 12 times 3" in Calculator took 5 correct steps, about 1.5 s each; the `progress` field fixed a first run where the model planned 1 × 2 × 3.
+
 ## Phase 6: drawing on screen
 
 - The overlay gets three marks: a ring or highlight box, an arrow, and numbered steps. They fade when you click or after 8 seconds. New tool `mark_screen(marks)`.

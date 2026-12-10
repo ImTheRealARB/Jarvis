@@ -126,7 +126,7 @@ def _pick(target: str, window: uia.Window) -> uia.Control | None:
     return None if number is None else window.controls[number - 1]
 
 
-def _find_by_sight(target: str) -> tuple[int, int] | None:
+def find_by_sight(target: str) -> tuple[int, int] | None:
     """Ask the image model where it is on a gridded screenshot of the front monitor."""
     monitor = front_monitor_box()
     image = ImageGrab.grab(bbox=monitor, all_screens=True)  # the pointer and HUD are hidden from this
@@ -184,7 +184,7 @@ def find(target: str) -> Found | None:
         where_text = uia.where((x, y), window.box)
         return Found(x, y, short_label(control.name),
                      f"'{control.name}' ({control.kind}), {where_text} of '{window.title}'", control)
-    spot = _find_by_sight(target)
+    spot = find_by_sight(target)
     if spot is None:
         return None
     return Found(*spot, short_label(target), f"'{target}', found by looking at the screen", None)
