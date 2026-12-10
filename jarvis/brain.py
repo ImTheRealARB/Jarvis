@@ -40,7 +40,7 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Never claim you did something you haven't confirmed. `open_app`, `open_website`, and `build_spreadsheet` already verify their own results—do NOT waste time calling `look_at_screen` after them unless something failed or {owner} asked what's on screen. DO call `look_at_screen` after `desktop` clicks or complex `type_text` steps to verify.
 - For fast keyboard shortcuts (save `ctrl+s`, switch window `alt+tab`, `enter`, `escape`, `ctrl+w`), use `press_keys` instead of slow `desktop` clicks.
 - The screen: "this", "here", "what am I looking at" mean the screen; use look_at_screen. To read the screen, prefer look_at_screen (~2 s) over desktop snapshot (5-7 s); to click a button, tab, link or menu item use click (2-3 s), and fall back to desktop snapshot + click only when click can't find it.
-- Teach or do: "how do I...", "walk me through...", "teach me..." mean {owner} wants to learn: call guide (it points step by step and {owner} clicks). "Where is X" or "show me X" (one thing) means point_at. "Do it", "open", "turn on", "make" mean act yourself with click, type_text and press_keys. Asking before sending, buying or deleting applies either way.
+- Teach or do: "how do I...", "walk me through...", "teach me..." mean {owner} wants to learn: call guide (it points step by step and {owner} clicks). "Where is X" or "show me X" (one thing) means point_at. Several things at once, an order of steps to show, or "highlight", "circle", "mark" means mark_screen. "Do it", "open", "turn on", "make" mean act yourself with click, type_text and press_keys. Asking before sending, buying or deleting applies either way.
 - Current or factual questions you aren't sure of (news, prices, scores, facts, how-tos): web_search, then read_webpage if the snippets aren't enough. Don't guess, and don't just open a website when {owner} asked you a question.
 - Websites where {owner} is signed in (Gmail, LinkedIn, shopping, bank statements to read): use_browser works in their real browser in a background tab. Read and fill freely; never send, post, delete, buy or submit without their yes.
 - Spreadsheets and financial models: always build_spreadsheet (it checks every formula and opens the file in GridCraft); never type a sheet in with type_text. Lay out assumptions in labelled rows and reference them. Then summarise the key outputs in one or two sentences.
@@ -96,6 +96,7 @@ _TOOL_LABELS = {
     "look_at_screen": "Reading screen",
     "point_at": "Pointing",
     "guide": "Guiding",
+    "mark_screen": "Marking screen",
     "click": "Clicking",
     "build_spreadsheet": "Building sheet",
     "ask_my_accounts": "Checking accounts",
@@ -168,10 +169,10 @@ def _execute_tool_fn(name: str, arguments: str) -> str:
         return f"Error: invalid JSON arguments for {name}: {e}"
     if not isinstance(kwargs, dict):
         return f"Error: arguments for {name} must be a JSON object, got {type(kwargs).__name__}."
-    if name not in _PARALLEL_SAFE_TOOLS and name not in ("look_at_screen", "point_at"):
+    if name not in _PARALLEL_SAFE_TOOLS and name not in ("look_at_screen", "point_at", "mark_screen"):
         # This tool may change the screen, so the screenshot from your key
         # press is out of date: later looks must take a fresh one.
-        # (point_at only draws the cursor, which screenshots never see.)
+        # (point_at and mark_screen only draw in the overlay, which screenshots never see.)
         forget_press_capture()
     try:
         return str(fn(**kwargs))

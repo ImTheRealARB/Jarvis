@@ -31,12 +31,19 @@ point off to the side), eased so it speeds up and slows down, in 0.25 to
 0.45 s depending on the distance. It fades a second after Jarvis has
 finished answering, and vanishes at once when you press stop.
 
+Marks (phase 6): the same thread owns a second window of the same kind for
+on-screen marks (rings, boxes, arrows, numbered steps; drawn by marks.py).
+It holds one still picture just big enough for all the marks, so it is
+repainted only while fading in or out. tools/marking.py decides when they
+go (your click, or 8 s); stop removes them at once with the cursor.
+
 Credit: a cursor that flies along a curve to what the model points at,
 with a label bubble, is Clicky's idea (Farza, MIT,
 https://github.com/farzaa/clicky). This code is written for Jarvis.
 """
 
 import ctypes
+import itertools
 import math
 import queue
 import threading
@@ -47,6 +54,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from jarvis import stop
+from jarvis.voice import marks
 
 # Matches the HUD's "listening" cyan (indicator._PALETTE).
 CYAN = (26, 199, 250)
@@ -85,6 +93,21 @@ def curve(start: tuple[float, float], end: tuple[float, float], t: float) -> tup
     cx, cy = (x0 + x2) / 2 + nx * length * 0.2, (y0 + y2) / 2 + ny * length * 0.2
     u = 1 - t
     return u * u * x0 + 2 * u * t * cx + t * t * x2, u * u * y0 + 2 * u * t * cy + t * t * y2
+
+
+def fade_level(now: float, shown_at: float, fade_at: float | None) -> tuple[float, bool, bool]:
+    """
+    (opacity 0..1, still changing?, finished fading out?) for something that
+    appeared at `shown_at` and, if `fade_at` is set, started fading then.
+    Zero means "gone" only while fading out: the first fade-in frame is zero too
+    (treating that as gone once hid new marks the instant they appeared).
+    """
+    alpha = min(1.0, (now - shown_at) / FADE_IN_SECONDS)
+    changing = alpha < 1.0
+    if fade_at is None:
+        return alpha, changing, False
+    alpha = min(alpha, 1 - (now - fade_at) / FADE_OUT_SECONDS)
+    return max(0.0, alpha), alpha > 0, alpha <= 0
 
 
 def label_side(tip: tuple[int, int], size: tuple[int, int], monitor: tuple[int, int, int, int]) -> tuple[bool, bool]:
@@ -285,19 +308,38 @@ def _monitor_at(x: int, y: int) -> tuple[tuple[int, int, int, int], float]:
     return (r.left, r.top, r.right, r.bottom), dpi_x.value / 96
 
 
-class _Window:
-    """The layered window. Every method runs on the pointer thread."""
+def _window_proc(hwnd, msg, wparam, lparam):
+    if msg == _WM_DPICHANGED:
+        return 0  # we size the picture ourselves; don't let Windows stretch it
+    return _user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
-    def __init__(self) -> None:
-        # Must come before CreateWindowExW: a window keeps the DPI mode of the thread that made it.
-        _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # per-monitor aware v2
-        instance = _kernel32.GetModuleHandleW(None)
-        self._proc = _WNDPROC(self._window_proc)  # kept on self: Windows calls it for as long as the window lives
-        cls = _WNDCLASSEXW(cbSize=ctypes.sizeof(_WNDCLASSEXW), lpfnWndProc=self._proc, hInstance=instance,
-                           lpszClassName="JarvisPointer")
-        if not _user32.RegisterClassExW(ctypes.byref(cls)):
-            raise _error()
-        self.hwnd = _user32.CreateWindowExW(_WS_EX, "JarvisPointer", "Jarvis pointer", _WS_POPUP,
+
+# Kept at module level: Windows calls it for as long as the windows live, and
+# ctypes would free it (and crash) if nothing in Python still referenced it.
+_PROC = _WNDPROC(_window_proc)
+
+
+def _register_class() -> wintypes.HINSTANCE:
+    """
+    Register the window "class" (Windows' template for windows: which
+    function handles their messages) once; both windows are made from it.
+    Runs on the pointer thread, which must be per-monitor DPI aware first:
+    a window keeps the DPI mode of the thread that made it.
+    """
+    _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # per-monitor aware v2
+    instance = _kernel32.GetModuleHandleW(None)
+    cls = _WNDCLASSEXW(cbSize=ctypes.sizeof(_WNDCLASSEXW), lpfnWndProc=_PROC, hInstance=instance,
+                       lpszClassName="JarvisPointer")
+    if not _user32.RegisterClassExW(ctypes.byref(cls)):
+        raise _error()
+    return instance
+
+
+class _Window:
+    """One layered window (the cursor, or the marks). Every method runs on the pointer thread."""
+
+    def __init__(self, instance: wintypes.HINSTANCE, title: str) -> None:
+        self.hwnd = _user32.CreateWindowExW(_WS_EX, "JarvisPointer", title, _WS_POPUP,
                                             0, 0, 1, 1, None, None, instance, None)
         if not self.hwnd:
             raise _error()
@@ -307,12 +349,6 @@ class _Window:
         self._bitmap = None
         self.tip = (0, 0)  # where the arrow tip is inside the picture
         self.size = (1, 1)
-
-    @staticmethod
-    def _window_proc(hwnd, msg, wparam, lparam):
-        if msg == _WM_DPICHANGED:
-            return 0  # we size the picture ourselves; don't let Windows stretch it
-        return _user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
     def set_picture(self, image: Image.Image, tip: tuple[int, int], at: tuple[float, float], alpha: float) -> None:
         """Swap in a new picture (32-bit, see-through) with its tip at screen point `at`."""
@@ -372,7 +408,17 @@ _start_lock = threading.Lock()
 
 
 def _run() -> None:
-    window = _Window()
+    instance = _register_class()
+    window = _Window(instance, "Jarvis pointer")
+    marks_window = _Window(instance, "Jarvis marks")
+    # The marks' state, apart from the cursor's: they come and go on their own.
+    marks_visible = False
+    marks_token = 0  # which show_marks call is on screen; a stale clear_marks is ignored
+    marks_origin = (0.0, 0.0)  # screen pixel of the picture's top-left corner
+    marks_shown_at = 0.0
+    marks_fade_at = None
+    marks_animating = False  # fading in or out: wake every frame
+    marks_painted_alpha = 0.0  # the fade level last sent to Windows
     visible = False
     position = (0.0, 0.0)  # where the tip is now
     alpha = 0.0
@@ -383,7 +429,7 @@ def _run() -> None:
 
     while True:
         commands = []
-        if flight is not None or fade_at is not None:
+        if flight is not None or fade_at is not None or marks_animating:
             # Moving or about to fade: wake every frame. time.sleep is precise
             # to about 1 ms on Windows in Python 3.11+; a queue timeout is not.
             time.sleep(FRAME_SECONDS)
@@ -423,10 +469,43 @@ def _run() -> None:
                     # Linger, then fade (unless still flying: then linger after landing).
                     land = flight[2] + flight[3] if flight else now
                     fade_at = max(now, land) + LINGER_SECONDS
+            elif command[0] == "marks":
+                _, token, mark_list = command
+                # Each mark is drawn at the scale of the monitor it is on.
+                places = [_monitor_at(*mark.centre) for mark in mark_list]
+                image, origin = marks.render(mark_list, places)
+                marks_origin = (float(origin[0]), float(origin[1]))
+                if not marks_visible:
+                    marks_shown_at = now
+                # New marks replace old ones at once; fade in only if none were showing.
+                start_alpha = 1.0 if marks_visible else 0.0
+                marks_window.set_picture(image, (0, 0), marks_origin, start_alpha)
+                marks_painted_alpha = start_alpha
+                marks_window.show()
+                if visible:
+                    window.show()  # keep the cursor above the marks
+                marks_visible, marks_token, marks_fade_at = True, token, None
+            elif command[0] == "unmark":
+                if command[1] == marks_token and marks_visible and marks_fade_at is None:
+                    marks_fade_at = now
             elif command[0] == "hide":
                 window.hide()
                 visible, flight, fade_at, alpha = False, None, None, 0.0
                 landed.set()
+                marks_window.hide()
+                marks_visible, marks_fade_at = False, None
+
+        marks_animating = False
+        if marks_visible:
+            marks_alpha, marks_animating, gone = fade_level(now, marks_shown_at, marks_fade_at)
+            if gone:
+                marks_window.hide()
+                marks_visible, marks_fade_at, marks_animating = False, None, False
+            elif marks_alpha != marks_painted_alpha:
+                # Repaint only when the fade level changed: the marks window can
+                # be large, and a still picture needs no repainting.
+                marks_window.move(marks_origin, marks_alpha)
+                marks_painted_alpha = marks_alpha
 
         if visible:
             if flight is not None:
@@ -447,23 +526,50 @@ def _run() -> None:
         _pump_messages()
 
 
+def _ensure_thread() -> None:
+    """Start the pointer thread on first use (making its windows takes a few milliseconds)."""
+    global _thread
+    with _start_lock:
+        if _thread is None:
+            _thread = threading.Thread(target=_run, daemon=True, name="pointer")
+            _thread.start()
+            stop.on_stop(hide)  # pressing stop removes the cursor and the marks at once
+        elif not _thread.is_alive():
+            raise RuntimeError("the pointer window crashed earlier (its error is in the log); restart Jarvis")
+
+
 def point(x: int, y: int, label: str) -> threading.Event:
     """
     Fly the cursor's tip to screen pixel (x, y) with `label` beside it.
     Returns an event that is set when it lands, for actions that should
     happen only once you've seen where (wait on it with a timeout).
     """
-    global _thread
-    with _start_lock:
-        if _thread is None:  # first use: make the window (a few milliseconds)
-            _thread = threading.Thread(target=_run, daemon=True, name="pointer")
-            _thread.start()
-            stop.on_stop(hide)  # pressing stop removes the cursor at once
-        elif not _thread.is_alive():
-            raise RuntimeError("the pointer window crashed earlier (its error is in the log); restart Jarvis")
+    _ensure_thread()
     done = threading.Event()
     _commands.put(("point", int(x), int(y), label, done))
     return done
+
+
+_mark_tokens = itertools.count(1)
+
+
+def show_marks(mark_list: list[marks.Mark]) -> int:
+    """
+    Show these marks (replacing any already up). Returns a token: pass it to
+    clear_marks, so a timer left over from earlier marks can't clear newer ones.
+    """
+    if not mark_list:
+        raise ValueError("show_marks needs at least one mark")
+    _ensure_thread()
+    token = next(_mark_tokens)
+    _commands.put(("marks", token, list(mark_list)))
+    return token
+
+
+def clear_marks(token: int) -> None:
+    """Fade out the marks shown under `token` (nothing happens if newer marks replaced them)."""
+    if _thread is not None:
+        _commands.put(("unmark", token))
 
 
 def release() -> None:
@@ -473,6 +579,6 @@ def release() -> None:
 
 
 def hide() -> None:
-    """Remove the cursor now (stop pressed)."""
+    """Remove the cursor and any marks now (stop pressed)."""
     if _thread is not None:
         _commands.put(("hide",))

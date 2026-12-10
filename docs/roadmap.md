@@ -64,6 +64,7 @@ Decided 2026-12-10. Each phase is built, tested, committed, merged into local `m
 ## Phase 6: drawing on screen
 
 - The overlay gets three marks: a ring or highlight box, an arrow, and numbered steps. They fade when you click or after 8 seconds. New tool `mark_screen(marks)`.
+- Shipped 2026-12-10: `mark_screen(marks)` in `jarvis/tools/marking.py`, each mark `{target, kind: highlight | arrow | step, label?}`, up to 6. Loaded with the pointing cursor (`JARVIS_POINTER`), so no new setting. Targets are found with `pointing.find()` in parallel threads (three marks took ~2.3 s live, one ~1.3 s). Ring or box is chosen by the code, not the model: a control from the list has known edges and gets a box; a spot found by sight gets a ring. Pictures come from `jarvis/voice/marks.py`; `pointer.py` shows them in a second click-through window on its own thread, hidden from screenshots like the cursor. They fade on your next mouse press (guide mode's low-level hook, now `guiding.mouse_clicks()`), after 8 s, or at once on stop. Live in Calculator: steps on 7 and plus plus an arrow to equals appeared over the right buttons, faded at 8.3 s, and a click faded them in 0.3 s.
 
 ## Phase 7: typed input
 

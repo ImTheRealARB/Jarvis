@@ -22,7 +22,7 @@ hotkey (both press the brake in stop.py, which this loop checks).
 
 How a click is noticed: a low-level mouse hook (Windows tells us about
 every click anywhere), switched on only while waiting for you. See
-_mouse_clicks() for why a hook and not a timer.
+mouse_clicks() for why a hook and not a timer.
 """
 
 import ctypes
@@ -146,7 +146,7 @@ _kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
 
 @contextmanager
-def _mouse_clicks():
+def mouse_clicks():
     """
     While inside this block, every left-button press and release anywhere on
     screen lands in the yielded queue as ("down", (x, y)) or ("up", (x, y)),
@@ -157,6 +157,9 @@ def _mouse_clicks():
     two checks. A low-level hook is told about every click, however short.
     It runs only while the guide waits for you, never while a model is being
     asked: a hook slows every mouse move a little if Python is busy.
+    Screen marks (marking.py) also use it, for at most 8 s while they show;
+    that overlaps Jarvis speaking, but speech and model replies mostly wait
+    on the network and the sound card, which leaves Python free to answer.
     """
     events: queue.Queue = queue.Queue()
     ready = threading.Event()
@@ -204,7 +207,7 @@ def wait_for_move(timeout: float) -> tuple | None:
     A click counts when the button comes back up, at the spot it went down.
     Enter is checked every 30 ms: a key press lasts far longer than that.
     """
-    with _mouse_clicks() as clicks:
+    with mouse_clicks() as clicks:
         front = _user32.GetForegroundWindow()
         enter_was = bool(_user32.GetAsyncKeyState(_VK_RETURN) & 0x8000)  # top bit = down right now
         pressed_at = None
