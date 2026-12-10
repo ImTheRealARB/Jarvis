@@ -25,7 +25,7 @@ _flag = threading.Event()
 _handlers: list = []  # functions to call on stop, registered by other modules
 _handlers_lock = threading.Lock()  # protects _handlers if modules register/stop across threads
 # Programs Jarvis opens for you to use, which quitting must leave open.
-_KEEP_OPEN = {"gridcraft.exe", "brave.exe", "chrome.exe", "msedge.exe"}
+KEEP_OPEN = {"gridcraft.exe", "brave.exe", "chrome.exe", "msedge.exe"}
 
 
 def on_stop(fn) -> None:
@@ -68,7 +68,7 @@ def quit_jarvis() -> None:
     # build_spreadsheet is our child too, and may hold your unsaved edits.
     for child in psutil.Process().children():
         try:
-            if child.name().lower() in _KEEP_OPEN:
+            if child.name().lower() in KEEP_OPEN:
                 continue
             for process in child.children(recursive=True) + [child]:
                 process.kill()

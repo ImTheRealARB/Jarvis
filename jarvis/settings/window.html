@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jarvis Settings</title>
+<!--
+  The settings page. Python (jarvis/settings/__main__.py) serves it inside a
+  native window and answers calls made through window.pywebview.api.
+  Everything shown comes from jarvis/settings/schema.py, so a new setting
+  appears here without touching this file.
+-->
+<style>
+  :root {
+    --bg: #0b0e15; --panel: #11151f; --panel-2: #161b27; --line: #222a3a;
+    --text: #dbe6ef; --muted: #7f8ea3; --accent: #28c8f5; --accent-ink: #04202b;
+    --danger: #f0586a; --ok: #4fd69c;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  body { display: grid; grid-template-columns: 210px 1fr; grid-template-rows: 1fr auto; }
+  nav { grid-row: 1 / 3; background: var(--panel); border-right: 1px solid var(--line); padding: 18px 10px; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 10px 18px; font-weight: 600; letter-spacing: .04em; }
+  .reactor { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid var(--accent); position: relative; }
+  .reactor::after { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: #8ce9ff; }
+  nav button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--muted);
+    padding: 8px 12px; border-radius: 8px; font: inherit; cursor: pointer; }
+  nav button:hover { color: var(--text); background: var(--panel-2); }
+  nav button.active { color: var(--text); background: var(--panel-2); box-shadow: inset 2px 0 0 var(--accent); }
+  nav .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: 6px; vertical-align: middle; }
+  main { overflow-y: auto; padding: 26px 34px 30px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 18px; }
+  .row { display: grid; grid-template-columns: 1fr 320px; gap: 24px; align-items: center;
+    padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .label { font-weight: 500; }
+  .hint { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+  .error { color: var(--danger); font-size: 12.5px; margin-top: 4px; }
+  .control { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+  input[type=text], input[type=password], input[type=number], select {
+    width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 7px 10px; font: inherit; outline: none; }
+  input:focus, select:focus { border-color: var(--accent); }
+  input::placeholder { color: #566377; }
+  select option { background: var(--panel-2); }
+  .btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+    padding: 7px 14px; font: inherit; cursor: pointer; white-space: nowrap; }
+  .btn:hover { border-color: #33405a; }
+  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .switch { position: relative; width: 42px; height: 24px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; background: #2a3346; border-radius: 12px; cursor: pointer; transition: background .15s; }
+  .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px;
+    border-radius: 50%; background: #c9d5e2; transition: transform .15s; }
+  .switch input:checked + span { background: var(--accent); }
+  .switch input:checked + span::after { transform: translateX(18px); background: #fff; }
+  .tag { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
+  .tag.on { color: var(--ok); }
+  footer { grid-column: 2; display: flex; align-items: center; gap: 10px; padding: 12px 34px;
+    border-top: 1px solid var(--line); background: var(--panel); }
+  #status { flex: 1; color: var(--muted); }
+  #status.bad { color: var(--danger); }
+  #status.good { color: var(--ok); }
+</style>
+</head>
+<body>
+<nav>
+  <div class="brand"><div class="reactor"></div>JARVIS</div>
+  <div id="nav"></div>
+</nav>
+<main><h1 id="title"></h1><div id="rows"></div></main>
+<footer>
+  <div id="status"></div>
+  <button class="btn" id="discard" disabled>Discard</button>
+  <button class="btn primary" id="save" disabled>Save</button>
+  <button class="btn" id="restart">Restart Jarvis</button>
+</footer>
+
+<script>
+// --- state ------------------------------------------------------------------
+let data = null;          // what Python's Api.state() returned
+let current = "You";      // the section on screen
+const changes = {};       // env -> new value (string, or null = remove the line)
+let errors = {};          // env -> message from the last save
+let savedSinceRestart = false;
+
+const api = () => window.pywebview.api;
+const el = (tag, props = {}, ...kids) => {
+  const node = Object.assign(document.createElement(tag), props);
+  for (const k of kids) node.append(k);
+  return node;
+};
+
+function setting(env) {
+  for (const s of data.sections) for (const r of s.settings) if (r.env === env) return r;
+}
+// The value a control should show: an unsaved change, else .env, else the default.
+function shown(r) {
+  if (r.env in changes) return changes[r.env] ?? "";
+  if (r.value !== null && r.value !== undefined) return r.value;
+  return r.kind === "bool" || r.kind === "choice" ? (r.default ?? "") : "";
+}
+function change(r, value) {
+  const original = r.kind === "secret" ? null : (r.value ?? null);
+  const same = r.kind === "secret" ? value === "" : (value ?? "") === (original ?? (r.kind === "bool" || r.kind === "choice" ? r.default ?? "" : ""));
+  if (same) delete changes[r.env]; else changes[r.env] = value;
+  delete errors[r.env];
+  refreshFooter();
+  drawNav();
+}
+
+// --- drawing ------------------------------------------------------------------
+function drawNav() {
+  const nav = document.getElementById("nav");
+  nav.replaceChildren(...data.sections.map(s => {
+    const dirty = s.settings.some(r => r.env in changes || r.env in errors);
+    const b = el("button", { className: s.name === current ? "active" : "", onclick: () => { current = s.name; draw(); } }, s.name);
+    if (dirty) b.append(el("span", { className: "dot" }));
+    return b;
+  }));
+}
+
+// Readable names for key choices: "right_alt" -> "Right Alt", "f13" -> "F13".
+function nice(r, choice) {
+  if (r.env !== "JARVIS_HOTKEY") return choice;
+  if (choice === "menu") return "Menu key";
+  return choice.split("_").map(w => w[0].toUpperCase() + w.slice(1)).join(" ");
+}
+
+function control(r) {
+  const value = shown(r);
+  if (r.kind === "bool") {
+    const box = el("input", { type: "checkbox", checked: value === "true", onchange: e => change(r, e.target.checked ? "true" : "false") });
+    return el("label", { className: "switch" }, box, el("span"));
+  }
+  if (r.kind === "choice" || r.kind === "mic") {
+    const options = r.kind === "mic" ? ["", ...r.choices] : r.choices;
+    const select = el("select", { onchange: e => change(r, e.target.value) },
+      ...options.map(c => el("option", { value: c, selected: c === value },
+        c === "" ? (r.kind === "mic" ? "Windows default" : "None") : nice(r, c))));
+    if (r.env !== "JARVIS_TTS_VOICE") return select;
+    const play = el("button", { className: "btn", textContent: "Play",
+      onclick: () => api().play_voice(select.value).catch(e => status(String(e), "bad")) });
+    play.disabled = !data.voice_samples.includes(select.value);
+    select.addEventListener("change", () => { play.disabled = !data.voice_samples.includes(select.value); });
+    return el("div", { className: "control" }, select, play);
+  }
+  if (r.kind === "secret") {
+    const input = el("input", { type: "password", value: value, placeholder: r.set ? "Saved. Type to replace." : "Not set",
+      oninput: e => change(r, e.target.value) });
+    const reveal = el("button", { className: "btn", textContent: "Reveal", disabled: !r.set });
+    reveal.onclick = async () => {
+      if (input.type === "text") { input.type = "password"; reveal.textContent = "Reveal"; return; }
+      if (!(r.env in changes)) input.value = await api().reveal(r.env);
+      input.type = "text"; reveal.textContent = "Hide";
+    };
+    const kids = [input, reveal];
+    if (r.set && !r.required) kids.push(el("button", { className: "btn", textContent: "Remove", onclick: () => { input.value = ""; change(r, null); changes[r.env] = null; refreshFooter(); } }));
+    return el("div", { className: "control" }, ...kids);
+  }
+  const input = el("input", { type: r.kind === "number" ? "number" : "text", value: value,
+    placeholder: r.default ?? "", oninput: e => change(r, e.target.value) });
+  if (r.kind === "number") { input.step = "any"; if (r.min !== null) input.min = r.min; if (r.max !== null) input.max = r.max; }
+  return input;
+}
+
+function row(r) {
+  const left = el("div", {}, el("div", { className: "label" }, r.label));
+  if (r.hint) left.append(el("div", { className: "hint" }, r.hint));
+  if (errors[r.env]) left.append(el("div", { className: "error" }, errors[r.env]));
+  else if (r.required && !r.set && !(r.env in changes)) left.append(el("div", { className: "error" }, "Required: Jarvis won't start without it."));
+  return el("div", { className: "row" }, left, el("div", { className: "control" }, control(r)));
+}
+
+function appRows() {
+  // Actions that aren't .env settings.
+  const rows = [];
+  const loginRow = (label, hint, ctl) => el("div", { className: "row" },
+    el("div", {}, el("div", { className: "label" }, label), el("div", { className: "hint" }, hint)), el("div", { className: "control" }, ctl));
+  if (data.task) {
+    const box = el("input", { type: "checkbox", checked: data.task !== "Disabled" });
+    box.onchange = async () => {
+      try { data.task = await api().set_run_at_login(box.checked); status(box.checked ? "Jarvis will start when you log in." : "Jarvis won't start at login.", "good"); }
+      catch (e) { box.checked = !box.checked; status(String(e), "bad"); }
+    };
+    rows.push(loginRow("Start Jarvis when you log in", "The Windows login task \"Jarvis\".", el("label", { className: "switch" }, box, el("span"))));
+  }
+  rows.push(loginRow("Pill position", "Put it back above the taskbar (after a restart).",
+    el("button", { className: "btn", textContent: "Reset", onclick: () => api().reset_pill().then(() => { savedSinceRestart = true; status("Pill position reset. Restart Jarvis to apply.", "good"); }) })));
+  rows.push(loginRow("Files", "What Jarvis heard and did, and its notes and reminders.",
+    el("div", { className: "control" },
+      el("button", { className: "btn", textContent: "Open log", onclick: () => api().open_log().catch(e => status(String(e), "bad")) }),
+      el("button", { className: "btn", textContent: "Open data folder", onclick: () => api().open_data() }))));
+  return rows;
+}
+
+function draw() {
+  drawNav();
+  document.getElementById("title").textContent = current;
+  const section = data.sections.find(s => s.name === current);
+  const rows = section.settings.map(row);
+  if (current === "App") rows.push(...appRows());
+  document.getElementById("rows").replaceChildren(...rows);
+}
+
+// --- footer -------------------------------------------------------------------
+function status(text, kind = "") {
+  const s = document.getElementById("status");
+  s.textContent = text; s.className = kind;
+}
+function refreshFooter() {
+  const n = Object.keys(changes).length;
+  document.getElementById("save").disabled = n === 0;
+  document.getElementById("discard").disabled = n === 0;
+  const restart = document.getElementById("restart");
+  restart.className = savedSinceRestart && n === 0 ? "btn primary" : "btn";
+  if (n) status(`${n} unsaved change${n > 1 ? "s" : ""}`);
+  else if (savedSinceRestart) status("Saved. Restart Jarvis to apply.", "good");
+  else status(data.running ? "Jarvis is running." : "Jarvis isn't running.");
+}
+
+async function reload() {
+  data = await api().state();
+  draw();
+  refreshFooter();
+}
+
+document.getElementById("discard").onclick = () => {
+  for (const k of Object.keys(changes)) delete changes[k];
+  errors = {}; draw(); refreshFooter();
+};
+document.getElementById("save").onclick = async () => {
+  errors = await api().save({ ...changes });
+  if (Object.keys(errors).length) {
+    const first = data.sections.find(s => s.settings.some(r => r.env in errors));
+    current = first.name; draw();
+    status("Some values need fixing.", "bad");
+    return;
+  }
+  for (const k of Object.keys(changes)) delete changes[k];
+  savedSinceRestart = true;
+  await reload();
+};
+document.getElementById("restart").onclick = async () => {
+  if (Object.keys(changes).length) { status("Save or discard your changes first.", "bad"); return; }
+  const button = document.getElementById("restart");
+  button.disabled = true;
+  try { status(await api().restart(), "good"); savedSinceRestart = false; }
+  catch (e) { status(String(e), "bad"); }
+  finally { button.disabled = false; setTimeout(reload, 4000); }
+};
+
+window.addEventListener("pywebviewready", () => reload().catch(e => status("Couldn't read the settings: " + e, "bad")));
+</script>
+</body>
+</html>

@@ -3,7 +3,7 @@ tray.py: Jarvis's icon in the Windows system tray (the icons next to the clock).
 
 Jarvis runs with no window, so this icon is your quick control panel:
   - left-click        = Talk when Jarvis is idle, Stop when it is busy
-  - right-click menu  = Stop / Pause or Resume Listening / Open Log /
+  - right-click menu  = Stop / Pause or Resume Listening / Settings / Open Log /
                         Open Sheets Folder / Quit Jarvis
 The icon ring also changes colour to reflect Jarvis's live state (cyan idle/
 listening, violet thinking, gold speaking, crimson stopped, gray paused).
@@ -18,6 +18,7 @@ import pystray
 from PIL import Image, ImageDraw
 
 from jarvis import config, stop
+from jarvis.settings.launch import open_settings
 from jarvis.voice import indicator
 
 # Optional pause/resume hooks registered by main.py when voice mode is enabled.
@@ -114,6 +115,7 @@ def _run() -> None:
             visible=lambda _item: _set_paused is not None,
         ),
         pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Settings...", lambda: open_settings()),
         pystray.MenuItem("Open Log", lambda: _open_log()),
         pystray.MenuItem("Open Sheets Folder", lambda: _open_sheets()),
         pystray.Menu.SEPARATOR,

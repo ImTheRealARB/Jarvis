@@ -18,8 +18,8 @@ How it renders cleanly on Windows:
   to reposition, double-click to re-center above the active monitor's taskbar.
 
 The pill: while Jarvis is idle (and the HUD is hidden) a small capsule sits
-near the taskbar. Click its mic to talk (or to stop Jarvis if it is busy);
-drag the rest of it to move it. Its position is saved in data/pill.json.
+near the taskbar. Click its mic to talk (or to stop Jarvis if it is busy),
+its gear to open Settings; drag the rest of it to move it. Its position is saved in data/pill.json.
 It lives in this same window thread as a second (Toplevel) window.
 """
 
@@ -583,12 +583,13 @@ def _active_work_area(user32) -> tuple[int, int, int, int]:
 
 
 # --- the pill -------------------------------------------------------------
-_PW, _PH = 78, 34          # pill size in pixels
+_PW, _PH = 104, 34         # pill size in pixels
 _MIC_X = _PW - 21          # centre of the mic button
+_GEAR_X = _PW - 52         # centre of the settings (gear) button
 _PILL_POS = Path(__file__).resolve().parents[2] / "data" / "pill.json"
 
 
-def _render_pill(hover_mic: bool) -> Image.Image:
+def _render_pill(hover: str | None) -> Image.Image:
     """Draw the pill at 3x size and shrink it, for smooth (anti-aliased) edges."""
     k = 3
     w, h = _PW * k, _PH * k
@@ -600,7 +601,20 @@ def _render_pill(hover_mic: bool) -> Image.Image:
     cx, cy, r = 17 * k, h // 2, 6 * k
     d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(40, 200, 245), width=2 * k)
     d.ellipse((cx - 2 * k, cy - 2 * k, cx + 2 * k, cy + 2 * k), fill=(140, 235, 255))
+    # Middle: the settings gear (eight teeth around a ring).
+    gx = _GEAR_X * k
+    if hover == "gear":
+        d.ellipse((gx - 12 * k, cy - 12 * k, gx + 12 * k, cy + 12 * k), fill=(24, 74, 98))
+    gear_ink = (190, 240, 255) if hover == "gear" else (120, 205, 235)
+    for i in range(8):
+        a = i * math.pi / 4
+        d.line((gx + 4 * k * math.cos(a), cy + 4 * k * math.sin(a), gx + 7.5 * k * math.cos(a), cy + 7.5 * k * math.sin(a)),
+               fill=gear_ink, width=int(2.4 * k))
+    d.ellipse((gx - 5.5 * k, cy - 5.5 * k, gx + 5.5 * k, cy + 5.5 * k), fill=gear_ink)
+    hole_bg = (24, 74, 98) if hover == "gear" else (13, 16, 24)
+    d.ellipse((gx - 2.2 * k, cy - 2.2 * k, gx + 2.2 * k, cy + 2.2 * k), fill=hole_bg)
     # Right: the mic button.
+    hover_mic = hover == "mic"
     mx, br = _MIC_X * k, 13 * k
     d.ellipse((mx - br, cy - br, mx + br, cy + br), fill=(24, 74, 98) if hover_mic else (20, 30, 44))
     ink = (190, 240, 255) if hover_mic else (120, 205, 235)
@@ -747,25 +761,37 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         pill_ex = user32.GetWindowLongPtrW(pill_hwnd, GWL_EXSTYLE)
         user32.SetWindowLongPtrW(pill_hwnd, GWL_EXSTYLE, pill_ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
         user32.SetWindowDisplayAffinity(pill_hwnd, 0x00000011)  # hidden from screenshots
-        pill_images = {hover: ImageTk.PhotoImage(_render_pill(hover)) for hover in (False, True)}
-        pill_label = tk.Label(pill, image=pill_images[False], bd=0, bg=key)
+        pill_images = {hover: ImageTk.PhotoImage(_render_pill(hover)) for hover in (None, "mic", "gear")}
+        pill_label = tk.Label(pill, image=pill_images[None], bd=0, bg=key)
         pill_label.pack()
         pill_drag: dict = {"active": False, "dx": 0, "dy": 0, "moved": False}
 
-        def _on_mic(px: int, py: int) -> bool:
-            return math.hypot(px - _MIC_X, py - _PH / 2) <= 15
+        def _button_at(px: int, py: int) -> str | None:
+            """Which pill button is under the mouse: "mic", "gear" or None (the drag area)."""
+            if math.hypot(px - _MIC_X, py - _PH / 2) <= 15:
+                return "mic"
+            if math.hypot(px - _GEAR_X, py - _PH / 2) <= 13:
+                return "gear"
+            return None
 
         def _pill_motion(event) -> None:
-            pill_label.configure(image=pill_images[_on_mic(event.x, event.y)])
+            pill_label.configure(image=pill_images[_button_at(event.x, event.y)])
 
         def _pill_leave(_event) -> None:
-            pill_label.configure(image=pill_images[False])
+            pill_label.configure(image=pill_images[None])
 
         def _pill_press(event) -> None:
-            if _on_mic(event.x, event.y):
+            button = _button_at(event.x, event.y)
+            if button == "mic":
                 pill_drag["active"] = False
                 if _talk_handler is not None:
                     threading.Thread(target=_talk_handler, daemon=True, name="pill-talk").start()
+                return
+            if button == "gear":
+                pill_drag["active"] = False
+                from jarvis.settings.launch import open_settings  # here, so the HUD loads without it
+
+                threading.Thread(target=open_settings, daemon=True, name="pill-settings").start()
                 return
             pill_drag.update(active=True, moved=False, dx=event.x_root - pill_x, dy=event.y_root - pill_y)
 

@@ -28,7 +28,7 @@ from jarvis.tools import load_tools
 from jarvis.tools.screen import forget_press_capture, front_window_title
 
 SYSTEM_PROMPT = """You are Jarvis, {owner}'s personal voice assistant: sharp, warm, a little witty, like Tony Stark's Jarvis.
-{owner} lives in {city}, India. Right now it is {now}.
+{owner} lives in {city}, {country}. Right now it is {now}.
 
 How to talk: your replies are SPOKEN. Keep them under 40 words, in plain sentences. No lists, markdown, emoji or URLs. Say numbers the way a person would. Don't repeat the question back.
 
@@ -117,7 +117,7 @@ _conv_lock = threading.Lock()
 
 def _system_message() -> dict:
     now = datetime.now(ZoneInfo(config.TIMEZONE)).strftime("%A %d %B %Y, %I:%M %p")
-    content = SYSTEM_PROMPT.format(owner=config.OWNER_NAME, city=config.CITY, now=now)
+    content = SYSTEM_PROMPT.format(owner=config.OWNER_NAME, city=config.CITY, country=config.COUNTRY, now=now)
     # Cheap context on every request: the title of the window he's looking
     # at (a few words of text, not a screenshot), so "close this" or
     # "what's this" can be understood without a 2-second look_at_screen.

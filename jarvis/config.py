@@ -105,6 +105,7 @@ OWNER_NAME = _required("JARVIS_OWNER_NAME")
 
 # --- Where you are (weather, news, time) --------------------------------------
 CITY = os.getenv("JARVIS_CITY", "Bengaluru")
+COUNTRY = os.getenv("JARVIS_COUNTRY", "India")
 TIMEZONE = os.getenv("JARVIS_TIMEZONE", "Asia/Kolkata")
 
 # --- Voice ------------------------------------------------------------------

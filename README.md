@@ -56,7 +56,7 @@ To start Jarvis at login (hidden, restarted if it crashes), run `powershell -Exe
 <details>
 <summary><b>Configuration</b></summary>
 
-Settings live in `.env`; only the key and your name are required. [`.env.example`](.env.example) lists all of them.
+Settings live in `.env`; only the key and your name are required. To change them without editing the file, click the gear on the pill, choose **Settings...** in the tray menu, or say "open settings" (or run `python -m jarvis.settings`). Changes apply after the window's **Restart Jarvis** button. [`.env.example`](.env.example) lists all of them.
 
 | Name | Default | What it does |
 |---|---|---|

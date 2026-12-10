@@ -1,0 +1,136 @@
+"""
+schema.py: the one list of every setting Jarvis reads from .env.
+
+The settings window draws itself from this list, and tests/test_settings.py
+checks it against jarvis/config.py and .env.example. So a new setting can't
+be added in one place and forgotten in another: add it to config.py, here,
+and .env.example, or the tests fail.
+
+This file must NOT import jarvis.config. config.py stops the program when a
+required setting is missing, and the settings window is exactly where you
+would go to fill that setting in.
+"""
+
+from dataclasses import dataclass, field
+
+# The push-to-talk key names hotkey.py understands, plus "" for no hotkey.
+# (Kept here as plain text so this file has no Windows-only imports.)
+HOTKEY_CHOICES = [
+    "right_alt", "left_alt", "right_ctrl", "right_shift", "caps_lock",
+    "scroll_lock", "pause", "insert", "menu", *[f"f{n}" for n in range(1, 25)], "",
+]
+# British Kokoro voices (models/voices file). Samples: data/voice_samples/kokoro_<voice>.wav
+VOICE_CHOICES = ["bm_george", "bm_daniel", "bm_fable", "bm_lewis", "bf_alice", "bf_emma", "bf_isabella", "bf_lily"]
+
+
+@dataclass
+class Setting:
+    env: str                 # the name in .env
+    label: str               # what the window shows
+    section: str             # which page of the window
+    kind: str = "text"       # text | secret | bool | number | choice | mic | path
+    default: str | None = None  # what config.py uses when the line is absent (None = off/empty)
+    hint: str = ""           # one short line under the label
+    choices: list[str] = field(default_factory=list)  # for kind="choice"
+    minimum: float | None = None  # for kind="number"
+    maximum: float | None = None
+    required: bool = False   # config.py refuses to start without it
+
+
+SECTIONS = ["You", "Activation", "Voice", "Hearing", "Brain", "Permissions", "Keys and integrations", "App"]
+
+SETTINGS: list[Setting] = [
+    # --- You
+    Setting("JARVIS_OWNER_NAME", "Your name", "You", required=True, hint="Jarvis calls you by it."),
+    Setting("JARVIS_CITY", "City", "You", default="Bengaluru", hint="For weather, news and the time."),
+    Setting("JARVIS_COUNTRY", "Country", "You", default="India"),
+    Setting("JARVIS_TIMEZONE", "Timezone", "You", default="Asia/Kolkata", hint="IANA name, like Europe/London."),
+    # --- Activation
+    Setting("JARVIS_HOTKEY", "Push-to-talk key", "Activation", "choice", "right_alt",
+            "Hold to talk, double-tap for hands-free, tap to stop.", HOTKEY_CHOICES),
+    Setting("JARVIS_WAKE_WORD", "Wake word \"Jarvis\"", "Activation", "bool", "false",
+            "Keeps the microphone open all the time."),
+    Setting("JARVIS_WAKE_THRESHOLD", "Wake word sensitivity", "Activation", "number", "0.5",
+            "Higher wakes less often by mistake.", minimum=0.1, maximum=0.95),
+    Setting("JARVIS_FOLLOW_UP", "Listen for a follow-up", "Activation", "bool", "true",
+            "Reply after an answer without pressing the key."),
+    Setting("JARVIS_FOLLOW_UP_SECONDS", "Follow-up window (seconds)", "Activation", "number", "4",
+            minimum=1, maximum=30),
+    Setting("JARVIS_END_SILENCE", "Pause that ends a sentence (seconds)", "Activation", "number", "0.65",
+            "For the pill, the wake word and follow-ups.", minimum=0.3, maximum=3),
+    Setting("JARVIS_WAKE_WEBHOOK", "Wake webhook URL", "Activation", hint="Called each time Jarvis starts listening."),
+    # --- Voice
+    Setting("JARVIS_TTS_VOICE", "Voice", "Voice", "choice", "bm_george", choices=VOICE_CHOICES),
+    Setting("JARVIS_TTS_SPEED", "Speed", "Voice", "number", "0.95", "1.0 is normal pace.", minimum=0.5, maximum=1.6),
+    Setting("JARVIS_TTS_DEVICE", "Voice runs on", "Voice", "choice", "cuda", "cuda is the NVIDIA GPU (fast).",
+            ["cuda", "cpu"]),
+    Setting("JARVIS_MIC_DEVICE", "Microphone", "Voice", "mic", None, "Empty uses the Windows default."),
+    # --- Hearing
+    Setting("JARVIS_WHISPER_MODEL", "Speech recognition model", "Hearing", "choice", "small.en",
+            "Bigger is more accurate and slower.", ["tiny.en", "base.en", "small.en", "medium.en"]),
+    Setting("JARVIS_WHISPER_DEVICE", "Speech recognition runs on", "Hearing", "choice", "cuda",
+            "cpu with base.en is lightest on battery.", ["cuda", "cpu"]),
+    # --- Brain
+    Setting("JARVIS_MODEL", "Model", "Brain", default="deepseek-v4.1-flash"),
+    Setting("JARVIS_REASONING_EFFORT", "Thinking before answering", "Brain", "choice", "none",
+            "none is fastest; raise it if tools are chosen badly.", ["none", "low", "medium", "high"]),
+    Setting("JARVIS_VISION_MODEL", "Screen-reading model", "Brain", default="claude-haiku-5-5"),
+    Setting("OPENCODE_GO_BASE_URL", "Model endpoint", "Brain", default="https://opencode.ai/inference/go/v1",
+            hint="Any OpenAI-compatible endpoint."),
+    # --- Permissions
+    Setting("JARVIS_ALLOW_DESKTOP", "Control apps and the browser", "Permissions", "bool", "false",
+            "Open apps, type, click, use your signed-in browser."),
+    Setting("JARVIS_CLAUDE_CONNECTORS", "Gmail, Calendar and Drive via Claude Code", "Permissions", "bool", "false",
+            "Reads and drafts; never sends."),
+    # --- Keys and integrations
+    Setting("OPENCODE_GO_API_KEY", "Model API key", "Keys and integrations", "secret", required=True),
+    Setting("ANTHROPIC_API_KEY", "Anthropic API key", "Keys and integrations", "secret"),
+    Setting("CLAUDE_MODEL", "Claude model", "Keys and integrations", default="claude-sonnet-5-5"),
+    Setting("SPOTIFY_CLIENT_ID", "Spotify client ID", "Keys and integrations"),
+    Setting("SPOTIFY_CLIENT_SECRET", "Spotify client secret", "Keys and integrations", "secret"),
+    Setting("SPOTIFY_REDIRECT_URI", "Spotify redirect URI", "Keys and integrations",
+            default="http://127.0.0.1:8888/callback"),
+    Setting("COMPOSIO_API_KEY", "Composio API key", "Keys and integrations", "secret"),
+    Setting("COMPOSIO_USER_ID", "Composio user ID", "Keys and integrations"),
+    Setting("JARVIS_VAULT", "Obsidian vault folder", "Keys and integrations", "path",
+            hint="Memory lives in <vault>/Jarvis/."),
+    Setting("JARVIS_GRIDCRAFT_CLI", "GridCraft command-line tool", "Keys and integrations", "path",
+            r"C:\Program Files\GridCraft\gridcraft-cli.exe"),
+    Setting("JARVIS_SECRET", "Alexa bridge secret", "Keys and integrations", "secret", hint="Unused unless you run server.py."),
+    # --- App
+    Setting("JARVIS_INDICATOR", "Show the HUD while Jarvis works", "App", "bool", "true"),
+    Setting("JARVIS_PILL", "Show the pill near the taskbar", "App", "bool", "true"),
+]
+
+BY_ENV = {s.env: s for s in SETTINGS}
+
+
+def validate(setting: Setting, value: str) -> str | None:
+    """Return an error message for this value, or None if it's fine. "" means "use the default"."""
+    if "\n" in value or "\r" in value:
+        return "One line only."
+    if " #" in value:
+        return "' #' would start a comment in .env."
+    if value == "":
+        return "Required." if setting.required else None
+    if setting.kind == "bool" and value not in ("true", "false"):
+        return "Must be true or false."
+    if setting.kind == "choice" and value not in setting.choices:
+        return f"Must be one of: {', '.join(c or '(none)' for c in setting.choices)}."
+    if setting.kind == "number":
+        try:
+            number = float(value)
+        except ValueError:
+            return "Must be a number."
+        if setting.minimum is not None and number < setting.minimum:
+            return f"At least {setting.minimum:g}."
+        if setting.maximum is not None and number > setting.maximum:
+            return f"At most {setting.maximum:g}."
+    if setting.env == "JARVIS_TIMEZONE":
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            return "Unknown timezone (try Asia/Kolkata or Europe/London)."
+    return None

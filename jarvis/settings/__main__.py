@@ -1,0 +1,178 @@
+"""
+The settings window:  python -m jarvis.settings
+
+A native window (pywebview, which shows an HTML page through Microsoft
+Edge WebView2) that edits .env. It runs as its OWN process, not inside
+Jarvis, for two reasons:
+  - pywebview must own its process's main thread, and Jarvis's main thread
+    is busy listening.
+  - It must open even when Jarvis can't start (say, a missing API key), so
+    it never imports jarvis.config, which would stop at that missing key.
+
+How the page talks to Python: pywebview exposes the public methods of the
+Api class below to the page's JavaScript as window.pywebview.api.<name>(),
+and each call returns a Promise with the method's return value.
+
+Only one window at a time: a second launch brings the open one to the front.
+"""
+
+import csv
+import ctypes
+import os
+import subprocess
+import sys
+import winsound
+from pathlib import Path
+
+import psutil
+import sounddevice as sd
+import webview
+
+from jarvis.settings import store
+from jarvis.stop import KEEP_OPEN
+from jarvis.settings.schema import SECTIONS, SETTINGS
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT / "data"
+TITLE = "Jarvis Settings"
+TASK = "Jarvis"  # the Windows login task that runs main.py
+_NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: helper commands flash no console
+
+
+def _microphones() -> list[str]:
+    """Names of every microphone Windows lists (each once)."""
+    names: list[str] = []
+    for device in sd.query_devices():
+        if device["max_input_channels"] > 0 and device["name"] not in names:
+            names.append(device["name"])
+    return names
+
+
+def _task_state() -> str | None:
+    """The login task's state ("Ready", "Running", "Disabled"), or None if it doesn't exist."""
+    result = subprocess.run(
+        ["schtasks", "/Query", "/TN", TASK, "/FO", "CSV", "/NH"],
+        capture_output=True, text=True, creationflags=_NO_WINDOW,
+    )
+    if result.returncode != 0:
+        return None
+    # One CSV line: "\Jarvis","<next run time>","<status>"
+    return next(csv.reader([result.stdout.strip()]))[-1]
+
+
+def _jarvis_processes() -> list[psutil.Process]:
+    """Running copies of Jarvis (python or pythonw running this folder's main.py)."""
+    found = []
+    for proc in psutil.process_iter(["name"]):
+        try:
+            if not (proc.info["name"] or "").lower().startswith("python"):
+                continue  # only look closer at Python processes (reading every cwd is slow)
+            if "main.py" in " ".join(proc.cmdline()) and Path(proc.cwd()) == ROOT:
+                found.append(proc)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return found
+
+
+class Api:
+    """Everything the page can ask Python to do."""
+
+    def state(self) -> dict:
+        values = store.read()
+        sections = []
+        for name in SECTIONS:
+            rows = []
+            for s in SETTINGS:
+                if s.section != name:
+                    continue
+                row = {
+                    "env": s.env, "label": s.label, "kind": s.kind, "hint": s.hint,
+                    "default": s.default, "choices": s.choices, "required": s.required,
+                    "min": s.minimum, "max": s.maximum, "set": s.env in values,
+                }
+                # Secrets never go to the page unless you press Reveal.
+                row["value"] = None if s.kind == "secret" else values.get(s.env)
+                if s.kind == "mic":
+                    row["choices"] = _microphones()
+                rows.append(row)
+            sections.append({"name": name, "settings": rows})
+        voices = {p.stem.removeprefix("kokoro_") for p in (DATA / "voice_samples").glob("kokoro_*.wav")}
+        return {
+            "sections": sections,
+            "task": _task_state(),
+            "running": bool(_jarvis_processes()),
+            "voice_samples": sorted(voices),
+        }
+
+    def save(self, changes: dict) -> dict:
+        return store.save(changes)
+
+    def reveal(self, env: str) -> str:
+        return store.read().get(env, "")
+
+    def play_voice(self, voice: str) -> None:
+        sample = DATA / "voice_samples" / f"kokoro_{voice}.wav"
+        if not sample.exists():
+            raise FileNotFoundError(f"No sample for {voice}")
+        winsound.PlaySound(str(sample), winsound.SND_FILENAME | winsound.SND_ASYNC)
+
+    def restart(self) -> str:
+        """Quit the running Jarvis and start it again through the login task."""
+        if _task_state() is None:
+            raise RuntimeError(f"No '{TASK}' login task found. Start Jarvis by hand with: python main.py")
+        me = os.getpid()
+        for proc in _jarvis_processes():
+            # Same rules as the tray's Quit (stop.quit_jarvis): kill helpers
+            # like Claude Code and Browse with their children, but spare
+            # GridCraft and browser windows, and this settings window (Jarvis
+            # may have started it, which makes it Jarvis's child).
+            for child in proc.children():
+                try:
+                    if child.pid == me or child.name().lower() in KEEP_OPEN:
+                        continue
+                    for process in child.children(recursive=True) + [child]:
+                        process.kill()
+                except psutil.Error:  # already gone
+                    pass
+            proc.kill()
+        psutil.wait_procs(_jarvis_processes(), timeout=5)
+        subprocess.run(["schtasks", "/Run", "/TN", TASK], check=True, capture_output=True, creationflags=_NO_WINDOW)
+        return "Jarvis is restarting. It's ready in about 30 seconds."
+
+    def set_run_at_login(self, on: bool) -> str | None:
+        flag = "/ENABLE" if on else "/DISABLE"
+        subprocess.run(["schtasks", "/Change", "/TN", TASK, flag], check=True, capture_output=True, creationflags=_NO_WINDOW)
+        return _task_state()
+
+    def reset_pill(self) -> None:
+        (DATA / "pill.json").unlink(missing_ok=True)
+
+    def open_log(self) -> None:
+        os.startfile(DATA / "jarvis.log")
+
+    def open_data(self) -> None:
+        os.startfile(DATA)
+
+
+def _focus_existing() -> None:
+    hwnd = ctypes.windll.user32.FindWindowW(None, TITLE)
+    if hwnd:
+        ctypes.windll.user32.ShowWindow(hwnd, 9)  # 9 = SW_RESTORE
+        ctypes.windll.user32.SetForegroundWindow(hwnd)
+
+
+def main() -> None:
+    # One window at a time (a named mutex lives until this process exits).
+    mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\JarvisSettings")
+    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        _focus_existing()
+        sys.exit(0)
+    page = (Path(__file__).parent / "window.html").read_text(encoding="utf-8")
+    webview.create_window(TITLE, html=page, js_api=Api(), width=920, height=680, min_size=(760, 520),
+                          background_color="#0b0e15")
+    webview.start()
+    del mutex
+
+
+if __name__ == "__main__":
+    main()
