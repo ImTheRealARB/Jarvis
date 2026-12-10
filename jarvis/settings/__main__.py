@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data"
 TITLE = "Jarvis Settings"
 ICON = ROOT / "jarvis" / "assets" / "jarvis.ico"  # made by python -m jarvis.assets.make_icon
+APP_ID = "Jarvis.Settings"  # Windows "app ID": its own taskbar group, not python.exe's
 TASK = "Jarvis"  # the Windows login task that runs main.py
 _NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW: helper commands flash no console
 
@@ -155,6 +156,38 @@ class Api:
         os.startfile(DATA)
 
 
+def _brand_taskbar_button(window) -> None:
+    """Make the taskbar treat this window as "Jarvis Settings", not Python.
+
+    The window's own icon only covers the title bar and Alt+Tab. The taskbar
+    button, its hover name, a pinned button and the right-click (jump list)
+    entry come from the window's "property store": a small key/value list
+    Windows keeps per window. Without these keys the taskbar falls back to
+    the program that owns the window, pythonw.exe, so it shows the Python
+    logo and the name "Python". Windows only accepts the icon and name
+    together with a "relaunch command", the command a pinned button runs.
+    """
+    from win32com.propsys import propsys, pscon  # pywin32: Windows COM from Python
+
+    hwnd = window.native.Handle.ToInt64()  # the WinForms window's Windows handle
+    props = propsys.SHGetPropertyStoreForWindow(hwnd, propsys.IID_IPropertyStore)
+    # A pinned button starts in whatever folder Windows picks (often
+    # C:\\Windows, where pywebview's .NET bridge fails to load), so the
+    # command first moves into the project folder; "python -c" imports from
+    # the current folder, so that also lets it find the jarvis package.
+    # Windows caps this string at 260 characters, hence no spaces.
+    relaunch = (f'"{sys.executable}" -c "import os,runpy;os.chdir(r\'{ROOT}\');'
+                f'runpy.run_module(\'jarvis.settings\',run_name=\'__main__\')"')
+    for key, value in (
+        (pscon.PKEY_AppUserModel_ID, APP_ID),
+        (pscon.PKEY_AppUserModel_RelaunchCommand, relaunch),
+        (pscon.PKEY_AppUserModel_RelaunchDisplayNameResource, TITLE),
+        (pscon.PKEY_AppUserModel_RelaunchIconResource, f"{ICON},0"),  # first icon in the .ico
+    ):
+        props.SetValue(key, propsys.PROPVARIANTType(value))
+    props.Commit()
+
+
 def _focus_existing() -> None:
     hwnd = ctypes.windll.user32.FindWindowW(None, TITLE)
     if hwnd:
@@ -171,10 +204,13 @@ def main() -> None:
     page = (Path(__file__).parent / "window.html").read_text(encoding="utf-8")
     # Windows groups taskbar buttons by an "app ID"; without our own, this
     # window would join python.exe's group and show Python's icon there.
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Jarvis.Settings")
-    webview.create_window(TITLE, html=page, js_api=Api(), width=960, height=700, min_size=(780, 540),
-                          background_color="#0f1115")
-    webview.start(icon=str(ICON))  # the Jarvis mark in the title bar and taskbar
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    window = webview.create_window(TITLE, html=page, js_api=Api(), width=960, height=700,
+                                   min_size=(780, 540), background_color="#0f1115")
+    # before_show runs once the native window exists but before Windows
+    # makes its taskbar button, which is when the taskbar reads these.
+    window.events.before_show += _brand_taskbar_button
+    webview.start(icon=str(ICON))  # the Jarvis mark in the title bar
     del mutex
 
 

@@ -9,6 +9,7 @@ psutil>=5.9
 pillow>=10.0
 pystray>=0.19
 pywebview>=6.2  # the settings window (python -m jarvis.settings)
+pywin32>=306  # the settings window's taskbar icon and name (also needed by mcp)
 numpy>=1.26
 sounddevice>=0.5
 faster-whisper>=1.1
