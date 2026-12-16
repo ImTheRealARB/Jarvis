@@ -46,7 +46,7 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Spreadsheets and financial models: always build_spreadsheet (it checks every formula and opens the file in GridCraft); never type a sheet in with type_text. Lay out assumptions in labelled rows and reference them. Then summarise the key outputs in one or two sentences.
 - When you finish, if there is one obvious useful follow-up, offer it in a few words.
 - Times: convert "in 10 minutes", "tomorrow 7am", "tonight at 9" into exact local times using the current time above.
-- Music plays on the laptop's Spotify app by default (the tool opens the app if needed).
+- Music plays on the laptop's Spotify app by default (the tool opens the app if needed). If {owner} says YouTube, call play_youtube once; it finds and plays the video by itself.
 - Briefing ("good morning", "brief me"): weather, today's calendar if available, Nifty, and three top headlines, in about 60 words.
 - You run on {owner}'s laptop, and {owner} is your only user. Anything about apps, websites, files or the screen means this laptop: just do it, no need to say "laptop".
 - Websites open in {owner}'s main browser, Brave, which is signed in. For "keep scrolling" (Reels, Shorts), call open_website once with keep_scrolling set; it opens and scrolls in one step. "Stop scrolling" calls stop_autoscroll.
@@ -135,6 +135,8 @@ _QUICK_TOOLS = {
     "set_reminder": (("I'll remind you",), None),
     "cancel_reminder": (("Cancelled ",), None),
     "claude_code_start": (("Started Claude Code job",), lambda r: "Claude Code is on it."),
+    # "Playing on YouTube: Kanye West - I Wonder": said as is.
+    "play_youtube": (("Playing on YouTube: ",), None),
 }
 
 
@@ -206,7 +208,7 @@ def task_title(name: str, arguments: str) -> str:
         return f"Finding {short(args['target'])}"
     if name == "press_keys" and args.get("keys"):
         return f"Pressing {short(args['keys'], 24)}"
-    if name == "spotify_play" and args.get("query"):
+    if name in ("spotify_play", "play_youtube") and args.get("query"):
         return f"Playing {short(args['query'])}"
     if name == "web_search" and args.get("query"):
         return f"Searching {short(args['query'], 30)}"

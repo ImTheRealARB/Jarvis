@@ -116,3 +116,13 @@ def test_typed_text_is_dropped_while_jarvis_is_busy(monkeypatch):
     for fake in (_fake_listener(busy=True), _fake_listener()):
         listener.Listener.request_typed(fake, "hello")
         assert fake.events.empty()
+
+
+def test_typing_does_not_cross_fade_on_every_key():
+    # Each key changed the card, and a cross-fade per key made the text flicker.
+    a = indicator.Card(kind="input", text="hel", caret=3)
+    b = indicator.Card(kind="input", text="hell", caret=4)
+    assert a.fade_key() == b.fade_key()
+    assert a.key() != b.key()  # the renderer still redraws the new text
+    # Replies still cross-fade when their words change.
+    assert indicator.Card(body=("One",)).fade_key() != indicator.Card(body=("Two",)).fade_key()

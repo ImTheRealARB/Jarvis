@@ -6,6 +6,7 @@ Fast native Win32 paths (tens of milliseconds):
   - type_text(text): atomic SendInput with UTF-16LE Unicode + Enter/Tab keys
   - press_keys(keys): atomic SendInput shortcuts (ctrl+s, alt+tab, enter...)
   - open_website(url, keep_scrolling, seconds): Brave + foreground + autoscroll
+  - play_youtube(query): first YouTube result opened playing, no screenshot
 
 General UI automation fallback:
   - desktop(args): agent-desktop CLI with stop-pollable Popen tree kill.
@@ -14,6 +15,7 @@ General UI automation fallback:
 import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -191,6 +193,46 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10) ->
     title = front_window_title()
     scroll_token = site if (site and site in title.lower()) else "brave"
     return f"Opened {url} in front. " + autoscroll(window=scroll_token, seconds=seconds)
+
+
+# --- Play on YouTube in one step ----------------------------------------------
+# "Play X on YouTube" used to take three model rounds plus a screenshot click
+# (open the search page, look at the screen, click the first result: ~8 s).
+# Here Jarvis reads YouTube's search page itself (~0.8 s, no screenshot),
+# takes the first real video and opens its watch page, which starts playing.
+# The page embeds its results as JSON; each normal result is a
+# "videoRenderer" with an 11-character videoId and its title. Ads and Shorts
+# use other renderer names, so this pattern skips them.
+_YT_RESULT = re.compile(
+    r'"videoRenderer":\{"videoId":"([\w-]{11})".{0,400}?"title":\{"runs":\[\{"text":"(.*?)"')
+_YT_HEADERS = {
+    # A normal browser's headers, so YouTube serves its usual results page.
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+_yt_http = None  # one connection pool, made on first use
+
+
+def play_youtube(query: str) -> str:
+    """Find the first YouTube video for `query` and open it playing in Brave."""
+    global _yt_http
+    import urllib3  # already loaded at startup by jarvis/llm.py, so this costs nothing
+
+    if _yt_http is None:
+        _yt_http = urllib3.PoolManager(timeout=urllib3.Timeout(connect=3, read=6), retries=False)
+    response = _yt_http.request("GET", "https://www.youtube.com/results",
+                                fields={"search_query": query}, headers=_YT_HEADERS)
+    if response.status != 200:
+        raise RuntimeError(f"YouTube search answered HTTP {response.status} for '{query}'.")
+    match = _YT_RESULT.search(response.data.decode("utf-8", "replace"))
+    if match is None:
+        # Fail loudly: the page layout changed, so the model should say so, not guess.
+        raise RuntimeError(f"Found no video in YouTube's results for '{query}' (page layout may have changed).")
+    video_id = match.group(1)
+    title = json.loads(f'"{match.group(2)}"')  # undo JSON escapes like & in the title
+    open_website(f"https://www.youtube.com/watch?v={video_id}")
+    return f"Playing on YouTube: {title}"
 
 
 _KEYS = {"down": 0x28, "pagedown": 0x22, "space": 0x20}
@@ -574,6 +616,16 @@ TOOLS = [
             ["url"],
         ),
         open_website,
+    ),
+    (
+        tool(
+            "play_youtube",
+            "Play a song or video on YouTube in one step: finds the first result for the query and "
+            "opens it playing in Brave. Use whenever the user says YouTube, instead of open_website + click.",
+            {"query": {"type": "string", "description": "What to search, e.g. 'I Wonder Kanye West'"}},
+            ["query"],
+        ),
+        play_youtube,
     ),
     (
         tool(

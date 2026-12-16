@@ -88,3 +88,27 @@ def test_quick_success_prefixes_match_the_real_tools():
 
     prefixes, _ = brain._QUICK_TOOLS["set_volume"]
     assert laptop.get_volume().startswith(prefixes)
+
+
+def test_play_youtube_finishes_in_one_round():
+    # "Play X on YouTube" used to be open_website + a screenshot click + a reply round.
+    reply, spoken, rounds, _ = _ask(
+        [_round("play_youtube")], {"play_youtube": lambda **_: "Playing on YouTube: Kanye West - I Wonder"})
+    assert rounds == 1
+    assert reply == "Playing on YouTube: Kanye West - I Wonder"
+
+
+def test_play_youtube_takes_the_first_real_video_and_opens_its_watch_page(monkeypatch):
+    from jarvis.tools import desktop
+
+    # A trimmed copy of YouTube's results JSON: an ad first, then two videos.
+    page = ('"adSlotRenderer":{"videoId":"AAAAAAAAAAA"},'
+            '"videoRenderer":{"videoId":"9qkSf5WyEUc","thumbnail":{},"title":{"runs":[{"text":"I Wonder \\u0026 more"}]}},'
+            '"videoRenderer":{"videoId":"nu_GPKCN9-c","title":{"runs":[{"text":"Second"}]}}')
+    fake = type("Http", (), {"request": lambda self, *a, **k: type("R", (), {"status": 200, "data": page.encode()})()})()
+    opened = []
+    monkeypatch.setattr(desktop, "_yt_http", fake)
+    monkeypatch.setattr(desktop, "open_website", opened.append)
+    assert desktop.play_youtube("i wonder") == "Playing on YouTube: I Wonder & more"
+    assert opened == ["https://www.youtube.com/watch?v=9qkSf5WyEUc"]
+    assert desktop.play_youtube("x").startswith(brain._QUICK_TOOLS["play_youtube"][0])

@@ -333,6 +333,13 @@ class Card:
         """The content minus the ticking timer and the caret: a change here cross-fades the text."""
         return (self.kind, self.title, self.body, self.body_muted, self.stop, self.text)
 
+    def fade_key(self) -> tuple:
+        """What must change for the pill to cross-fade old text into new.
+        Typing is the exception: each key you press changes the text, and a
+        0.16 s cross-fade per key left the old and new text ghosting over each
+        other, which flickered while you typed. The typed text just redraws."""
+        return (self.kind,) if self.kind == "input" else self.key()
+
 
 _PLACEHOLDERS = {"listening...", "listening", "listening for follow-up..."}
 
@@ -1323,7 +1330,7 @@ def _run(show_hud: bool, show_idle_orb: bool) -> None:
             card = Card(kind="controls") if show_idle_orb else None
         else:
             card = None
-        if (card.key() if card else None) != (card_now.key() if card_now else None):
+        if (card.fade_key() if card else None) != (card_now.fade_key() if card_now else None):
             card_old = card_now if (card_now is not None and fade > 0.5) else card_old
             fade = 0.0 if card_now is not None else 1.0
         if card is not None:
