@@ -49,13 +49,13 @@ def test_pill_has_a_gear_button_that_opens_nothing_else():
     assert plain.getpixel(centre) != hover.getpixel(centre)
 
 
-def test_typed_box_send_button_lights_amber_only_with_text():
+def test_typed_box_send_button_lights_accent_only_with_text():
     idle, ready = indicator.render_box(False), indicator.render_box(True)
     assert idle.size == (indicator._BOX_W, indicator._BOX_H)
     # A point on the send disc, beside the arrow.
     spot = (indicator._SEND_CX + 9, indicator._BOX_H // 2 + 6)
-    assert ready.getpixel(spot) == indicator.style.AMBER
-    assert idle.getpixel(spot) != indicator.style.AMBER
+    assert ready.getpixel(spot) == indicator.style.ACCENT
+    assert idle.getpixel(spot) != indicator.style.ACCENT
     # The corners are the colour-key colour, so Windows makes them see-through.
     assert idle.getpixel((0, 0)) == indicator._KEY
 

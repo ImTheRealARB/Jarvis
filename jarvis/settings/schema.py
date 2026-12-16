@@ -90,7 +90,7 @@ SETTINGS: list[Setting] = [
             hint="Any OpenAI-compatible endpoint."),
     # --- Cursor
     Setting("JARVIS_POINTER", "Point at things on screen", "Cursor", "bool", "true",
-            "\"Where's the save button?\" An amber cursor shows you."),
+            "\"Where's the save button?\" A cyan cursor shows you."),
     Setting("JARVIS_CURSOR_SHOW_ACTIONS", "Show the cursor when Jarvis clicks or types", "Cursor", "bool", "true"),
     # --- Permissions
     Setting("JARVIS_ALLOW_DESKTOP", "Control apps and the browser", "Permissions", "bool", "false",

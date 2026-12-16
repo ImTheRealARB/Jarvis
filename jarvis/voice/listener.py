@@ -73,6 +73,11 @@ CHUNK = 1280  # 80 ms
 START_TIMEOUT_AFTER_WAKE = 5.0
 # Push-to-talk: keep recording this long after the key is released (AUDIT.md M3).
 PTT_TAIL_SECONDS = 0.2
+# Live transcription while the push-to-talk key is held (see _LiveTranscript).
+LIVE_QUIET_CHUNKS = 4      # 0.32 s of silence after your last word: a pause (and lets a pass stand)
+LIVE_TALKING_CHUNKS = 24   # 1.9 s of new speech with no pause: a pass anyway, so captions keep flowing
+LIVE_MAX_CHUNKS = 375      # 30 s: past this, a pass costs too much; only the final pass runs
+VOICED = 0.2               # speech-detector score that counts as talking (low, so it errs towards a fresh pass)
 START_TIMEOUT_FOLLOW_UP = config.FOLLOW_UP_SECONDS
 # How much silence means "you've finished the sentence" (from config, default 0.65 s).
 END_SILENCE_SECONDS = config.END_SILENCE_SECONDS
@@ -134,6 +139,82 @@ def is_paused() -> bool:
     """True while the microphone is paused from the tray."""
     return _paused.is_set()
 
+
+
+class _LiveTranscript:
+    """
+    Background Whisper passes while the push-to-talk key is held (2026-12-16).
+
+    What it buys, measured on this laptop's GPU: Whisper takes about 0.27 s
+    for a 2 s clip and 0.49 s for 8 s, and most of that is a fixed cost
+    (Whisper pads every clip to 30 s), so a pass on just the last few words
+    would not be much faster than one on the whole clip. Instead:
+      1. Each time you pause (0.32 s with no speech), one pass runs on
+         everything so far, in the background, unless the newest pass already
+         heard all of it. Its words go on the HUD as you speak (live captions).
+         If you talk 1.9 s without a pause, a pass runs anyway, for the captions.
+         Why in pauses: the GPU runs one pass at a time, so a pass still
+         running when you let go mid-word would make the release wait for it.
+      2. On release, if the newest pass heard your last word AND the pause
+         after it (`covers_everything`), that pass is the transcript, and the
+         release skips Whisper altogether.
+      3. Otherwise (you talked up to the release, or a pass was not done)
+         one final pass runs on the whole clip, exactly as before.
+    A wrong reuse would drop your last words, so the rule leans towards a
+    fresh pass: a low speech score (VOICED) counts as talking, and the tail
+    after the release is checked too.
+    """
+
+    def __init__(self, transcribe, show) -> None:
+        self._transcribe = transcribe   # Listener._transcribe
+        self._show = show               # puts a partial transcript on the HUD
+        self._thread: threading.Thread | None = None
+        self._started = 0               # chunks the newest pass was given
+        self.result: tuple[str | None, int] = (None, 0)  # (text, chunks it heard) of the newest finished pass
+        self.last_voiced = -1           # index of the newest chunk that sounded like speech
+
+    def covers_everything(self, heard: int) -> bool:
+        """Did a pass that heard `heard` chunks hear your last word and the pause after it?"""
+        return self.last_voiced >= 0 and heard >= self.last_voiced + 1 + LIVE_QUIET_CHUNKS
+
+    def heard(self, chunks: list, voiced: bool, start_pass: bool = True) -> None:
+        """Call after each new chunk. Starts a background pass when one is due and none is running."""
+        if voiced:
+            self.last_voiced = len(chunks) - 1
+        busy = self._thread is not None and self._thread.is_alive()
+        if self.last_voiced < 0:
+            return  # nothing said yet: nothing to transcribe
+        paused = len(chunks) - 1 - self.last_voiced >= LIVE_QUIET_CHUNKS
+        if paused:
+            due = not self.covers_everything(self._started)  # the newest pass (even a running one) lacks words
+        else:
+            due = voiced and len(chunks) - self._started >= LIVE_TALKING_CHUNKS
+        if start_pass and due and not busy and len(chunks) <= LIVE_MAX_CHUNKS:
+            snapshot = list(chunks)  # a copy: the recording keeps growing while the pass runs
+            self._started = len(snapshot)
+            self._thread = threading.Thread(target=self._pass, args=(snapshot,), daemon=True, name="live-transcript")
+            self._thread.start()
+
+    def _pass(self, snapshot: list) -> None:
+        try:
+            text = self._transcribe(snapshot)
+        except Exception as e:
+            # Only a preview: the final pass on release still runs and raises
+            # if Whisper is really broken, so this one just says so and stops.
+            print(f"[voice] live transcript pass failed: {e!r}")
+            return
+        self.result = (text, len(snapshot))
+        if text:
+            self._show(text)
+
+    def final(self, chunks: list) -> tuple[str | None, bool]:
+        """(the transcript of the whole recording, was a background pass reused?)."""
+        if self._thread is not None:
+            self._thread.join()  # a pass still running might be the one that has every word
+        text, heard = self.result
+        if text and self.covers_everything(heard):
+            return text, True
+        return self._transcribe(chunks), False
 
 
 def _timed(fn) -> float:
@@ -400,22 +481,30 @@ class Listener:
                 chunks = (chunks + [self.frames.get_nowait()])[-4:]
             except queue.Empty:
                 break
+        self.vad.reset_states()
+        live = _LiveTranscript(self._transcribe, indicator.set_caption)
         locked, started = False, time.monotonic()
+        released_at = None
         while True:
             event = self._next_event()
             if event == "lock":
                 locked = True
                 indicator.set_status("Hands-free")
             elif event == "send":
+                released_at = time.monotonic()
                 # Keep listening a moment after the key comes up. People let go
                 # as they finish the last word, and the mic's newest ~80 ms
                 # block is not delivered yet, so stopping at once could clip it.
-                tail_end = time.monotonic() + PTT_TAIL_SECONDS
+                tail_end = released_at + PTT_TAIL_SECONDS
                 while (left := tail_end - time.monotonic()) > 0:
                     try:
-                        chunks.append(self.frames.get(timeout=left))
+                        chunk = self.frames.get(timeout=left)
                     except queue.Empty:
                         break
+                    chunks.append(chunk)
+                    # Still checked for speech: a word in the tail means the
+                    # last background pass missed it, so a fresh pass runs.
+                    live.heard(chunks, self.vad.predict(chunk) > VOICED, start_pass=False)
                 break
             elif event == "cancel":
                 print("[voice] push-to-talk: short tap, nothing sent")
@@ -423,6 +512,7 @@ class Listener:
             chunk = self._next_frame(timeout=0.05)
             if chunk is not None:
                 chunks.append(chunk)
+                live.heard(chunks, self.vad.predict(chunk) > VOICED)
             limit = MAX_LOCKED_SECONDS if locked else MAX_HELD_SECONDS
             if time.monotonic() - started > limit:
                 print(f"[voice] push-to-talk: {limit:.0f} s limit reached, sending")
@@ -430,7 +520,11 @@ class Listener:
         self.heard_at = time.monotonic()
         if not chunks:
             return None
-        return self._transcribe(chunks)
+        text, reused = live.final(chunks)
+        if released_at is not None:
+            how = "the live pass already had it" if reused else "a final Whisper pass"
+            print(f"[timing] transcript {time.monotonic() - released_at:.2f}s after release ({how})")
+        return text
 
     def _transcribe(
         self,
@@ -609,8 +703,10 @@ class Listener:
                     stopped = True
                     indicator.set_state("stopped")
                     indicator.set_status("Stopped")
-                    indicator.set_caption("Stopped")
-                    time.sleep(0.55)  # brief crimson feedback pulse on the HUD
+                    # Say why when it wasn't the Stop button: "Stopped: you took over (mouse moved)".
+                    why = stop.reason()
+                    indicator.set_caption(f"Stopped: {why}" if why else "Stopped")
+                    time.sleep(1.2 if why else 0.55)  # long enough to read a reason
                     break
                 if typed or not config.FOLLOW_UP:
                     break  # typed: you'll type the next one too; don't open the mic for it

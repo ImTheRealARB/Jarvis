@@ -1,11 +1,13 @@
 """
-pointer.py: Jarvis's ghost cursor. A small amber arrow with a label flies
-to a spot on the screen to show you where something is ("where's the save
-button?"). It never moves or clicks your real mouse.
+pointer.py: Jarvis's ghost cursor. A small cyan targeting reticle (four
+corner brackets round a centre dot, Reactor design 2026-12-16; it was an
+arrow before) with a label flies to a spot on the screen to show you where
+something is ("where's the save button?"). It never moves or clicks your
+real mouse.
 
 What the window is (plain Win32 through ctypes, not tkinter):
   - WS_EX_LAYERED + UpdateLayeredWindow: the window's pixels come straight
-    from an image with an alpha (see-through) channel, so the arrow has
+    from an image with an alpha (see-through) channel, so the reticle has
     soft edges and everything around it is invisible.
   - WS_EX_TRANSPARENT: clicks pass through it to the app underneath.
   - WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW: it never takes focus and never
@@ -18,7 +20,7 @@ pixels 120 times a second is not.
 
 Pixels: this window's thread is per-monitor DPI aware (v2), so every
 coordinate here is a real screen pixel, the same units UI Automation
-boxes and screenshots use. On a monitor scaled to 150% the arrow is drawn
+boxes and screenshots use. On a monitor scaled to 150% the reticle is drawn
 1.5 times bigger so it looks the same size as on a 100% monitor.
 
 Its own thread: Windows delivers a window's messages to the thread that
@@ -56,8 +58,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from jarvis import stop
 from jarvis.voice import marks, style
 
-# The arrow is amber: everything Jarvis does on screen is amber (style.py).
-AMBER = style.AMBER
+# The reticle is cyan: everything Jarvis does on screen is the accent (style.py).
+ACCENT = style.ACCENT
 FRAME_SECONDS = 1 / 120  # animation step while moving or fading
 FADE_IN_SECONDS = 0.12
 FADE_OUT_SECONDS = 0.3
@@ -112,8 +114,8 @@ def fade_level(now: float, shown_at: float, fade_at: float | None) -> tuple[floa
 
 def label_side(tip: tuple[int, int], size: tuple[int, int], monitor: tuple[int, int, int, int]) -> tuple[bool, bool]:
     """
-    Whether the label must go left of the arrow and/or above it, so that a
-    sprite of `size` with its arrow tip at `tip` stays on the monitor.
+    Whether the label must go left of the reticle and/or above it, so that a
+    sprite of `size` with its centre (the tip) at `tip` stays on the monitor.
     """
     x, y = tip
     width, height = size
@@ -121,22 +123,35 @@ def label_side(tip: tuple[int, int], size: tuple[int, int], monitor: tuple[int, 
 
 
 # --- the picture -------------------------------------------------------------
-# The arrow, in units of a 100% monitor's pixels, tip at (0, 0): the classic
-# Windows pointer shape.
-_ARROW = [(0, 0), (0, 21), (5.2, 16.4), (9, 24.6), (12.4, 23.2), (8.7, 15.2), (15.6, 15.2)]
-_PAD = 6  # room around the arrow for its shadow
+# The reticle, in units of a 100% monitor's pixels, centred on the tip (0, 0):
+# four L-shaped corner brackets round a centre dot, the "locked on" sign of a
+# film-style heads-up display. A reticle says "this spot" more precisely than
+# an arrow, because the target sits in its middle rather than under a tip.
+_RETICLE = 14.0   # half the reticle's width: each corner bracket sits this far from the centre
+_ARM = 7.0        # how long each arm of a bracket is
+_LINE = 2.2       # bracket line width
+_DOT = 2.4        # the centre dot's radius
+_PAD = 6  # room around the drawing for its shadow
 
 
 def _font(size: int) -> ImageFont.FreeTypeFont:
-    # Segoe UI Semibold ships with every copy of Windows 10 and 11.
-    return ImageFont.truetype("seguisb.ttf", size)
+    # Bahnschrift (the HUD's font) ships with every copy of Windows 10 and 11.
+    return ImageFont.truetype("bahnschrift.ttf", size)
+
+
+def _brackets(tip: tuple[float, float], k: float) -> list[list[tuple[float, float]]]:
+    """The four corner brackets as polylines (arm, corner, arm), around `tip`, at scale k."""
+    cx, cy = tip
+    h, a = _RETICLE * k, _ARM * k
+    return [[(cx + sx * (h - a), cy + sy * h), (cx + sx * h, cy + sy * h), (cx + sx * h, cy + sy * (h - a))]
+            for sx in (-1, 1) for sy in (-1, 1)]
 
 
 def render(label: str, scale: float, flip_x: bool = False, flip_y: bool = False) -> tuple[Image.Image, tuple[int, int]]:
     """
-    The cursor picture (RGBA) and where its tip is inside it. The label sits
-    right of the arrow and just below the tip, or flips left / up near a
-    monitor's edge so it stays on screen.
+    The cursor picture (RGBA) and where its centre (the tip) is inside it.
+    The label sits right of the reticle and just below its centre, or flips
+    left / up near a monitor's edge so it stays on screen.
     """
     ss = 4  # draw 4x bigger, then shrink: smooth (anti-aliased) edges
     k = scale * ss
@@ -145,14 +160,15 @@ def render(label: str, scale: float, flip_x: bool = False, flip_y: bool = False)
     pad_x, pad_y = 9 * k, 5 * k
     bubble_w = font.getbbox(label)[2] + 2 * pad_x
     bubble_h = text_bottom - ascent_top + 2 * pad_y
+    reach = (_RETICLE + _LINE) * k  # how far the reticle reaches from its centre
 
     # Lay everything out around the tip at (0, 0), in drawing pixels.
-    bx = -bubble_w - 4 * k if flip_x else 14 * k  # clear of the arrow's tail either way
-    by = -bubble_h - 6 * k if flip_y else 17 * k
-    left = min(0, bx) - _PAD * k
-    top = min(0, by) - _PAD * k
-    right = max(16 * k, bx + bubble_w) + _PAD * k
-    bottom = max(25 * k, by + bubble_h) + _PAD * k
+    bx = -bubble_w - reach - 6 * k if flip_x else reach + 6 * k  # clear of the reticle either way
+    by = -bubble_h - 2 * k if flip_y else 2 * k
+    left = min(-reach, bx) - _PAD * k
+    top = min(-reach, by) - _PAD * k
+    right = max(reach, bx + bubble_w) + _PAD * k
+    bottom = max(reach, by + bubble_h) + _PAD * k
     # Shift so the top-left corner is (0, 0); the tip moves with it.
     tip = (-left, -top)
     bubble = (bx - left, by - top)
@@ -160,27 +176,34 @@ def render(label: str, scale: float, flip_x: bool = False, flip_y: bool = False)
     width, height = width + (-width) % ss, height + (-height) % ss  # whole pixels after shrinking
 
     image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    arrow = [(tip[0] + x * k, tip[1] + y * k) for x, y in _ARROW]
+    brackets = _brackets(tip, k)
+    dot = (tip[0] - _DOT * k, tip[1] - _DOT * k, tip[0] + _DOT * k, tip[1] + _DOT * k)
 
     # Soft shadow under everything, so it reads on white pages and dark ones.
     shadow = Image.new("RGBA", image.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(shadow)
     offset = 1.5 * k
-    sd.polygon([(x + offset, y + offset) for x, y in arrow], fill=(0, 0, 0, 120))
+    for line in brackets:
+        sd.line([(x + offset, y + offset) for x, y in line], fill=(0, 0, 0, 130), width=round(_LINE * 2.4 * k))
+    sd.ellipse([v + offset for v in dot], fill=(0, 0, 0, 130))
     sd.rounded_rectangle(
         (bubble[0] + offset, bubble[1] + offset, bubble[0] + bubble_w + offset, bubble[1] + bubble_h + offset),
-        radius=8 * k, fill=(0, 0, 0, 110),
+        radius=3 * k, fill=(0, 0, 0, 110),
     )
     image = Image.alpha_composite(image, shadow.filter(ImageFilter.GaussianBlur(2.5 * k)))
 
     draw = ImageDraw.Draw(image)
-    # Ink edge (not white) round the amber arrow: it keeps the arrow readable on
-    # white pages, and white-edged arrows look like the real Windows cursor.
-    draw.polygon(arrow, fill=AMBER + (255,), outline=style.INK + (255,), width=max(1, round(1.6 * k)))
+    # An ink casing under the cyan lines keeps them readable on white pages
+    # and on blue or teal app content alike.
+    for line in brackets:
+        draw.line(line, fill=style.INK + (230,), width=round(_LINE * 2.2 * k), joint="curve")
+    for line in brackets:
+        draw.line(line, fill=ACCENT + (255,), width=round(_LINE * k), joint="curve")
+    draw.ellipse(dot, fill=ACCENT + (255,), outline=style.INK + (255,), width=max(1, round(1.2 * k)))
     style.chip(draw, (bubble[0], bubble[1], bubble[0] + bubble_w, bubble[1] + bubble_h),
-               radius=8 * k, bar=style.CHIP_BAR * k)
+               radius=3 * k, bar=style.CHIP_BAR * k)
     # getbbox's top is the gap above the tallest letter; subtract it so the text sits centred.
-    draw.text((bubble[0] + pad_x, bubble[1] + pad_y - ascent_top), label, font=font, fill=(240, 248, 255, 255))
+    draw.text((bubble[0] + pad_x, bubble[1] + pad_y - ascent_top), label, font=font, fill=style.TEXT + (255,))
 
     final = image.resize((width // ss, height // ss), Image.Resampling.LANCZOS)
     return final, (round(tip[0] / ss), round(tip[1] / ss))
@@ -347,7 +370,7 @@ class _Window:
         self._screen_dc = _user32.GetDC(None)
         self._dc = _gdi32.CreateCompatibleDC(self._screen_dc)
         self._bitmap = None
-        self.tip = (0, 0)  # where the arrow tip is inside the picture
+        self.tip = (0, 0)  # where the reticle centre (the tip) is inside the picture
         self.size = (1, 1)
 
     def set_picture(self, image: Image.Image, tip: tuple[int, int], at: tuple[float, float], alpha: float) -> None:

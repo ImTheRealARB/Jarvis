@@ -1,10 +1,16 @@
 """
-The one place Jarvis's on-screen colours live ("Amber hand" design, 2026-12-10).
+The one place Jarvis's on-screen colours live ("Reactor" design, 2026-12-16;
+it replaced the amber "Amber hand" design of 2026-12-10).
 
 The rule behind every colour here:
 - YOUR voice is drawn neutral white (YOU).
-- Everything JARVIS does (speaks, points, marks, guides) is AMBER.
-- Every surface is filled with INK; RED is for errors only; GREY for stopped/off.
+- Everything JARVIS does (speaks, points, marks, guides) is ACCENT: a
+  holographic cyan, in the spirit of a film-style AI heads-up display.
+- Every surface is filled with INK (a blue-black); RED is for errors only;
+  GREY for stopped/off.
+
+Why the colours are named by role (ACCENT) and not by hue (the old AMBER):
+the next restyle changes the values here and nothing else has to be renamed.
 
 Why one module: the HUD (indicator.py), the pointer (pointer.py) and the
 screen marks (marks.py) used to each define their own cyan, and a test had
@@ -18,33 +24,52 @@ this; its CSS variables repeat these values and say so in a comment.
 from PIL import Image, ImageDraw
 
 # (red, green, blue). Add a 4th number for opacity where a drawing call needs it.
-INK = (15, 17, 21)          # #0F1115: every Jarvis surface
-INK_2 = (26, 30, 37)        # #1A1E25: a control sitting on ink (stop button, mic button)
-RIM = (43, 48, 56)          # #2B3038: 1 px edge so ink still reads on a dark desktop
-TEXT = (236, 238, 241)      # #ECEEF1
-MUTED = (154, 161, 172)     # #9AA1AC: secondary text (timer, "Thinking")
+INK = (7, 14, 20)           # #070E14: every Jarvis surface
+INK_2 = (14, 29, 38)        # #0E1D26: a control sitting on ink (stop button, mic button)
+INK_HOVER = (20, 46, 60)    # #142E3C: that control under the mouse
+RIM = (31, 84, 100)         # #1F5464: 1 px cyan-tinted edge, so ink still reads on a dark desktop
+TEXT = (226, 246, 252)      # #E2F6FC: a faintly cyan white
+MUTED = (122, 160, 174)     # #7AA0AE: secondary text (timer, "You: ...")
 YOU = (232, 234, 237)       # #E8EAED: your voice
-AMBER = (255, 176, 32)      # #FFB020: Jarvis
-AMBER_DIM = (138, 100, 24)  # #8A6418: amber at rest (typed box rim)
+ACCENT = (63, 215, 255)     # #3FD7FF: Jarvis
+ACCENT_DIM = (24, 98, 120)  # #186278: the accent at rest (thinking rings, typed box selection)
+ACCENT_HOT = (196, 244, 255)  # #C4F4FF: the accent at full power (the reactor's core while speaking)
 RED = (255, 90, 78)         # #FF5A4E: errors only
-GREY = (95, 102, 114)       # #5F6672: stopped / off
+GREY = (84, 102, 112)       # #546670: stopped / off
 
-CHIP_BAR = 3  # px (at 100% scale): the amber stripe down a label chip's left edge
+CHIP_BAR = 3  # px (at 100% scale): the accent stripe down a label chip's left edge
+CUT = 12      # px (at 100% scale): how much a Jarvis plate's corners are cut off (the HUD look)
+
+
+def plate(draw: ImageDraw.ImageDraw, box: tuple[float, float, float, float], cut: float,
+          fill: tuple, outline: tuple | None = None, width: int = 1) -> None:
+    """
+    Draw a Jarvis plate: a rectangle with its four corners cut off at 45
+    degrees (an octagon). Every Reactor surface (HUD, pill, typed box) uses
+    it instead of the old rounded capsule; the cut corners are what make it
+    read as a heads-up display rather than a Windows control.
+    `box` and `cut` are in the drawing's own pixels (already scaled).
+    """
+    left, top, right, bottom = box
+    c = min(cut, (right - left) / 2, (bottom - top) / 2)
+    points = [(left + c, top), (right - c, top), (right, top + c), (right, bottom - c),
+              (right - c, bottom), (left + c, bottom), (left, bottom - c), (left, top + c)]
+    draw.polygon(points, fill=fill, outline=outline, width=width)
 
 
 def chip(draw: ImageDraw.ImageDraw, box: tuple[float, float, float, float], radius: float,
          bar: float, ink_alpha: int = 240) -> None:
     """
-    Draw a label chip: an ink rounded rectangle with an amber stripe down its
-    left edge (the same chip on the pointer, marks and guide steps).
+    Draw a label chip: an ink rectangle with an accent stripe down its left
+    edge (the same chip on the pointer, marks and guide steps).
 
-    How the stripe is made: paint the whole chip amber, then paint ink over
-    it shifted right by `bar` pixels. Only a sliver of amber is left showing
-    on the left, and it follows the rounded corners for free.
+    How the stripe is made: paint the whole chip in the accent, then paint
+    ink over it shifted right by `bar` pixels. Only a sliver of accent is
+    left showing on the left, and it follows the corners for free.
     `box`, `radius` and `bar` are in the drawing's own pixels (already scaled).
     """
     left, top, right, bottom = box
-    draw.rounded_rectangle(box, radius=radius, fill=AMBER + (255,))
+    draw.rounded_rectangle(box, radius=radius, fill=ACCENT + (255,))
     draw.rounded_rectangle((left + bar, top, right, bottom), radius=radius, fill=INK + (ink_alpha,))
 
 
@@ -65,7 +90,7 @@ def _mix(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[in
     return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
-def mark(size: int, colour: tuple[int, int, int] = AMBER, *, core: bool = True) -> Image.Image:
+def mark(size: int, colour: tuple[int, int, int] = ACCENT, *, core: bool = True) -> Image.Image:
     """
     The Jarvis mark as a size x size RGBA image: the glyph on an ink disc,
     so it reads on light and dark taskbars alike.

@@ -26,6 +26,7 @@ from jarvis import config, narrate, stop
 from jarvis.llm import client as _client
 from jarvis.tools import load_tools
 from jarvis.tools.screen import forget_press_capture, front_window_title
+from jarvis.voice import takeover
 
 SYSTEM_PROMPT = """You are Jarvis, {owner}'s personal voice assistant: sharp, warm, a little witty, like Tony Stark's Jarvis.
 {owner} lives in {city}, {country}. Right now it is {now}.
@@ -436,8 +437,17 @@ def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
         messages.append({"role": "user", "content": text})
 
     stop.clear()  # a stop pressed earlier doesn't cancel this new request
+    # You take over: between Jarvis's clicks and keystrokes, your own mouse or
+    # keyboard stops it (voice/takeover.py). Only for voice requests: chat.py
+    # has no HUD to say why it stopped.
+    guard = takeover.Guard() if on_sentence else None
     if on_sentence:
         _set_hud(status="Thinking", caption=f"You: {text}")
+        speak = on_sentence
+
+        def on_sentence(sentence: str) -> None:
+            guard.disarm()  # Jarvis is talking now, not acting: moving the mouse is fine
+            speak(sentence)
 
         def speak_from_tool(line: str) -> None:
             # A tool's line (e.g. a guide step) is spoken and shown on the HUD,
@@ -495,9 +505,14 @@ def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
                 if on_sentence:
                     _set_hud(status=_TOOL_LABELS.get(name, f"Running {name}"))
                 print(f"[jarvis] tool call: {name}({arguments})")
+                acting = guard is not None and name in takeover.ACTING_TOOLS
+                if acting:
+                    guard.pause()  # Jarvis's own cursor moves during the action must not count as yours
                 started = time.monotonic()
                 result = _run_tool(name, arguments)
                 print(f"[timing] tool {name} {time.monotonic() - started:.1f}s")
+                if acting:
+                    guard.arm()  # from now until the next action or sentence, your input wins
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
             if stop.requested():
                 return "Stopped."
@@ -510,6 +525,8 @@ def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
         raise
     finally:
         narrate.use(None)  # outside a request, tools must not speak with a stale speaker
+        if guard is not None:
+            guard.disarm()
 
 
 def forget(session_id: str) -> None:

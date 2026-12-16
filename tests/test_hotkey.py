@@ -57,3 +57,35 @@ def test_unknown_key_name_fails_loudly():
         key_code("banana")
     assert key_code("Right_Alt") == 0xA5
     assert key_code("f13") == 0x7C
+
+
+# --- Esc twice stops Jarvis (2026-12-16) -------------------------------------
+def test_esc_twice_while_busy_stops():
+    from jarvis.voice.hotkey import EscWatch
+
+    esc = EscWatch(lambda: True)
+    assert esc.down(10.0) is False
+    esc.up()
+    assert esc.down(10.3) is True  # second press within 0.5 s
+
+
+def test_esc_twice_too_slowly_or_while_idle_does_nothing():
+    from jarvis.voice.hotkey import EscWatch
+
+    slow = EscWatch(lambda: True)
+    slow.down(10.0)
+    slow.up()
+    assert slow.down(10.8) is False  # too far apart
+    idle = EscWatch(lambda: False)
+    idle.down(10.0)
+    idle.up()
+    assert idle.down(10.2) is False  # Esc while idle is only your app's
+
+
+def test_holding_esc_is_not_a_double_press():
+    from jarvis.voice.hotkey import EscWatch
+
+    esc = EscWatch(lambda: True)
+    assert esc.down(10.0) is False
+    assert esc.down(10.05) is False  # Windows' key repeat while held
+    assert esc.down(10.1) is False

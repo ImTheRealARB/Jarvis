@@ -22,6 +22,7 @@ import threading
 import psutil
 
 _flag = threading.Event()
+_reason = ""  # why the last stop happened, for the HUD ("" = you pressed stop)
 _handlers: list = []  # functions to call on stop, registered by other modules
 _handlers_lock = threading.Lock()  # protects _handlers if modules register/stop across threads
 # Programs Jarvis opens for you to use, which quitting must leave open.
@@ -41,12 +42,25 @@ def requested() -> bool:
 
 def clear() -> None:
     """Called when a new request starts: the old stop no longer applies."""
+    global _reason
+    _reason = ""
     _flag.clear()
 
 
-def stop_everything() -> None:
-    """Halt the current answer, the voice, autoscroll and Claude Code jobs."""
-    print("[jarvis] stop pressed")
+def reason() -> str:
+    """Why the last stop happened ("" when you pressed stop yourself)."""
+    return _reason
+
+
+def stop_everything(why: str = "") -> None:
+    """
+    Halt the current answer, the voice, autoscroll and Claude Code jobs.
+    why: said on the HUD and in the log when it wasn't a plain stop press,
+    e.g. "you took over (mouse moved)" from takeover.py.
+    """
+    global _reason
+    _reason = why
+    print(f"[jarvis] stop: {why}" if why else "[jarvis] stop pressed")
     _flag.set()
     with _handlers_lock:
         handlers = list(_handlers)

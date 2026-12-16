@@ -418,6 +418,9 @@ def test_m3_audio_just_after_release_is_kept():
     lis = object.__new__(listener.Listener)
     lis.frames, lis.events = queue.Queue(), queue.Queue()
     lis._last_frame_at = time.monotonic()
+    # The speech detector, faked as hearing nothing (push-to-talk runs it since
+    # the live transcription of 2026-12-16).
+    lis.vad = type("Vad", (), {"reset_states": lambda self: None, "predict": lambda self, chunk: 0.0})()
     got = []
     lis._transcribe = lambda chunks, **_: got.append(len(chunks)) or "hello"
     lis.events.put("send")  # the key is already up

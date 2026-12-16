@@ -1,27 +1,29 @@
 """
-indicator.py: Jarvis's on-screen HUD capsule, the idle pill and the typed-input box.
+indicator.py: Jarvis's on-screen HUD plate, the idle pill and the typed-input box.
 
-The HUD (Amber hand design, 2026-12-10; colours in style.py):
-- A 536 px ink capsule above the taskbar while Jarvis is busy: Hex's braided
-  dot-scope waveform (white = your voice, amber = Jarvis) and at most two
-  lines of text that say the one thing that matters in that state (see layout_text).
-- Drawn with Pillow and numpy: the capsule, Stop button and text are drawn
-  once and cached; each frame paints only the dot field, then shows it via
+The HUD (Reactor design, 2026-12-16, which replaced the Amber hand design of
+2026-12-10; colours in style.py):
+- A 536 px ink plate with cut corners above the taskbar while Jarvis is busy:
+  the reactor, a small cluster of turning rings (white = your voice,
+  cyan = Jarvis), and at most two lines of text that say the one thing that
+  matters in that state (see layout_text).
+- Drawn with Pillow and numpy: the plate, Stop button and text are drawn
+  once and cached; each frame paints only the 56 px reactor, then shows it via
   ImageTk.PhotoImage on a borderless tkinter window with colour-key
   transparency (#010203).
 - Hidden from screenshots (WDA_EXCLUDEFROMCAPTURE) and non-activating
   (WS_EX_NOACTIVATE), so it never steals focus or photobombs look_at_screen.
-- Interactive: click the round Stop button to halt Jarvis, drag anywhere else
+- Interactive: click the diamond Stop button to halt Jarvis, drag anywhere else
   to reposition, double-click to re-center above the active monitor's taskbar.
 
-The pill: while Jarvis is idle (and the HUD is hidden) a small capsule sits
+The pill: while Jarvis is idle (and the HUD is hidden) a small plate sits
 near the taskbar. Click its mic to talk (or to stop Jarvis if it is busy),
 its keyboard to type a request, its gear for Settings; drag its grip
 (or anywhere that is not a button) to move it. Its position is saved in data/pill.json.
 It lives in this same window thread as a second (Toplevel) window.
 JARVIS_PILL=false turns it off (the hotkey, wake word and tray still work).
 
-The text box (phase 7): the keyboard button opens a one-line ink capsule
+The text box (phase 7): the keyboard button opens a one-line ink plate
 just above the pill (render_box). Unlike the pill and the HUD it must take
 keyboard focus (you type into it), so it is a normal activating window; it
 is still hidden from screenshots. Enter or the send button sends, Esc or
@@ -97,7 +99,7 @@ def set_status(label: str) -> None:
 
 
 def set_caption(text: str) -> None:
-    """Set the single-line live caption shown at the bottom of the capsule."""
+    """Set the live caption: your words while listening, the sentence while speaking."""
     global _caption_text
     with _state_lock:
         _caption_text = " ".join((text or "").split())
@@ -137,187 +139,98 @@ def _snapshot_hud() -> tuple[str, str, str, float | None]:
         return state, _status_text, _caption_text, _thinking_started
 
 
-# --- the waveform: Hex's "dot scope" -----------------------------------------
-# Everything from here to _AutoLevel is a port of Hex's dot scope
-# (github.com/anomalyco/hex, src/rune_hud/dot_scope/scope.rs, MIT licence,
-# Copyright (c) 2026 Christopher Langton; the licence allows copying with this
-# notice). It was swapped for a single line on 2026-12-10 and brought back the
-# same day at the owner's request: only the grid size changed (32x9 dots
-# instead of 55x11, so it fits the Amber hand capsule).
+# --- the live element: the reactor (Reactor design, 2026-12-16) --------------
+# A small ring cluster in the spirit of a film-style AI heads-up display. It
+# replaced Hex's braided dot scope (2026-12-08 to 2026-12-16; MIT, Christopher
+# Langton, still credited in the README). Four parts, from the outside in:
+#   1. a ring of fine ticks turning slowly: the "Jarvis is on" sign;
+#   2. a ring of five arc segments spinning the other way. Its speed is the
+#      state: slow while listening, fast while thinking, still when stopped;
+#   3. a ring of short bars that grow with loudness (your voice while
+#      listening, Jarvis's while speaking). This is what the waveform did;
+#   4. a core that swells and brightens with loudness and breathes while thinking.
 #
-# How it works, in plain words: two "traces" (lines) braid around each other
-# like a helix. Each frame, every dot in a small grid lights up by how close
-# a trace passes to it, and stays lit for a moment afterwards like the
-# phosphor on an old oscilloscope screen. Loudness makes the traces swing
-# wider; the middle of the grid reacts first and the ends a moment later.
-STEP = 1 / 240          # the simulation moves in steps of 1/240 s, whatever the frame rate
-HISTORY = 512           # how many past steps of loudness each trace remembers
-SUB = 3                 # samples per column along each trace (smoother curves)
-SPEEDS = np.array([0.8, 1.25, 1.85, 2.6])    # four ripples per trace, each at its own speed...
-BASE = np.array([0.55, 0.42, 0.3, 0.2])      # ...and strength...
-SPATIAL = np.array([1.4, 2.4, 3.8, 5.6])     # ...and length across the grid
-COLUMNS, ROWS = 32, 9   # the dot grid
-SPACING = 2.6           # distance between columns in simulation units
-HELIX_CYCLES = 1.6      # how many twists of the helix fit across the grid
-RESPONSE, RELEASE = 6.5, 0.15  # how springy the swing is; how fast it settles
-HISTORY_SPEED = 150.0   # how fast loudness travels from the middle to the ends
-PHOSPHOR_HEAD, PHOSPHOR_TAIL = 0.15, 0.6  # seconds a lit dot takes to fade (fast and slow part)
-ENTER = 0.40            # seconds the grid takes to unfold from the middle when the HUD opens
+# Why numpy instead of PIL drawing: each pixel's distance from the centre and
+# its angle are worked out once, at import. A frame is then about a dozen array
+# operations on 56 x 56 pixels (well under a millisecond), and every edge comes
+# out soft (anti-aliased) for free, because coverage is computed per pixel.
+REACTOR = 56                 # px: the reactor's square field
+_TICK_R = (24.6, 27.2)       # the outer tick ring: inner and outer radius (px)
+_TICKS, _TICK_FILL = 60, 0.34  # 60 ticks, each a third of its slot
+_ARC_R = (17.6, 21.2)        # the arc ring
+_ARCS, _ARC_FILL = 5, 0.8    # five segments, each 80% of its slot
+_RING_R = (14.4, 15.2)       # a thin fixed ring between the arcs and the bars
+_BAR_R0, _BAR_MAX = 9.0, 4.6  # loudness bars start at 9 px and grow up to 4.6 px longer
+_BARS, _BAR_FILL = 28, 0.5
+_CORE_R = 4.6                # the core's radius at rest
+# How fast the arc ring turns in each state (turns a second). A quick glance
+# tells listening (slow) from thinking (fast) without reading the text.
+SPIN = {"listening": 0.18, "thinking": 0.85, "speaking": 0.3, "error": 0.0, "stopped": 0.0}
+ENTER = 0.35                 # seconds the rings take to open out from the core when the HUD appears
+
+_yy, _xx = np.mgrid[0:REACTOR, 0:REACTOR].astype(np.float32) + 0.5
+_DX, _DY = _xx - REACTOR / 2, _yy - REACTOR / 2
+_RADIUS = np.hypot(_DX, _DY)                  # each pixel's distance from the centre
+_ANGLE = np.arctan2(_DY, _DX) % TAU           # and its angle (0 = 3 o'clock, clockwise on screen)
 
 
-def _smoothstep(a, b, x):
-    """0 below a, 1 above b, an S-shaped ramp in between."""
-    t = np.clip((x - a) / (b - a), 0.0, 1.0)
-    return t * t * (3 - 2 * t)
+def _band(r0: float, r1: float, radius=_RADIUS) -> np.ndarray:
+    """How much of each pixel lies between radius r0 and r1 (0..1, soft at the edges)."""
+    return np.clip(np.minimum(radius - r0, r1 - radius) + 0.5, 0.0, 1.0)
 
 
-class _Voice:
-    """Smooths raw loudness; 'energy' builds up while you keep talking."""
-
-    def __init__(self):
-        self.level = self.reservoir = self.energy = 0.0
-
-    def step(self, raw: float, h: float) -> None:
-        tau = 0.035 if raw > self.level else 0.095  # rise fast, fall slower
-        self.level += (raw - self.level) * (1 - math.exp(-h / tau))
-        self.reservoir += (1.75 * self.level**2 - self.reservoir / 1.8) * h
-        self.energy = 1 - math.exp(-self.reservoir * 1.45)
-
-
-class _Trace:
-    """One of the two braided traces, with a memory of past loudness."""
-
-    def __init__(self, phases):
-        self.envelope = self.amplitude = self.velocity = 0.0
-        self.phases = np.array(phases, dtype=float)
-        self.history = np.zeros((HISTORY, 5))  # a ring buffer: [amplitude, 4 ripple strengths]
-        self.head = 0
-
-    def tick(self, voice: _Voice, live: float, h: float) -> None:
-        tau = 0.022 if voice.level > self.envelope else RELEASE
-        self.envelope += (voice.level - self.envelope) * (1 - math.exp(-h / tau))
-        # A damped spring pulls the amplitude toward the envelope: it overshoots
-        # a little, which is what makes the motion feel alive rather than robotic.
-        w, z = TAU * RESPONSE, 0.52
-        self.velocity += (-w * w * (self.amplitude - self.envelope) - 2 * z * w * self.velocity) * h
-        self.amplitude += self.velocity * h
-        go = 0.6 + 1.1 * min(self.envelope * 1.6, 1.0)
-        self.phases = (self.phases + h * TAU * SPEEDS * go) % TAU
-        amp = max(self.amplitude, 0.0) * live
-        emphasis = 0.35 + 0.65 * min(voice.level / (voice.level + 0.06), 2.0)
-        self.history[self.head, 0] = amp
-        self.history[self.head, 1:] = amp * BASE * emphasis
-        self.head = (self.head + 1) % HISTORY
-
-    def past(self, delays: np.ndarray) -> np.ndarray:
-        """The remembered values `delays` seconds ago (blended between steps)."""
-        d = np.minimum(delays / STEP, HISTORY - 2)
-        i = np.floor(d).astype(int)
-        k = (d - i)[:, None]
-        a = (self.head - 1 - i) % HISTORY
-        b = (a - 1) % HISTORY
-        return self.history[a] * (1 - k) + self.history[b] * k
+def _slots(turn: float, count: int, fill: float) -> np.ndarray:
+    """
+    How much of each pixel falls inside one of `count` equal slices of the
+    circle, each filled `fill` of the way, the whole pattern turned by `turn`
+    radians. The distance to the slice's edge is measured along the circle in
+    pixels (angle x radius), so edges are equally soft near and far from the centre.
+    """
+    slot = TAU / count
+    a = (_ANGLE - turn) % slot
+    span = slot * fill
+    inside = np.minimum(a, span - a)          # positive inside the slice
+    outside = -np.minimum(a - span, slot - a)  # negative in the gap after it
+    return np.clip(np.where(a <= span, inside, outside) * _RADIUS + 0.5, 0.0, 1.0)
 
 
-class Scope:
-    """The whole simulation: feed it loudness with advance(), read the grid with dots()."""
+# The parts that never move, computed once.
+_TICK_BAND = _band(*_TICK_R)
+_ARC_BAND = _band(*_ARC_R)
+_RING = _band(*_RING_R)
+_BAR_SLOTS = _slots(0.0, _BARS, _BAR_FILL)
+_BAR_INDEX = (_ANGLE // (TAU / _BARS)).astype(int) % _BARS  # which bar's slice each pixel is in
 
-    def __init__(self):
-        self.voices = [_Voice(), _Voice()]
-        self.traces = [_Trace([0.0, 1.3, 2.1, 4.0]), _Trace([3.1, 0.4, 5.0, 1.7])]
-        self.carrier = self.time = 0.0
-        self.live = 0.0       # 0 -> 1 over the first half second, so it fades in
-        self.shown_for = 0.0
-        samples = (COLUMNS - 1) * SUB + 1
-        self.x = (np.arange(samples) / SUB - (COLUMNS - 1) / 2) * SPACING
-        self.width = (COLUMNS - 1) * SPACING + 6
-        self.head = np.zeros((2, ROWS, COLUMNS))   # phosphor: fast-fading part
-        self.tail = np.zeros((2, ROWS, COLUMNS))   # phosphor: slow-fading part
-        # Precomputed once: for each column, which trace samples are near it.
-        cols = np.arange(COLUMNS)
-        offsets = np.arange(-3 * SUB, 3 * SUB + 1)
-        self.window = np.clip(cols[:, None] * SUB + offsets[None, :], 0, samples - 1)
-        self._dxs = cols[:, None] - self.window / SUB
-        self._rows = np.arange(ROWS)[:, None, None]
-        self._win_rows = self.window[None].repeat(ROWS, 0)
 
-    def advance(self, dt: float, level: float) -> None:
-        """Move the simulation forward dt seconds with loudness `level` (0..1)."""
-        for _ in range(max(1, round(min(dt, 0.25) / STEP))):
-            self.voices[0].step(level, STEP)
-            self.voices[1].step(level * 0.85, STEP)
-            self.live += (1 - self.live) * (1 - math.exp(-STEP / 0.55))
-            for trace, voice in zip(self.traces, self.voices):
-                trace.tick(voice, self.live, STEP)
-            energy = max(v.energy for v in self.voices)
-            self.carrier = (self.carrier + STEP * TAU * (0.14 + 0.22 * energy)) % TAU
-            self.time += STEP
+class Reactor:
+    """The reactor's motion: feed it loudness with advance(), draw it with paint_reactor()."""
+
+    def __init__(self) -> None:
+        rng = np.random.default_rng(7)
+        self.level = 0.0               # loudness, smoothed (0..1)
+        self.bars = np.zeros(_BARS)    # each bar's length (0..1)
+        self.spin = 0.0                # the arc ring's speed now, easing toward SPIN[state]
+        self.arc_turn = self.tick_turn = 0.0
+        self.time = self.shown_for = 0.0
+        # Each bar wobbles at its own speed, so loud speech ripples round the
+        # ring instead of every bar jumping together.
+        self._phase = rng.uniform(0, TAU, _BARS)
+        self._speed = rng.uniform(2.2, 5.5, _BARS)
+
+    def advance(self, dt: float, level: float, hud_state: str) -> None:
+        """Move dt seconds forward with loudness `level` (0..1) in `hud_state`."""
+        dt = min(dt, 0.25)  # after a stall, don't jump
+        tau = 0.04 if level > self.level else 0.14  # rise fast, fall slower
+        self.level += (level - self.level) * (1 - math.exp(-dt / tau))
+        self.spin += (SPIN.get(hud_state, 0.0) - self.spin) * (1 - math.exp(-dt / 0.3))
+        self.arc_turn = (self.arc_turn - TAU * self.spin * dt) % TAU   # anticlockwise
+        self.tick_turn = (self.tick_turn + TAU * 0.035 * dt) % TAU     # slowly clockwise
+        self.time += dt
         self.shown_for += dt
-
-    def dots(self, dt: float, pulse: bool) -> tuple[np.ndarray, np.ndarray]:
-        """
-        (power, fresh), each ROWS x COLUMNS in 0..1: how lit each dot is, and
-        how much of that light is new this frame (new light is drawn hotter).
-        pulse=True (thinking) sends waves out from the middle with no voice.
-        """
-        x, hw = self.x, self.width / 2
-        mid = (ROWS - 1) / 2
-        half = mid - 0.55
-        xn = (x + hw) / self.width
-        ends = np.minimum(_smoothstep(-hw + 3, -hw + 17, x), _smoothstep(-hw + 3, -hw + 17, -x))
-        reach = 1 - 0.8 * _smoothstep(14, hw, np.abs(x))
-        unfold = _smoothstep(0, 1, self.shown_for / ENTER)
-        open_mask = (np.abs(x) <= hw * unfold + 1e-6).astype(float)
-        breath = 0.5 + 0.5 * math.sin(self.time * TAU / 5.5)
-        rest = (0.55 + 0.35 * breath) * (0.4 + 0.6 * self.live)
-
-        work = np.zeros_like(x)
-        if pulse:
-            period, speed = 0.9, hw / 0.8
-            age = self.time % period
-            while age * speed < hw + 12:
-                fade = 1 - 0.6 * _smoothstep(0.3 * hw, hw, age * speed)
-                work += np.exp(-(((np.abs(x) - age * speed) / 6) ** 2)) * fade
-                age += period
-            work = np.minimum(work, 1.0)
-
-        ys, bright = [], []
-        for k, trace in enumerate(self.traces):
-            sign = 1 if k == 0 else -1
-            past = trace.past(np.abs(x) / HISTORY_SPEED)
-            a = past[:, 0]
-            spread = (past[:, 1:] * np.sin(TAU * SPATIAL[None, :] * xn[:, None] - trace.phases[None, :])).sum(1)
-            swell = 1.3 + 1.6 * work if pulse else 0.0
-            helix = (rest + swell + half * 0.8 * a * reach) * np.sin(TAU * HELIX_CYCLES * xn - self.carrier)
-            y = half * np.tanh((helix + half * 0.9 * spread * reach) / half) * ends * open_mask
-            b = (0.3 + 0.7 * np.minimum(a * 1.8, 1)) * (0.45 + 0.55 * ends) * open_mask
-            if pulse:
-                b = np.maximum(b, (0.45 + 0.6 * work) * open_mask)
-            slope = np.gradient(mid - sign * y) * SUB
-            b = b * (0.45 + 0.55 / np.sqrt(1 + 0.22 * slope * slope))  # steep parts dimmer, like a real beam
-            ys.append(mid - sign * y)
-            bright.append(b)
-
-        head_keep = math.exp(-dt / PHOSPHOR_HEAD)
-        tail_keep = math.exp(-dt / PHOSPHOR_TAIL)
-        lit, now, total = [], 0.0, 0.0
-        for k in range(2):
-            sy = ys[k][self.window]
-            d2 = self._dxs[None] ** 2 + (self._rows - sy[None]) ** 2  # squared distance dot -> trace
-            nearest = d2.argmin(axis=2)
-            best = np.take_along_axis(d2, nearest[..., None], 2)[..., 0]
-            brightness = bright[k][np.take_along_axis(self._win_rows, nearest[..., None], 2)[..., 0]]
-            on_beam = np.exp(-best / 0.25)
-            instant = np.minimum(on_beam + 0.5 * np.exp(-np.sqrt(best) / 0.8), 1.2) * brightness
-            core = on_beam * brightness
-            self.head[k] = np.maximum(self.head[k] * head_keep, core)
-            self.tail[k] = np.maximum(self.tail[k] * tail_keep, core)
-            light = np.maximum(np.maximum(instant, self.head[k]), 0.55 * self.tail[k])
-            lit.append(light)
-            now = now + instant
-            total = total + light
-        power = 1 - (1 - np.minimum(lit[0], 1)) * (1 - np.minimum(lit[1], 1))
-        return np.clip(power, 0, 1), np.minimum(now / np.maximum(total, 1e-4), 1)
+        wobble = 0.5 + 0.5 * np.sin(self._phase + self.time * self._speed)
+        target = self.level * (0.35 + 0.65 * wobble)
+        rate = np.where(target > self.bars, 1 - math.exp(-dt / 0.05), 1 - math.exp(-dt / 0.2))
+        self.bars += (target - self.bars) * rate
 
 
 class _AutoLevel:
@@ -334,89 +247,81 @@ class _AutoLevel:
         return float(np.clip((db - self.room - 3) / (top - self.room - 3), 0, 1))
 
 
-# --- the HUD look (Amber hand design, 2026-12-10) ----------------------------
-# One live element (Hex's dot scope, above) and at most two lines of text.
-# The dots' colour and motion carry the state; the text carries the content:
-#   listening  white dots driven by your mic        "Listening..."
-#   thinking   amber pulses ripple out, no voice     "Searching Google  1.4s" / "You: ..."
-#   speaking   amber dots driven by Jarvis's audio  the sentence being spoken
-#   error      red, resting                          the reason
-#   stopped    grey, resting                         "Stopped"
+# --- the HUD look (Reactor design, 2026-12-16) -------------------------------
+# One live element (the reactor, above) and at most two lines of text.
+# The reactor's colour and motion carry the state; the text carries the content:
+#   listening  white bars and core driven by your mic   "Listening..." / your words
+#   thinking   cyan, arc ring spinning fast, core breathes  "SEARCHING GOOGLE  1.4s" / "You: ..."
+#   speaking   cyan bars and core driven by Jarvis's audio  the sentence being spoken
+#   error      red, still                                the reason
+#   stopped    grey, still                               "Stopped"
 # Colours come from style.py, shared with the pill, pointer and marks.
 #
 # Why it is drawn the way it is: the HUD window uses colour-key transparency
 # (every pixel is either fully drawn or fully see-through), so there is no
-# soft shadow or blur at the edge. A dark capsule hides that limit well.
-# The first dot-scope HUD composed the whole 640x126 window in numpy every
-# frame (about 7.5 ms, 30% of a core at 40 FPS, measured in AUDIT.md). Now
-# the capsule, Stop button and text are drawn once and cached, and each frame
-# paints only the 192x45 px dot field and pastes it in.
+# soft shadow or blur at the edge. A dark plate hides that limit well. The
+# plate (cut corners, accent flashes on its edge), Stop button and text are
+# drawn once and cached; each frame paints only the 56 x 56 px reactor.
 
-_CW, _CH = 536, 88          # window size; the capsule sits at its bottom edge
-_H1, _H2 = 64, 86           # capsule height with one line of text, with two
-_KEY = (1, 2, 3)            # colour Windows makes transparent outside the capsule
-_PITCH_X, _PITCH_Y = 6, 5   # px between dot centres, across and down
-_DOT_R, _GLOW_R = 1.55, 2.8  # a dot's radius and its soft glow's radius (px)
-_FIELD_W, _FIELD_H = COLUMNS * _PITCH_X, ROWS * _PITCH_Y  # 192 x 45 px
-_FIELD_X = 20               # where the dot field starts inside the capsule
-_TEXT_X = _FIELD_X + _FIELD_W + 18
-_STOP_R = 17                # the round stop button's radius
-_STOP_CX = _CW - 12 - _STOP_R
-_TEXT_W = _STOP_CX - _STOP_R - 12 - _TEXT_X  # 248 px of text per line
+_CW, _CH = 536, 88          # window size; the plate sits at its bottom edge
+_H1, _H2 = 64, 86           # plate height with one line of text, with two
+_KEY = (1, 2, 3)            # colour Windows makes transparent outside the plate
+_FIELD_W = _FIELD_H = REACTOR
+_FIELD_X = 16               # where the reactor starts inside the plate
+_TEXT_X = _FIELD_X + _FIELD_W + 16
+_STOP_R = 16                # the diamond Stop button's half-width
+_STOP_CX = _CW - 16 - _STOP_R
+_TEXT_W = _STOP_CX - _STOP_R - 14 - _TEXT_X  # 386 px of text per line
 _LINE_H = 20                # px between text baselines
 _FPS = 40
 _SS = 3                     # supersampling for the static parts (draw 3x, shrink)
-_GRID = 0.07                # how visible an unlit dot is (0 = invisible)
 
 
 def _rgb01(rgb: tuple[int, int, int]) -> np.ndarray:
-    """(255, 176, 32) -> array([1.0, 0.69, 0.125]): numpy maths works in 0..1."""
+    """(63, 215, 255) -> array([0.25, 0.84, 1.0]): numpy maths works in 0..1."""
     return np.array(rgb, np.float32) / 255.0
 
 
-# Each state's dots as (base, core): base for fading light, core for fresh,
-# hot light. Your voice is white, Jarvis is amber (the style.py rule).
+# Each state's (rings, hot) colours: "rings" for the tick and arc rings,
+# "hot" for the loudness bars and the core. Your voice is white, Jarvis is
+# the accent (the style.py rule), so while listening the rings stay Jarvis's
+# but the parts that move with sound are yours.
 _PALETTE = {
-    "listening": (_rgb01((150, 156, 166)), _rgb01(style.YOU)),
-    "thinking": (_rgb01(style.AMBER_DIM), _rgb01(style.AMBER)),
-    "speaking": (_rgb01(style.AMBER), _rgb01((255, 222, 150))),
+    "listening": (_rgb01(style.ACCENT_DIM), _rgb01(style.YOU)),
+    "thinking": (_rgb01(style.ACCENT), _rgb01(style.ACCENT)),
+    "speaking": (_rgb01(style.ACCENT), _rgb01(style.ACCENT_HOT)),
     "error": (_rgb01((150, 50, 44)), _rgb01(style.RED)),
-    "stopped": (_rgb01((60, 65, 74)), _rgb01(style.GREY)),
+    "stopped": (_rgb01((40, 54, 62)), _rgb01(style.GREY)),
 }
-_PLATE = _rgb01(style.INK)  # the capsule's fill: dots fade into this
+_PLATE = _rgb01(style.INK)  # the plate's fill: the reactor fades into this
 _BUSY = ("listening", "thinking", "speaking")  # the states that show a Stop button
 
 
-def _dot_tiles() -> tuple[np.ndarray, np.ndarray]:
+def paint_reactor(reactor: Reactor, rings: np.ndarray, hot: np.ndarray, pulse: bool) -> np.ndarray:
     """
-    One dot and its glow drawn in a _PITCH_X x _PITCH_Y cell, repeated across
-    the whole field. Computed once; each frame only multiplies colours in.
-    The dot's edge gets partial coverage (anti-aliasing) so it looks round.
+    Draw the reactor as a REACTOR x REACTOR RGB image (uint8) on the ink plate.
+    rings / hot: the state's two colours (0..1 arrays, eased by the caller).
+    pulse: thinking, so the core breathes even with no sound.
     """
-    cy, cx = np.mgrid[0:_PITCH_Y, 0:_PITCH_X].astype(np.float32) + 0.5
-    d = np.sqrt((cx - _PITCH_X / 2) ** 2 + (cy - _PITCH_Y / 2) ** 2)
-    cover = np.clip(_DOT_R + 0.5 - d, 0.0, 1.0)
-    glow = np.exp(-((d / _GLOW_R) ** 2)) * (1.0 - cover) * 0.62
-    return (np.tile(cover, (ROWS, COLUMNS))[..., None].astype(np.float32),
-            np.tile(glow, (ROWS, COLUMNS))[..., None].astype(np.float32))
+    lv = reactor.level
+    # Open out from the core when the HUD appears: nothing beyond `reach` px yet.
+    reach = (REACTOR / 2 + 1) * min(1.0, reactor.shown_for / ENTER) ** 0.6
+    shown = np.clip(reach - _RADIUS + 0.5, 0.0, 1.0)
 
+    ticks = _TICK_BAND * _slots(reactor.tick_turn, _TICKS, _TICK_FILL)
+    arcs = _ARC_BAND * _slots(reactor.arc_turn, _ARCS, _ARC_FILL)
+    ring_light = np.maximum(np.maximum(ticks * 0.45, arcs * 0.95), _RING * 0.35)
 
-_COVER, _GLOW = _dot_tiles()
+    bar_tip = _BAR_R0 + 1.0 + reactor.bars[_BAR_INDEX] * _BAR_MAX
+    bars = _BAR_SLOTS * np.clip(np.minimum(_RADIUS - _BAR_R0, bar_tip - _RADIUS) + 0.5, 0.0, 1.0)
+    breath = 0.5 + 0.5 * math.sin(reactor.time * TAU / 1.4) if pulse else 0.0
+    core_r = _CORE_R + 2.2 * lv + 0.9 * breath
+    core = np.clip(core_r + 0.5 - _RADIUS, 0.0, 1.0) * (0.75 + 0.25 * max(lv, breath))
+    halo = np.exp(-((_RADIUS / (core_r + 4.5)) ** 2)) * (0.18 + 0.3 * max(lv, breath)) * (1 - core)
+    hot_light = np.minimum(np.maximum(bars * (0.55 + 0.45 * lv), core) + halo, 1.0)
 
-
-def paint_field(power: np.ndarray, fresh: np.ndarray, base: np.ndarray, core: np.ndarray) -> np.ndarray:
-    """
-    Turn the scope's (power, fresh) grids into a _FIELD_H x _FIELD_W RGB image
-    (uint8) on the ink plate. np.repeat blows each dot's colour up to its
-    whole cell; the tiles then keep only the round dot and its glow.
-    """
-    colour = base + (core - base) * fresh[..., None]          # fresh light is hotter
-    light = np.maximum(power, _GRID)[..., None]               # unlit dots stay faintly visible
-    dot = (colour - _PLATE) * light
-    glow = colour * power[..., None]
-    dots = np.repeat(np.repeat(dot, _PITCH_Y, 0), _PITCH_X, 1)
-    glows = np.repeat(np.repeat(glow, _PITCH_Y, 0), _PITCH_X, 1)
-    out = _PLATE + dots * _COVER + glows * _GLOW
+    out = _PLATE + (rings - _PLATE) * (ring_light * shown)[..., None]
+    out = out + (hot - out) * (hot_light * shown)[..., None]
     return (np.clip(out, 0.0, 1.0) * 255.0).astype(np.uint8)
 
 
@@ -424,10 +329,14 @@ _FONT: ImageFont.FreeTypeFont | None = None  # loaded on first use by _fonts()
 
 
 def _fonts() -> ImageFont.FreeTypeFont:
-    """The HUD's one text font (Segoe UI, 14 px), loaded once."""
+    """
+    The HUD's one text font, loaded once: Bahnschrift, 15 px. It is the DIN-style
+    font that ships with Windows 10 and 11: narrow and technical, so it reads
+    as a heads-up display, and narrower than Segoe UI, so more words fit a line.
+    """
     global _FONT
     if _FONT is None:
-        _FONT = ImageFont.truetype("segoeui.ttf", 14)  # ships with Windows 10 and 11
+        _FONT = ImageFont.truetype("bahnschrift.ttf", 15)
     return _FONT
 
 
@@ -479,17 +388,18 @@ def layout_text(hud_state: str, status: str, caption: str, timer: str,
     """
     The HUD's text: at most two lines, each a list of coloured spans.
 
-    - thinking: what it is doing (the brain sets status to the tool's label,
-      e.g. "Searching Google") plus a muted timer, and below it, muted, what
-      it heard ("You: ..."). Two different facts, so no repetition.
+    - thinking: what it is doing in accent capitals, like a HUD readout (the
+      brain sets status to the tool's label, e.g. "Searching Google"), plus a
+      muted timer, and below it, muted, what it heard ("You: ..."). Two
+      different facts, so no repetition.
     - everything else: the caption (the sentence, the error, "Listening..."),
       wrapped to two lines. A longer spoken sentence is shown two lines at a
       time, paged by how far through the audio Jarvis is (progress, 0..1).
     """
     font = _fonts()
     if hud_state == "thinking":
-        head = status or "Thinking"
-        first: list[Span] = [(_cut(head, font, _TEXT_W - (font.getlength("  " + timer) if timer else 0)), style.TEXT)]
+        head = (status or "Thinking").upper()
+        first: list[Span] = [(_cut(head, font, _TEXT_W - (font.getlength("  " + timer) if timer else 0)), style.ACCENT)]
         if timer:
             first.append(("  " + timer, style.MUTED))
         out = [first]
@@ -522,9 +432,9 @@ def caption_pieces(text: str) -> list[str]:
 
 class _Renderer:
     """
-    Builds HUD frames. The capsule, the Stop button and the text are drawn
+    Builds HUD frames. The plate, the Stop button and the text are drawn
     once (supersampled for smooth edges) and cached; a frame is a copy of
-    that plus the freshly painted dot field.
+    that plus the freshly painted reactor.
     """
 
     def __init__(self) -> None:
@@ -541,21 +451,28 @@ class _Renderer:
             img = Image.new("RGBA", (_CW * k, _CH * k), (0, 0, 0, 0))
             d = ImageDraw.Draw(img)
             top = (_CH - height) * k
-            # The capsule: ink fill, 1 px rim. Fully round ends at one line,
-            # a softer 24 px radius when it grows to two lines.
-            radius = height * k // 2 if height == _H1 else 24 * k
-            d.rounded_rectangle((0, top, _CW * k - 1, _CH * k - 1), radius=radius, fill=style.INK + (255,),
-                                outline=style.RIM + (255,), width=k)
+            # The plate: ink fill, a 1 px cyan-tinted rim, corners cut at 45 degrees.
+            cut = style.CUT * k
+            right, bottom = _CW * k - 1, _CH * k - 1
+            style.plate(d, (0, top, right, bottom), cut, fill=style.INK + (255,), outline=style.RIM + (255,), width=k)
+            # Two short accent flashes on the rim, top left and bottom right:
+            # the detail that makes the plate read as a display, not a button.
+            flash = 2 * k
+            d.line((cut, top + flash // 2, cut + 46 * k, top + flash // 2), fill=style.ACCENT + (255,), width=flash)
+            d.line((right - cut - 46 * k, bottom - flash // 2, right - cut, bottom - flash // 2),
+                   fill=style.ACCENT + (255,), width=flash)
             if stop_shown:
+                # Stop: a diamond (a square on its point) with a solid square inside.
                 cx, cy, r = _STOP_CX * k, top + height * k // 2, _STOP_R * k
-                d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=((38, 43, 52) if hover_stop else style.INK_2) + (255,),
-                          outline=style.RIM + (255,), width=k)
-                s = 5 * k  # the stop square, 10 px across
-                d.rounded_rectangle((cx - s, cy - s, cx + s, cy + s), radius=2 * k, fill=style.TEXT + (255,))
+                d.polygon([(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)],
+                          fill=(style.INK_HOVER if hover_stop else style.INK_2) + (255,),
+                          outline=(style.ACCENT if hover_stop else style.ACCENT_DIM) + (255,), width=k)
+                s = 4 * k  # the stop square, 8 px across
+                d.rectangle((cx - s, cy - s, cx + s, cy + s), fill=style.TEXT + (255,))
             small = img.resize((_CW, _CH), Image.Resampling.LANCZOS)
             # Colour key: a pixel is either drawn or see-through. Mostly-covered
             # edge pixels are blended onto the key colour, which is near-black like
-            # the ink, so the rounded edge still looks smooth; the rest become key.
+            # the ink, so the cut edges still look smooth; the rest become key.
             back = Image.new("RGB", (_CW, _CH), _KEY)
             back.paste(small, (0, 0), small)
             alpha = small.getchannel("A").point(lambda a: 255 if a >= 128 else 0)
@@ -580,21 +497,21 @@ class _Renderer:
         return self._texts[key]
 
     def frame(self, hud_state: str, field: np.ndarray, lines: list[list[Span]], hover_stop: bool) -> Image.Image:
-        """One RGB frame, _KEY outside the capsule. field: paint_field()'s image."""
+        """One RGB frame, _KEY outside the plate. field: paint_reactor()'s image."""
         height = self.capsule_height(lines)
         top = _CH - height
         out = self._back(height, hud_state in _BUSY, hover_stop).copy()
-        # Text, vertically centred in the capsule (17 px is about one line's ink height).
+        # Text, vertically centred in the plate (17 px is about one line's ink height).
         text = self._text(lines)
         block_h = _LINE_H * (len(lines) - 1) + 17
         out.paste(text, (_TEXT_X, top + (height - block_h) // 2 - 2), text)
-        # The dot field, vertically centred. It is painted on the ink plate
+        # The reactor, vertically centred. It is painted on the ink plate
         # already, so it pastes straight in with no transparency to work out.
         out.paste(Image.fromarray(field, "RGB"), (_FIELD_X, top + (height - _FIELD_H) // 2))
         return out
 
     def stop_hit(self, lines: list[list[Span]], px: int, py: int) -> bool:
-        """Is the window point (px, py) on the Stop button (with a little slack)?"""
+        """Is the window point (px, py) on the Stop button (a circle round the diamond, with a little slack)?"""
         height = self.capsule_height(lines)
         cy = _CH - height + height / 2
         return math.hypot(px - _STOP_CX, py - cy) <= _STOP_R + 4
@@ -618,16 +535,16 @@ def render_preview_image(
 ) -> Image.Image:
     """
     Pure, headless renderer for tests and visual checks. Returns an RGBA
-    image of the HUD window, fully see-through outside the capsule.
+    image of the HUD window, fully see-through outside the plate.
     """
-    scope = Scope()
+    reactor = Reactor()
     for _ in range(18):
-        scope.advance(0.03, level)
-    power, fresh = scope.dots(0.03, pulse=(hud_state == "thinking"))
-    base, core = _PALETTE.get(hud_state, _PALETTE["listening"])
+        reactor.advance(0.03, level, hud_state)
+    rings, hot = _PALETTE.get(hud_state, _PALETTE["listening"])
+    field = paint_reactor(reactor, rings, hot, pulse=(hud_state == "thinking"))
     timer = "1.4s" if hud_state == "thinking" else ""
     lines = layout_text(hud_state, status or "", caption, timer)
-    rgb = _Renderer().frame(hud_state, paint_field(power, fresh, base, core), lines, hover_stop)
+    rgb = _Renderer().frame(hud_state, field, lines, hover_stop)
     rgba = rgb.convert("RGBA")
     # Pixels that are exactly the key colour are the ones Windows will hide.
     see_through = np.all(np.asarray(rgb) == np.array(_KEY, np.uint8), axis=2)
@@ -656,7 +573,7 @@ def _active_work_area(user32) -> tuple[int, int, int, int]:
 
 
 # --- the pill -------------------------------------------------------------
-# Amber hand design (2026-12-10): a grip you can see is a grip, then the
+# Amber hand design (2026-12-10), Reactor plate since 2026-12-16: a grip you can see is a grip, then the
 # buttons in rising order of use: settings, keyboard, and the mic as the main
 # control (the only one on a raised disc). The gear was briefly a right-click
 # menu; a visible button is easier to find and doesn't pop a plain Windows menu.
@@ -708,13 +625,13 @@ def _render_pill(hover: str | None) -> Image.Image:
     cy = h // 2
     img = Image.new("RGB", (w, h), _KEY)
     d = ImageDraw.Draw(img)
-    # Ink capsule with a 1 px rim, the same as every other Jarvis surface (style.py).
-    d.rounded_rectangle((0, 0, w - 1, h - 1), radius=h // 2, fill=style.INK, outline=style.RIM, width=k)
+    # Ink plate with cut corners and a 1 px rim, the same as every other Jarvis surface (style.py).
+    style.plate(d, (0, 0, w - 1, h - 1), 8 * k, fill=style.INK, outline=style.RIM, width=k)
     # Left: six grip dots (two columns of three), the universal "drag me" sign.
     for col in (-1, 1):
         for row in (-1, 0, 1):
             x, y = _GRIP_X * k + col * 2.5 * k, cy + row * 5 * k
-            d.ellipse((x - 1.3 * k, y - 1.3 * k, x + 1.3 * k, y + 1.3 * k), fill=(74, 80, 91))
+            d.ellipse((x - 1.3 * k, y - 1.3 * k, x + 1.3 * k, y + 1.3 * k), fill=style.RIM)
     # The gear: like the keyboard, no background until hovered.
     gx = _GEAR_X * k
     if hover == "gear":
@@ -735,7 +652,8 @@ def _render_pill(hover: str | None) -> Image.Image:
     d.line((kx - 3.5 * k, cy + 3 * k, kx + 3.5 * k, cy + 3 * k), fill=keys_ink, width=int(1.4 * k))  # space bar
     # Right: the mic, the main control, so it always sits on a raised disc.
     mx, br = _MIC_X * k, 13 * k
-    d.ellipse((mx - br, cy - br, mx + br, cy + br), fill=(38, 43, 52) if hover == "mic" else style.INK_2)
+    d.ellipse((mx - br, cy - br, mx + br, cy + br), fill=style.INK_HOVER if hover == "mic" else style.INK_2,
+              outline=style.ACCENT_DIM, width=k)
     ink = style.TEXT
     d.rounded_rectangle((mx - 3 * k, cy - 8 * k, mx + 3 * k, cy + 2 * k), radius=3 * k, fill=ink)  # mic head
     d.arc((mx - 6 * k, cy - 6 * k, mx + 6 * k, cy + 5 * k), start=10, end=170, fill=ink, width=int(1.5 * k))
@@ -744,10 +662,10 @@ def _render_pill(hover: str | None) -> Image.Image:
     return img.resize((_PW, _PH), Image.Resampling.LANCZOS)
 
 
-# The typed box (Amber hand, revised 2026-12-10): the same ink capsule as the
-# HUD and pill, so it reads as part of Jarvis rather than a stray Windows
-# field. Left, the Jarvis mark says who you are talking to; right, a send
-# button that turns amber once there is something to send.
+# The typed box (Amber hand 2026-12-10, Reactor plate 2026-12-16): the same
+# ink plate as the HUD and pill, so it reads as part of Jarvis rather than a
+# stray Windows field. Left, the Jarvis mark says who you are talking to;
+# right, a send button that turns cyan once there is something to send.
 _BOX_MARK = 22                       # the mark's size (px)
 _BOX_TEXT_X = 14 + _BOX_MARK + 12    # where typing starts
 _SEND_R = 15                         # the send button's radius
@@ -765,10 +683,10 @@ def render_box(ready: bool) -> Image.Image:
     cy = h // 2
     img = Image.new("RGB", (w, h), _KEY)
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle((0, 0, w - 1, h - 1), radius=h // 2, fill=style.INK, outline=style.RIM, width=k)
-    # Send: an up arrow on a disc. Grey and quiet when empty, amber when ready.
+    style.plate(d, (0, 0, w - 1, h - 1), 10 * k, fill=style.INK, outline=style.RIM, width=k)
+    # Send: an up arrow on a disc. Grey and quiet when empty, cyan when ready.
     sx, r = _SEND_CX * k, _SEND_R * k
-    d.ellipse((sx - r, cy - r, sx + r, cy + r), fill=style.AMBER if ready else style.INK_2)
+    d.ellipse((sx - r, cy - r, sx + r, cy + r), fill=style.ACCENT if ready else style.INK_2)
     ink = style.INK if ready else style.GREY
     lw = int(2 * k)
     d.line((sx, cy + 6 * k, sx, cy - 6 * k), fill=ink, width=lw)                             # shaft
@@ -869,8 +787,8 @@ def _run(show_hud: bool, show_pill: bool) -> None:
     label_w = tk.Label(root, image=photo, bd=0, bg=key)
     label_w.pack()
 
-    scope, auto = Scope(), _AutoLevel()
-    base, core = _PALETTE["listening"]  # the dots' colours, eased toward the state's colours
+    reactor, auto = Reactor(), _AutoLevel()
+    rings, hot = _PALETTE["listening"]  # the reactor's colours, eased toward the state's colours
     alpha = 0.0
     last = time.monotonic()
     was_active = False
@@ -947,7 +865,7 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         # --- the text box (keyboard button) ---------------------------------
         # A normal window (it must take keyboard focus), borderless, on top,
         # hidden from screenshots. Made once, then shown and hidden.
-        # Built in layers: a picture of the capsule (render_box) fills the
+        # Built in layers: a picture of the plate (render_box) fills the
         # window, the text field sits on top of its middle, and a grey
         # "Ask Jarvis anything" label sits on the field while it is empty
         # (tkinter's Entry has no placeholder text of its own).
@@ -956,7 +874,7 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         box.overrideredirect(True)
         box.attributes("-topmost", True)
         box.configure(bg=key)
-        box.attributes("-transparentcolor", key)  # the capsule's corners are see-through
+        box.attributes("-transparentcolor", key)  # the plate's cut corners are see-through
         box.geometry(f"{_BOX_W}x{_BOX_H}")
         box_images = {ready: ImageTk.PhotoImage(render_box(ready)) for ready in (False, True)}
         box_back = tk.Label(box, image=box_images[False], bd=0, bg=key)
@@ -965,8 +883,8 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         ink, field_font = style.to_hex(style.INK), ("Segoe UI", 12)
         box_entry = tk.Entry(
             box, font=field_font, bd=0, relief="flat", bg=ink, fg=style.to_hex(style.TEXT),
-            insertbackground=style.to_hex(style.AMBER), insertwidth=2,  # an amber caret: Jarvis is listening to your keys
-            selectbackground=style.to_hex(style.AMBER_DIM), selectforeground=style.to_hex(style.TEXT),
+            insertbackground=style.to_hex(style.ACCENT), insertwidth=2,  # a cyan caret: Jarvis is listening to your keys
+            selectbackground=style.to_hex(style.ACCENT_DIM), selectforeground=style.to_hex(style.TEXT),
             highlightthickness=0,
         )
         field_w = _SEND_CX - _SEND_R - 10 - _BOX_TEXT_X
@@ -985,7 +903,7 @@ def _run(show_hud: bool, show_pill: bool) -> None:
             box_back.configure(image=box_images[has_text])
 
         def _box_click(event) -> None:
-            """A click on the capsule: the send button sends, anywhere else puts the caret in the field."""
+            """A click on the plate: the send button sends, anywhere else puts the caret in the field."""
             if math.hypot(event.x - _SEND_CX, event.y - _BOX_H / 2) <= _SEND_R + 2:
                 _send_box()
             else:
@@ -1123,14 +1041,14 @@ def _run(show_hud: bool, show_pill: bool) -> None:
     label_w.bind("<Double-Button-1>", _on_double_click)
 
     def tick() -> None:
-        nonlocal base, core, alpha, last, was_active, anchor_x, anchor_y, scope, hidden
+        nonlocal rings, hot, alpha, last, was_active, anchor_x, anchor_y, reactor, hidden
         now = time.monotonic()
         dt, last = now - last, now
         cur_state, status_txt, caption_txt, think_t0 = _snapshot_hud()
         active = cur_state != "idle"
         _update_pill(active, now)
         if not show_hud:
-            active = False  # JARVIS_INDICATOR=false: the pill only, no HUD capsule
+            active = False  # JARVIS_INDICATOR=false: the pill only, no HUD plate
 
         if active and not was_active:
             anchor_x, anchor_y = custom_pos if custom_pos is not None else _default_pos()
@@ -1143,23 +1061,23 @@ def _run(show_hud: bool, show_pill: bool) -> None:
         if not active and alpha < 0.02:
             # Park the HUD ONCE when it finishes fading out. This idle branch
             # runs 10 times a second all day, so it does nothing else: setting
-            # the window alpha and building a new Scope every tick was the only
+            # the window alpha and rebuilding the live element every tick was the only
             # Python work Jarvis did while idle.
             if not hidden:
                 root.attributes("-alpha", 0.0)
-                scope = Scope()  # next time the grid unfolds from the middle again
+                reactor = Reactor()  # next time the rings open out from the core again
                 hidden = True
             root.after(100, tick)
             return
         hidden = False
         root.attributes("-alpha", alpha)
 
-        # Ease the dots' colours toward the state's colours over about 0.2 s,
-        # so white (you) melts into amber (Jarvis) instead of snapping.
-        target_base, target_core = _PALETTE.get(cur_state, _PALETTE["listening"])
+        # Ease the reactor's colours toward the state's colours over about 0.2 s,
+        # so white (you) melts into cyan (Jarvis) instead of snapping.
+        target_rings, target_hot = _PALETTE.get(cur_state, _PALETTE["listening"])
         k = min(1.0, dt / 0.20)
-        base = base + (target_base - base) * k
-        core = core + (target_core - core) * k
+        rings = rings + (target_rings - rings) * k
+        hot = hot + (target_hot - hot) * k
 
         if cur_state == "listening":
             level = auto.step(20 * math.log10(max(mic_rms, 1e-6)), dt)
@@ -1167,13 +1085,13 @@ def _run(show_hud: bool, show_pill: bool) -> None:
             level = _speech_level()
         else:
             level = 0.0
-        scope.advance(dt, level)
-        power, fresh = scope.dots(dt, pulse=(cur_state == "thinking"))
+        reactor.advance(dt, level, cur_state)
+        field = paint_reactor(reactor, rings, hot, pulse=(cur_state == "thinking"))
 
         timer = f"{now - think_t0:.1f}s" if (cur_state == "thinking" and think_t0 is not None) else ""
         lines = layout_text(cur_state, status_txt, caption_txt, timer, _speech_progress())
         shown.update(lines=lines, state=cur_state)
-        photo.paste(renderer.frame(cur_state, paint_field(power, fresh, base, core), lines, hover_stop))
+        photo.paste(renderer.frame(cur_state, field, lines, hover_stop))
         root.after(max(1, int(1000 / _FPS - (time.monotonic() - now) * 1000)), tick)
 
     tick()

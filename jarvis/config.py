@@ -157,7 +157,7 @@ if not (HOTKEY or WAKE_WORD or PILL):
     raise SystemExit("JARVIS_HOTKEY, JARVIS_WAKE_WORD and JARVIS_PILL are all off: there is no way to start Jarvis.")
 
 # --- The pointing cursor -------------------------------------------------------
-# "Where's the save button?": an amber cursor flies to it (the point_at tool).
+# "Where's the save button?": a cyan cursor flies to it (the point_at tool).
 POINTER = os.getenv("JARVIS_POINTER", "true").strip().lower() == "true"
 # The same cursor flies to whatever Jarvis clicks or types into, first.
 CURSOR_SHOW_ACTIONS = os.getenv("JARVIS_CURSOR_SHOW_ACTIONS", "true").strip().lower() == "true"

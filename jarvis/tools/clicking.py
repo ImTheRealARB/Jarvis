@@ -1,7 +1,7 @@
 """
 clicking.py: the click tool. "Click Save", "open the Insert tab", "tick
 'remember me'": Jarvis finds the control the same way point_at does
-(tools/pointing.py: the control list, then the screenshot), the amber
+(tools/pointing.py: the control list, then the screenshot), the cyan
 cursor flies there so you can see what is about to be clicked, and then:
 
   1. Without the mouse, through UI Automation (tools/uia.py): the control

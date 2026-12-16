@@ -85,3 +85,12 @@ Shipped 2026-12-10, after phase 7, on the owner's feedback.
 - The HUD keeps the braided dot scope from Hex, in a 536 px ink capsule with up to two lines of text and a round Stop button. Only the dot field is redrawn each frame (about 1 ms).
 - The pill is grip, gear, keyboard and mic; the right-click menu is gone. The typed box is a rounded capsule with a send button that lights up once there is text.
 - An original app icon (`style.mark`, a six-arc dial) is shared by the tray, the typed box and the settings window, including its taskbar button.
+
+## After the Amber hand: Skydive parity and the Reactor redesign (2026-12-16)
+
+OpenAI announced Skydive on 2026-12-14 (voice and text control of the computer, live screen video, audio streamed straight into the model, "user inputs over agent inputs"). This pass closes the gaps that fit Jarvis's design without changing its brain:
+
+- Reactor design: the owner chose a film-style AI HUD look over Amber hand. Cyan `ACCENT`, cut-corner plates, a ring "reactor" in place of the dot scope, Bahnschrift, a four-corner reticle cursor. All colours still live in `jarvis/voice/style.py`, now named by role.
+- Live transcription while the talk key is held (`listener._LiveTranscript`): your words appear on the HUD as you speak, and a pause before letting go makes the transcript ready about 0.4 s sooner.
+- You take over (`jarvis/voice/takeover.py`): between Jarvis's clicks and keystrokes, your own mouse or keyboard stops it. Esc twice stops Jarvis whenever it is busy.
+- Left for the owner to decide: a speech-to-speech realtime model, the only change that gets near Skydive's speed, at a per-minute cost and at the price of the local voice.

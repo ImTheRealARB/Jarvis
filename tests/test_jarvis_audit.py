@@ -219,21 +219,43 @@ def test_indicator_preview_renders_all_states_fast(tmp_path):
         img.save(tmp_path / f"hud_{st}.png")
 
     # Then time steady-state frames, reusing one renderer exactly as _run() does at 40 FPS.
-    renderer, scope = indicator._Renderer(), indicator.Scope()
-    base, core = indicator._PALETTE["speaking"]
+    renderer, reactor = indicator._Renderer(), indicator.Reactor()
+    rings, hot = indicator._PALETTE["speaking"]
     lines = indicator.layout_text("speaking", "Speaking", "Bengaluru is 24 degrees and mostly clear today.", "")
     t0 = time.perf_counter()
     for _ in range(60):
-        # Everything one tick does: simulate, paint the dots, compose the frame.
-        scope.advance(1 / 40, 0.6)
-        power, fresh = scope.dots(1 / 40, pulse=False)
-        frame = renderer.frame("speaking", indicator.paint_field(power, fresh, base, core), lines, False)
+        # Everything one tick does: move the reactor, paint it, compose the frame.
+        reactor.advance(1 / 40, 0.6, "speaking")
+        field = indicator.paint_reactor(reactor, rings, hot, pulse=False)
+        frame = renderer.frame("speaking", field, lines, False)
         assert frame.size == (indicator._CW, indicator._CH)
     per_frame_ms = (time.perf_counter() - t0) * 1000 / 60
     # The first dot-scope HUD took about 7.5 ms a frame (AUDIT.md) because it
-    # repainted the whole window in numpy. Painting only the dot field must
+    # repainted the whole window in numpy. Painting only the reactor must
     # stay well under that; 4 ms leaves room for a slow machine.
     assert per_frame_ms < 4.0
+
+
+def test_reactor_reacts_to_loudness_and_spins_by_state():
+    from jarvis.voice import indicator
+
+    rings, hot = indicator._PALETTE["speaking"]
+    quiet, loud = indicator.Reactor(), indicator.Reactor()
+    for _ in range(40):
+        quiet.advance(1 / 40, 0.0, "speaking")
+        loud.advance(1 / 40, 0.9, "speaking")
+    # Loud audio lights more of the reactor (longer bars, bigger core).
+    lit = lambda r: int((indicator.paint_reactor(r, rings, hot, pulse=False).astype(int).sum(axis=2) > 200).sum())
+    assert lit(loud) > lit(quiet) * 1.3
+    # Thinking spins the arc ring faster than listening; stopped comes to rest.
+    spins = {}
+    for state in ("listening", "thinking", "stopped"):
+        r = indicator.Reactor()
+        for _ in range(80):
+            r.advance(1 / 40, 0.0, state)
+        spins[state] = r.spin
+    assert spins["thinking"] > 3 * spins["listening"] > 0
+    assert spins["stopped"] == 0.0
 
 
 def test_hud_text_says_one_thing_per_state():
@@ -242,9 +264,10 @@ def test_hud_text_says_one_thing_per_state():
     # Speaking: the sentence only, no "Speaking" label repeating what the line shows.
     lines = indicator.layout_text("speaking", "Speaking", "It is 24 degrees.", "")
     assert [[t for t, _ in line] for line in lines] == [["It is 24 degrees."]]
-    # Thinking: what it is doing plus a muted timer, then what it heard, muted.
+    # Thinking: what it is doing (accent capitals, a HUD readout) plus a muted
+    # timer, then what it heard, muted.
     lines = indicator.layout_text("thinking", "Searching Google", "You: who won?", "1.4s")
-    assert lines[0] == [("Searching Google", style.TEXT), ("  1.4s", style.MUTED)]
+    assert lines[0] == [("SEARCHING GOOGLE", style.ACCENT), ("  1.4s", style.MUTED)]
     assert lines[1] == [("You: who won?", style.MUTED)]
 
 

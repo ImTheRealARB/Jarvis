@@ -7,6 +7,9 @@ How the key behaves (the "state machine" below decides this):
     for long requests where holding a key is awkward.
   - A single short TAP while idle: nothing (the half-second of audio is dropped).
   - TAP it while Jarvis is thinking or talking: Stop, like the tray icon.
+  - Press ESC TWICE (within half a second) while Jarvis is thinking or
+    talking: Stop as well (2026-12-16, the same gesture as OpenAI's Skydive).
+    Esc still reaches your app: one Esc closes a menu as usual.
 
 How it sees the key: a Windows "low-level keyboard hook" (WH_KEYBOARD_LL).
 A normal registered hotkey (RegisterHotKey) only reports "pressed"; we also
@@ -36,6 +39,9 @@ from jarvis import stop
 TAP_MAX_SECONDS = 0.30
 # After a tap, a second press within this time makes a double-tap.
 DOUBLE_TAP_GAP_SECONDS = 0.35
+# Two Esc presses this close together stop Jarvis (while it is busy).
+ESC_DOUBLE_SECONDS = 0.5
+_VK_ESCAPE = 0x1B
 
 # Names you can put in JARVIS_HOTKEY -> Windows virtual-key codes.
 # Only single keys: a held combination like ctrl+space is awkward to hold.
@@ -124,6 +130,36 @@ class KeyMachine:
         return []
 
 
+class EscWatch:
+    """
+    Esc pressed twice quickly while Jarvis is busy means Stop. Pure logic, like
+    KeyMachine. Holding Esc makes Windows repeat the key-down; a repeat is not
+    a second press, so only a press after a release counts.
+    """
+
+    def __init__(self, is_busy) -> None:
+        self._is_busy = is_busy
+        self._held = False
+        self._last_press: float | None = None
+
+    def down(self, now: float) -> bool:
+        """Esc went down. True means: stop Jarvis now."""
+        if self._held:
+            return False  # auto-repeat while held
+        self._held = True
+        if not self._is_busy():
+            self._last_press = None  # an Esc while idle belongs to your app only
+            return False
+        if self._last_press is not None and now - self._last_press <= ESC_DOUBLE_SECONDS:
+            self._last_press = None
+            return True
+        self._last_press = now
+        return False
+
+    def up(self) -> None:
+        self._held = False
+
+
 # --- the Windows side ----------------------------------------------------------
 _WH_KEYBOARD_LL = 13
 _WM_KEYDOWN, _WM_KEYUP, _WM_SYSKEYDOWN, _WM_SYSKEYUP = 0x0100, 0x0101, 0x0104, 0x0105
@@ -170,17 +206,18 @@ def start(key_name: str, is_busy, on_event) -> None:
     ("stop" is handled here directly by pressing Jarvis's brake).
     """
     vk = key_code(key_name)
-    raw: queue.Queue = queue.Queue()  # (is_down, time) from the hook
+    raw: queue.Queue = queue.Queue()  # (which key: "talk" or "esc", is_down, time) from the hook
 
     def hook(n_code, w_param, l_param):
         # Runs inside Windows' input handling: do almost nothing, return fast.
         if n_code == 0:
             info = ctypes.cast(l_param, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
-            if info.vkCode == vk and not (info.flags & _LLKHF_INJECTED):
+            which = "talk" if info.vkCode == vk else "esc" if info.vkCode == _VK_ESCAPE else None
+            if which and not (info.flags & _LLKHF_INJECTED):
                 if w_param in (_WM_KEYDOWN, _WM_SYSKEYDOWN):
-                    raw.put((True, time.monotonic()))
+                    raw.put((which, True, time.monotonic()))
                 elif w_param in (_WM_KEYUP, _WM_SYSKEYUP):
-                    raw.put((False, time.monotonic()))
+                    raw.put((which, False, time.monotonic()))
         return _user32.CallNextHookEx(None, n_code, w_param, l_param)
 
     proc = _HOOKPROC(hook)  # kept alive by the closure below; ctypes would free it otherwise
@@ -190,23 +227,30 @@ def start(key_name: str, is_busy, on_event) -> None:
         if not handle:
             print(f"[hotkey] could not watch the keyboard (Windows error {ctypes.get_last_error()})")
             return
-        print(f"[hotkey] hold {key_name} to talk, double-tap for hands-free, tap to stop")
+        print(f"[hotkey] hold {key_name} to talk, double-tap for hands-free, tap or Esc twice to stop")
         msg = wintypes.MSG()
         # A hook only runs while its thread is waiting for messages.
         while _user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             pass
 
     machine = KeyMachine(is_busy)
+    esc = EscWatch(is_busy)
 
     def worker() -> None:
         held = False
         while True:
             try:
-                is_down, at = raw.get(timeout=0.05)
+                which, is_down, at = raw.get(timeout=0.05)
             except queue.Empty:
                 events = machine.poll(time.monotonic())
             else:
-                if is_down:
+                if which == "esc":
+                    events = []
+                    if not is_down:
+                        esc.up()
+                    elif esc.down(at):
+                        events = ["stop"]
+                elif is_down:
                     if not held and vk in _ALT_KEYS:
                         _tap_mask_key()
                     events = machine.down(at)

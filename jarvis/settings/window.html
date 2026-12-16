@@ -10,16 +10,16 @@
   appears here without touching this file.
 -->
 <style>
-  /* Amber hand palette. These repeat the colours in jarvis/voice/style.py
+  /* Reactor palette (2026-12-16). These repeat the colours in jarvis/voice/style.py
      (HTML can't import Python): change one, change the other. */
   :root {
     /* Surfaces, darkest to lightest: the side menu, the page (INK), the card
        the settings sit on, a field or button on the card. */
-    --nav: #0b0d10; --bg: #0f1115; --card: #14171c; --field: #1a1e25;
-    --line: #1f242b; --rim: #2b3038; --rim-hover: #3a414c;
-    --text: #eceef1; --muted: #9aa1ac; --faint: #5f6672;
-    --accent: #ffb020; --accent-ink: #0f1115; --accent-dim: #7b591a;
-    --accent-glow: rgba(255, 176, 32, .16);
+    --nav: #050a0f; --bg: #070e14; --card: #0b161e; --field: #0e1d26;
+    --line: #132530; --rim: #1f5464; --rim-hover: #2b7086;
+    --text: #e2f6fc; --muted: #7aa0ae; --faint: #546670;
+    --accent: #3fd7ff; --accent-ink: #070e14; --accent-dim: #186278;
+    --accent-glow: rgba(63, 215, 255, .16);
     --danger: #ff5a4e; --ok: #4fd69c;
     --control-w: 320px;   /* every control column is this wide, so field edges line up */
     --h: 34px;            /* one height for fields and buttons */
@@ -44,7 +44,7 @@
     transition: background .12s, color .12s; }
   nav button:hover { color: var(--text); background: rgba(255, 255, 255, .04); }
   nav button.active { color: var(--text); background: var(--field); box-shadow: inset 2px 0 0 var(--accent); }
-  /* An amber dot: this section has unsaved changes. */
+  /* An accent dot: this section has unsaved changes. */
   nav .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: auto; }
 
   /* --- the page --- */
@@ -84,7 +84,7 @@
   .btn:hover { border-color: var(--rim-hover); background: #20252d; }
   .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
   .btn.primary:hover { background: #ffbd45; }
-  /* Off means off: a disabled button goes flat grey instead of a muddy amber. */
+  /* Off means off: a disabled button goes flat grey instead of a muddy accent. */
   .btn:disabled, .btn.primary:disabled { background: transparent; color: var(--faint); border-color: var(--line);
     font-weight: 400; cursor: default; }
   :is(button, .switch input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -125,12 +125,12 @@
          so each arc is 26.50 long and each gap 8.06. Rotating by -83 degrees
          centres a gap at 12 o'clock. -->
     <svg viewBox="0 0 100 100" aria-hidden="true">
-      <circle cx="50" cy="50" r="49.2" fill="#0f1115" stroke="#2b3038" stroke-width="1.6"/>
-      <circle cx="50" cy="50" r="43" fill="none" stroke="#7b591a" stroke-width="2.4"/>
-      <circle cx="50" cy="50" r="20.5" fill="none" stroke="#7b591a" stroke-width="2.4"/>
-      <circle cx="50" cy="50" r="33" fill="none" stroke="#ffb020" stroke-width="7"
+      <circle cx="50" cy="50" r="49.2" fill="#070e14" stroke="#1f5464" stroke-width="1.6"/>
+      <circle cx="50" cy="50" r="43" fill="none" stroke="#20687e" stroke-width="2.4"/>
+      <circle cx="50" cy="50" r="20.5" fill="none" stroke="#20687e" stroke-width="2.4"/>
+      <circle cx="50" cy="50" r="33" fill="none" stroke="#3fd7ff" stroke-width="7"
               stroke-dasharray="26.50 8.06" transform="rotate(-83 50 50)"/>
-      <circle cx="50" cy="50" r="11" fill="#ffb020"/>
+      <circle cx="50" cy="50" r="11" fill="#3fd7ff"/>
     </svg>
     <div><b>Jarvis</b><small>Settings</small></div>
   </div>
