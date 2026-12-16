@@ -48,7 +48,15 @@ OPENCODE_GO_BASE_URL = os.getenv("OPENCODE_GO_BASE_URL", "https://opencode.ai/in
 #   claude via `claude -p` CLI  16-19 s     (boots a whole agent per call)
 # Haiku on Go is fastest but its $15/month allowance is small, and the CLI
 # is far too slow for voice, so DeepSeek Flash (big allowance) is the brain.
-JARVIS_MODEL = os.getenv("JARVIS_MODEL", "deepseek-v4.1-flash")
+# Re-measured 2026-12-16 (A/B, alternating calls, real prompt + 41 tools):
+#   deepseek-v4.1-flash       first token 1.81 s median, done 2.08 s
+#   deepseek-v4.1-flash-fast  first token 0.71 s median, done 0.75 s
+# The -fast variant is the same model on a faster serving lane: ~1.1 s saved
+# on EVERY round, so a 3-step task saves ~3 s. 120 probe requests (80 of them
+# -fast) moved the 5-hour meter by about 1 point, so it is cheap on the plan.
+# It is not listed in the Go docs yet; if it ever disappears, set
+# JARVIS_MODEL=deepseek-v4.1-flash in .env.
+JARVIS_MODEL = os.getenv("JARVIS_MODEL", "deepseek-v4.1-flash-fast")
 # How hard the model "thinks" before answering. Measured 2026-12-08 on a
 # plain spoken answer: "low" still thinks ~1,100 characters first (first
 # word after ~4.9 s); "none" skips thinking (first word after ~1.0 s).

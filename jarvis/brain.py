@@ -89,6 +89,48 @@ _PARALLEL_SAFE_TOOLS = frozenset({
     "ask_claude",
 })
 
+# Quick commands: settings-style tools that finish the request on their own.
+# Normally, after a tool runs, the model gets a second round just to say
+# "done" (2-6 s on the old model). When EVERY call in a round is one of
+# these and succeeded, Jarvis skips that round and speaks the tool's own
+# confirmation instead.
+#   tool -> (how its SUCCESS message starts, what to say: None = the result as is)
+# Any other result (a failure, or a tool whose wording changed) falls back to
+# the normal second round, so the model can explain what went wrong.
+# Why the code decides and not the model: asking the model to put its
+# confirmation in the same message made it claim actions WITHOUT calling the
+# tool in 9 of 30 tries (2026-12-16 eval; 0 of 30 without that instruction).
+# open_app / open_website are not here: they are usually step one of a longer
+# task ("open WhatsApp and tell me who messaged last").
+_QUICK_TOOLS = {
+    "autoscroll": (("Scrolling every",), lambda r: "Scrolling."),
+    "stop_autoscroll": (("Stopped scrolling", "Autoscroll wasn't running"), None),
+    "media": (("Pressed ",), lambda r: "Done."),
+    # "Volume is 30% on Speakers (Realtek)." -> "Volume is 30%."
+    "set_volume": (("Volume is ",), lambda r: r.split(" on ")[0].rstrip(".") + "."),
+    "set_brightness": (("Laptop screen brightness is",), lambda r: r.replace("Laptop screen brightness", "Brightness")),
+    "lock_screen": (("Locked",), None),
+    "remember": (("Saved to memory",), lambda r: "Got it, I'll remember that."),
+    "add_note": (("Noted",), None),
+    "set_timer": (("Timer ",), None),
+    "set_alarm": (("Alarm ",), None),
+    "set_reminder": (("I'll remind you",), None),
+    "cancel_reminder": (("Cancelled ",), None),
+    "claude_code_start": (("Started Claude Code job",), lambda r: "Claude Code is on it."),
+}
+
+
+def _quick_finish(calls: list[dict], results: list[str]) -> str | None:
+    """If this round was only quick commands that all succeeded, the line to say; else None."""
+    lines = []
+    for call, result in zip(calls, results, strict=True):
+        quick = _QUICK_TOOLS.get(call["function"]["name"])
+        if quick is None or not result.startswith(quick[0]):
+            return None  # not a quick command, or it failed: the model takes over
+        lines.append(quick[1](result) if quick[1] else result)
+    return " ".join(lines) or None
+
+
 # Friendly status labels shown on the HUD capsule while each tool runs.
 _TOOL_LABELS = {
     "web_search": "Searching Google",
@@ -492,12 +534,14 @@ def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
                     return "Stopped."
                 continue
 
+            results = []
             for call in calls:
                 name, arguments = call["function"]["name"], call["function"]["arguments"]
                 # Every tool call needs a result in the conversation, or the next
                 # request is rejected; after a stop the rest get "not finished".
                 if stop.requested():
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": _STOPPED})
+                    results.append(_STOPPED)
                     continue
                 if on_sentence and name in _SLOW_TOOLS and not reply["content"].strip() and not announced_wait:
                     on_sentence("One moment, checking.")
@@ -514,8 +558,23 @@ def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
                 if acting:
                     guard.arm()  # from now until the next action or sentence, your input wins
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                results.append(result)
             if stop.requested():
                 return "Stopped."
+            line = _quick_finish(calls, results)
+            if line is not None:
+                # Quick command done: say its confirmation ourselves instead of
+                # a second model round. If the model already said something
+                # while calling the tools, that stands as the answer.
+                spoken = reply["content"].strip()
+                if not spoken:
+                    spoken = line
+                    if on_sentence:
+                        on_sentence(line)
+                # Record the answer so the conversation reads normally next turn.
+                messages.append({"role": "assistant", "content": spoken})
+                print("[jarvis] quick command: no second round")
+                return spoken
 
         return "Sorry, I got stuck doing that. Try asking differently."
     except Exception:

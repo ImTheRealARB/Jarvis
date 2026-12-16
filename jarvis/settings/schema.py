@@ -82,7 +82,7 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_WHISPER_DEVICE", "Speech recognition runs on", "Hearing", "choice", "cuda",
             "cpu with base.en is lightest on battery.", ["cuda", "cpu"]),
     # --- Brain
-    Setting("JARVIS_MODEL", "Model", "Brain", default="deepseek-v4.1-flash"),
+    Setting("JARVIS_MODEL", "Model", "Brain", default="deepseek-v4.1-flash-fast"),
     Setting("JARVIS_REASONING_EFFORT", "Thinking before answering", "Brain", "choice", "none",
             "none is fastest; raise it if tools are chosen badly.", ["none", "low", "medium", "high"]),
     Setting("JARVIS_VISION_MODEL", "Screen-reading model", "Brain", default="claude-haiku-5-5"),
