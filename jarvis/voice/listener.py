@@ -39,7 +39,6 @@ openWakeWord and Whisper expect. We read it in chunks of 1,280 samples
 (80 milliseconds), the chunk size openWakeWord is built for.
 """
 
-import concurrent.futures
 import importlib.machinery
 import importlib.util
 import queue
@@ -110,8 +109,29 @@ STOP_COMMAND_SECONDS = 3.0  # a clean stop command is shorter than this
 STOP_WINDOW_SECONDS = 2.5  # during a long burst: check this much of the latest audio...
 STOP_CHECK_EVERY = 1.0  # ...this often
 
-# Whisper sometimes "hears" these in near-silence. Ignore them.
-_WHISPER_JUNK = {"", "you", "thank you.", "thanks for watching!", "bye.", "."}
+# Whisper "hears" these in near-silence or under a playing video: it learned
+# them from millions of YouTube subtitles. An utterance made ONLY of these
+# phrases (in any order, joined by "and", any punctuation) is dropped. On
+# 2026-12-16 "Thank you for watching and see you next time." got through the
+# old exact-match list and Jarvis answered a sentence nobody said.
+_WHISPER_JUNK_PHRASES = (
+    "thank you so much for watching", "thank you for watching", "thanks for watching",
+    "see you in the next video", "see you next time", "see you soon",
+    "please subscribe", "like and subscribe", "dont forget to subscribe", "subscribe to my channel",
+    "subtitles by the amara org community", "thank you very much", "thank you", "thanks",
+    "bye bye", "bye", "you",
+)
+_JUNK_GLUE = {"and", "so", "okay", "ok", "oh", "um", "uh"}
+
+
+def is_whisper_junk(text: str) -> bool:
+    """True when `text` is nothing but phrases Whisper makes up (see above)."""
+    words = re.sub(r"[^a-z ]+", " ", text.lower().replace("'", "")).split()
+    rest = " " + " ".join(words) + " "
+    for phrase in _WHISPER_JUNK_PHRASES:  # longest first, so "thank you" can't split a longer one
+        rest = rest.replace(f" {phrase} ", " ")
+        rest = rest.replace(f" {phrase} ", " ")  # twice: "bye bye bye" overlaps itself
+    return all(w in _JUNK_GLUE for w in rest.split())
 
 # Proper-noun hint passed to Whisper (zero extra latency, big accuracy boost).
 # The owner's name and city come from .env, so Whisper spells them right.
@@ -293,21 +313,19 @@ class Listener:
         # True while Jarvis thinks or talks: then the hotkey and a click mean Stop.
         self._busy = False
 
-        # Load the two big models AT THE SAME TIME: the voice (Kokoro) in a
-        # helper thread, Whisper here. They are separate libraries
-        # (onnxruntime and CTranslate2) that spend most of their load time
-        # outside Python, so the waits overlap. voice.result() below hands
-        # any voice-load error back to this thread, so a broken voice model
-        # still stops Jarvis at startup, loudly, before "ready".
-        print(f"[voice] loading Whisper {config.WHISPER_MODEL} and the voice on {config.WHISPER_DEVICE}...")
-        started = time.monotonic()
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-load")
-        voice = pool.submit(_timed, audio.warm_up)
+        # Whisper loads here, before "ready": nothing works without it.
+        # The voice (Kokoro, ~4 s) is only needed once Jarvis answers out loud,
+        # which is seconds after you first press a key (you talk, the model
+        # thinks), so it loads in a helper thread AFTER Whisper and never
+        # delays "ready". With spoken replies off (the default) it is not
+        # loaded at all: less GPU memory.
+        # A broken voice model is still loud: the helper logs the error, and
+        # the first spoken answer raises the same error (audio._get_kokoro).
+        print(f"[voice] loading Whisper {config.WHISPER_MODEL} on {config.WHISPER_DEVICE}...")
         whisper_s = _timed(lambda: setattr(self, "whisper", _load_whisper()))
-        voice_s = voice.result()  # waits for the voice; re-raises its error here
-        pool.shutdown(wait=False)
-        print(f"[timing] models: Whisper {whisper_s:.1f}s, voice {voice_s:.1f}s, "
-              f"{time.monotonic() - started:.1f}s together")
+        print(f"[timing] models: Whisper {whisper_s:.1f}s")
+        if config.VOICE_REPLIES:
+            threading.Thread(target=self._load_voice, daemon=True, name="voice-load").start()
 
         # Bounded queue (~20 s max audio) prevents unbounded RAM growth if the
         # consumer ever pauses temporarily.
@@ -316,6 +334,14 @@ class Listener:
         self.last_talk = 0.0
         self.heard_at = 0.0  # monotonic timestamp when user stopped talking
         self._last_frame_at = time.monotonic()  # detects sleep/resume or unplugged mics
+
+    @staticmethod
+    def _load_voice() -> None:
+        """Load the voice model in the background (see __init__ for why)."""
+        try:
+            print(f"[timing] voice model loaded in the background in {_timed(audio.warm_up):.1f}s")
+        except Exception as e:
+            print(f"[voice] VOICE MODEL FAILED TO LOAD, spoken replies will fail: {e}")
 
     # --- microphone ------------------------------------------------------
     def _on_audio(self, indata, frame_count, time_info, status) -> None:
@@ -474,7 +500,7 @@ class Listener:
         """
         indicator.set_state("listening")
         indicator.set_status("Listening")
-        indicator.set_caption("Listening...")
+        indicator.set_caption("")
         chunks: list = []
         while True:  # keep ~0.3 s of audio from just before the press
             try:
@@ -544,7 +570,9 @@ class Listener:
             kwargs["initial_prompt"] = _INITIAL_PROMPT
         segments, _ = self.whisper.transcribe(samples, **kwargs)
         text = " ".join(s.text for s in segments).strip()
-        if text.lower() in _WHISPER_JUNK or len(text) < 2:
+        if len(text) < 2 or is_whisper_junk(text):
+            if text:
+                print(f"[voice] ignored a phrase Whisper makes up: {text!r}")
             return None
         return text
 
@@ -564,7 +592,8 @@ class Listener:
                 first.append(time.monotonic())
             speaker.say(sentence)
 
-        reply = brain.ask(text, self.session_id, on_sentence=say)
+        spoken = isinstance(speaker, audio.SentenceSpeaker)
+        reply = brain.ask(text, self.session_id, on_sentence=say, spoken=spoken)
         done = time.monotonic() - self.heard_at
         start = (first[0] - self.heard_at) if first else done
         print(f"[timing] first words {start:.1f}s, full reply {done:.1f}s after you stopped talking")
@@ -578,10 +607,11 @@ class Listener:
             print(f"[voice] brain failed: {e}")
             indicator.set_state("error")
             indicator.set_status("Error")
-            indicator.set_caption("Could not reach brain")
+            indicator.set_caption("Could not reach the model. The log has the details.")
             audio.play(audio.ERROR_CHIME, interruptible=False)
             reply = "Sorry, I couldn't reach my brain. Check the log for the error."
-            speaker.say(reply)
+            if isinstance(speaker, audio.SentenceSpeaker):
+                speaker.say(reply)  # in text mode the overlay already says it
         print(f"jarvis> {reply}")
         speaker.finish()
 
@@ -653,30 +683,38 @@ class Listener:
           "wake"  the wake word. `text` is the command if you said it in the
                   same breath as the name ("Jarvis, what's the time"); None
                   means you only said the name, so we chime and listen.
-          "start" the push-to-talk key went down: record until it's let go.
+          "start" the talk key went down: record until it's let go.
           "click" the pill's mic or the tray icon: chime, then listen.
           "typed" the pill's text box: `text` is what you typed. One answer,
                   no listening for a voice follow-up, and silent (shown on the
                   HUD only) when JARVIS_QUIET_WHEN_TYPED is on.
         """
         typed = trigger == "typed"
-        quiet = typed and config.QUIET_WHEN_TYPED
+        held_key = trigger == "start"  # push-to-talk
+        # Spoken or text reply: text unless spoken replies are switched on in
+        # Settings (JARVIS_VOICE_REPLIES); even then, typed requests can be
+        # answered silently (JARVIS_QUIET_WHEN_TYPED).
+        spoken = config.VOICE_REPLIES and not (typed and config.QUIET_WHEN_TYPED)
+        # Chimes are sound too: only when Jarvis talks, or for the wake word
+        # (hands-free, so you may not be looking at the screen).
+        chimes = spoken or trigger == "wake"
         if config.WAKE_WEBHOOK and not typed:  # the webhook means "started listening"
             threading.Thread(target=self._wake_webhook, daemon=True).start()
         if time.monotonic() - self.last_talk > SESSION_GAP_SECONDS:
             self.session_id = str(uuid.uuid4())  # fresh conversation
-        if trigger in ("start", "click", "typed"):
+        if held_key or trigger in ("click", "typed"):
             self._grab_screen()  # what you're looking at as you ask
         if typed:
             self.heard_at = time.monotonic()  # for the timing log line
 
         stopped = False
         try:
-            if trigger == "start":
+            if held_key:
                 # The chime plays in the background so recording starts at once.
-                threading.Thread(
-                    target=audio.play, args=(audio.LISTEN_CHIME,), kwargs={"interruptible": False}, daemon=True
-                ).start()
+                if chimes:
+                    threading.Thread(
+                        target=audio.play, args=(audio.LISTEN_CHIME,), kwargs={"interruptible": False}, daemon=True
+                    ).start()
                 with laptop.ducked_volume():
                     text = self._record_held()
                 if text is None:
@@ -684,18 +722,20 @@ class Listener:
             elif text is None:
                 indicator.set_state("listening")
                 indicator.set_status("Listening")
-                indicator.set_caption("Listening...")
+                indicator.set_caption("")
                 self._drain()
                 # Lower music before the chime + recording so Whisper hears clearly.
                 with laptop.ducked_volume():
-                    audio.play(audio.LISTEN_CHIME, interruptible=False)
+                    if chimes:
+                        audio.play(audio.LISTEN_CHIME, interruptible=False)
                     text = self.record_utterance(START_TIMEOUT_AFTER_WAKE, keep_queued=True)
             while text:
                 print(f"you> {text}")
+                indicator.set_reply("")  # a new request: the last reply goes
                 indicator.set_state("thinking")
                 indicator.set_status("Thinking")
-                indicator.set_caption(f"You: {text}")
-                speaker = audio.CaptionSpeaker() if quiet else audio.SentenceSpeaker()
+                indicator.set_caption(text)
+                speaker = audio.SentenceSpeaker() if spoken else audio.TextReply()
                 self._listen_for_stop_while(lambda: self._respond(text, speaker))
                 pointer.release()  # answer spoken: the cursor fades a second later
                 self.last_talk = time.monotonic()
@@ -712,9 +752,10 @@ class Listener:
                     break  # typed: you'll type the next one too; don't open the mic for it
                 indicator.set_state("listening")
                 indicator.set_status("Listening")
-                indicator.set_caption("Listening for follow-up...")
+                indicator.set_caption("")  # the reply stays readable under "Listening"
                 with laptop.ducked_volume():
-                    text = self.record_utterance(START_TIMEOUT_FOLLOW_UP, watch_key=bool(config.HOTKEY))
+                    text = self.record_utterance(START_TIMEOUT_FOLLOW_UP,
+                                                 watch_key=bool(config.HOTKEY))
         finally:
             screen.forget_press_capture()  # the screenshot lives for one conversation only
             pointer.release()  # also after an error mid-answer
@@ -724,7 +765,7 @@ class Listener:
             # silence the next alarm or reminder (audio.play returns at once
             # while it is set), hours later, with only a toast to show for it.
             stop.clear()
-        if not stopped and not quiet:
+        if not stopped and chimes and spoken:
             audio.play(audio.DONE_CHIME, interruptible=False)
 
     # --- the main loop ---------------------------------------------------
@@ -744,8 +785,8 @@ class Listener:
         return text if heard_hey_jarvis else None
 
     def run(self) -> None:
-        if config.HOTKEY:
-            hotkey.start(config.HOTKEY, self.is_busy, self.events.put)
+        if config.HOTKEY or config.TYPE_HOTKEY:
+            hotkey.start(config.HOTKEY, config.TYPE_HOTKEY, self.is_busy, self.events.put, indicator.request_typing)
         if config.WAKE_WORD:
             self._run_with_wake_word()
         else:

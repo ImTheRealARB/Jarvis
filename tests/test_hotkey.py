@@ -2,7 +2,7 @@
 
 import pytest
 
-from jarvis.voice.hotkey import DOUBLE_TAP_GAP_SECONDS, TAP_MAX_SECONDS, KeyMachine, key_code
+from jarvis.voice.hotkey import DOUBLE_TAP_GAP_SECONDS, TAP_MAX_SECONDS, TAP_TO_TYPE_SECONDS, KeyMachine, TapWatch, key_code
 
 
 def machine(busy=False):
@@ -89,3 +89,46 @@ def test_holding_esc_is_not_a_double_press():
     assert esc.down(10.0) is False
     assert esc.down(10.05) is False  # Windows' key repeat while held
     assert esc.down(10.1) is False
+
+
+# --- a talk key used as part of a shortcut (2026-12-16) ----------------------
+def test_another_key_while_holding_cancels_the_recording():
+    # Right Ctrl + C: a shortcut, not a request. The recording is dropped and
+    # the talk key's release afterwards sends nothing.
+    m = machine()
+    assert m.down(0.0) == ["start"]
+    assert m.other_key() == ["cancel"]
+    assert m.other_key() == []  # a second letter changes nothing
+    assert m.up(0.8) == []
+    assert m.state == "idle"
+
+
+def test_other_keys_do_nothing_when_idle_or_hands_free():
+    m = machine()
+    assert m.other_key() == []  # ordinary typing while Jarvis is idle
+    m.down(0.0); m.up(0.1); m.down(0.2); m.up(0.25)  # double-tap: hands-free
+    assert m.state == "locked"
+    assert m.other_key() == []  # typing while hands-free keeps the recording
+    assert m.state == "locked"
+
+
+# --- the type key: a clean tap opens the typing box (2026-12-16) -------------
+def test_clean_tap_of_the_type_key_opens_typing():
+    t = TapWatch(lambda: False)
+    t.down(0.0)
+    t.down(0.1)  # Windows repeating the key-down
+    assert t.up(0.2) is True
+
+
+def test_type_key_used_in_a_shortcut_or_held_long_does_nothing():
+    t = TapWatch(lambda: False)
+    t.down(0.0); t.other_key()  # Right Ctrl + C
+    assert t.up(0.1) is False
+    t.down(1.0)
+    assert t.up(1.0 + TAP_TO_TYPE_SECONDS + 0.1) is False  # held: not a tap
+
+
+def test_type_key_does_nothing_while_jarvis_is_busy():
+    t = TapWatch(lambda: True)
+    t.down(0.0)
+    assert t.up(0.1) is False

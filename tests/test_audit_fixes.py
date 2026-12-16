@@ -178,7 +178,7 @@ def test_h2_stop_is_cleared_when_the_conversation_ends(monkeypatch):
             pass
 
     monkeypatch.setattr(listener.audio, "SentenceSpeaker", Quiet)
-    monkeypatch.setattr(listener.audio, "CaptionSpeaker", Quiet)
+    monkeypatch.setattr(listener.audio, "TextReply", Quiet)
     monkeypatch.setattr(listener.audio, "play", lambda *a, **k: None)
     monkeypatch.setattr(listener.time, "sleep", lambda s: None)
     try:
@@ -331,15 +331,15 @@ def test_m5_reset_devices_restarts_portaudio(monkeypatch):
     assert calls == ["terminate", "initialize"]
 
 
-# --- L2: a damaged pill.json does not kill the HUD ---------------------------
+# --- L2: a damaged orb.json does not kill the overlay ------------------------
 @pytest.mark.parametrize("content", ["{not json", '{"x": 5}', '["a list"]'])
-def test_l2_damaged_pill_position_file_is_ignored(monkeypatch, tmp_path, content):
+def test_l2_damaged_orb_position_file_is_ignored(monkeypatch, tmp_path, content):
     from jarvis.voice import indicator
 
-    bad = tmp_path / "pill.json"
+    bad = tmp_path / "orb.json"
     bad.write_text(content, encoding="utf-8")
-    monkeypatch.setattr(indicator, "_PILL_POS", bad)
-    assert indicator._load_pill_pos() is None
+    monkeypatch.setattr(indicator, "_ORB_POS", bad)
+    assert indicator._load_orb_pos() is None
 
 
 # --- M1: one speaker stream per reply; Stop aborts it ------------------------

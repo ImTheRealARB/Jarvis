@@ -1,5 +1,6 @@
 """basic.py: tools that need no account. Also a good template to copy."""
 
+import subprocess
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -49,6 +50,24 @@ def get_time(timezone: str = "") -> str:
     return now.strftime(f"%A %d %B %Y, %I:%M %p %Z ({tz_name})")
 
 
+def copy_to_clipboard(text: str) -> str:
+    """
+    Put text on the Windows clipboard, ready to paste.
+
+    Why: Jarvis can't draw with the mouse, so for "sketch this in Excalidraw"
+    it writes the diagram as Mermaid text and copies it here; Excalidraw's own
+    "Mermaid to Excalidraw" import turns that into a real drawing.
+    clip.exe ships with Windows. UTF-16 (little-endian, no byte-order mark) keeps
+    non-English characters intact; with a mark, clip.exe pastes it as an
+    invisible first character that breaks the Mermaid import.
+    """
+    if not text.strip():
+        return "Nothing to copy: the text was empty."
+    subprocess.run(["clip"], input=text.encode("utf-16-le"), check=True, timeout=5,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+    return f"Copied {len(text)} characters to the clipboard."
+
+
 TOOLS = [
     (
         tool(
@@ -57,5 +76,16 @@ TOOLS = [
             {"timezone": {"type": "string", "description": "City or IANA timezone, e.g. 'London', 'New York', 'Asia/Tokyo'"}},
         ),
         get_time,
+    ),
+    (
+        tool(
+            "copy_to_clipboard",
+            "Put text on the clipboard so the user can paste it. For a diagram or sketch (\"draw how X works in "
+            "Excalidraw\"), write a Mermaid flowchart (graph TD ...) and copy it: Excalidraw turns it into a drawing "
+            "via More tools > Mermaid to Excalidraw.",
+            {"text": {"type": "string", "description": "The exact text to copy"}},
+            ["text"],
+        ),
+        copy_to_clipboard,
     ),
 ]

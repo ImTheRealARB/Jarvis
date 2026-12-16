@@ -1,12 +1,22 @@
 """
 hotkey.py: push-to-talk. Hold a key to talk to Jarvis, let go to send.
 
+Two keys (2026-12-16), like OpenAI's Skydive:
+  - the talk key (JARVIS_HOTKEY, Right Alt): hold it and speak (below).
+  - the type key (JARVIS_TYPE_HOTKEY, Right Ctrl): TAP it and the overlay's
+    typing box opens. Only a clean tap counts: if another key goes down
+    while it is held (Right Ctrl + C), it was a shortcut and nothing opens.
+Either way the answer is text, unless spoken replies are switched on in
+Settings (JARVIS_VOICE_REPLIES).
+
 How the key behaves (the "state machine" below decides this):
   - HOLD the key and talk, RELEASE it: Jarvis answers what you said.
   - DOUBLE-TAP it: Jarvis keeps listening (hands free) until you tap again,
     for long requests where holding a key is awkward.
   - A single short TAP while idle: nothing (the half-second of audio is dropped).
   - TAP it while Jarvis is thinking or talking: Stop, like the tray icon.
+  - Press ANOTHER key while holding it (Right Ctrl + C, say): that was a
+    shortcut, not a request, so the recording is thrown away.
   - Press ESC TWICE (within half a second) while Jarvis is thinking or
     talking: Stop as well (2026-12-16, the same gesture as OpenAI's Skydive).
     Esc still reaches your app: one Esc closes a menu as usual.
@@ -39,6 +49,8 @@ from jarvis import stop
 TAP_MAX_SECONDS = 0.30
 # After a tap, a second press within this time makes a double-tap.
 DOUBLE_TAP_GAP_SECONDS = 0.35
+# The type key opens the typing box only if let go within this time.
+TAP_TO_TYPE_SECONDS = 0.6
 # Two Esc presses this close together stop Jarvis (while it is busy).
 ESC_DOUBLE_SECONDS = 0.5
 _VK_ESCAPE = 0x1B
@@ -107,6 +119,17 @@ class KeyMachine:
             return ["send"]
         return []  # holding / locked_down / ignore_up: key auto-repeat while held
 
+    def other_key(self) -> list[str]:
+        """
+        A different key went down. While the talk key is held (not hands-free,
+        where you may well type), that makes it a shortcut such as Right Ctrl+C:
+        drop the recording, and let the talk key's release mean nothing.
+        """
+        if self.state == "holding":
+            self.state = "ignore_up"
+            return ["cancel"]
+        return []
+
     def up(self, now: float) -> list[str]:
         if self.state == "holding":
             if now - self._pressed_at >= TAP_MAX_SECONDS:
@@ -128,6 +151,32 @@ class KeyMachine:
             self.state = "idle"
             return ["cancel"]
         return []
+
+
+class TapWatch:
+    """
+    The type key: a clean tap (no other key pressed while it was down, let go
+    within TAP_TO_TYPE_SECONDS) while Jarvis is idle means "open the typing
+    box". Pure logic, like KeyMachine.
+    """
+
+    def __init__(self, is_busy) -> None:
+        self._is_busy = is_busy
+        self._down_at: float | None = None  # None: not held, or spoiled by another key
+
+    def down(self, now: float) -> None:
+        if self._down_at is None:
+            self._down_at = now
+        # else: Windows repeating the key-down while it is held
+
+    def other_key(self) -> None:
+        self._down_at = None  # Right Ctrl + C: a shortcut, not a tap
+
+    def up(self, now: float) -> bool:
+        """The key came up. True means: open the typing box."""
+        tapped = self._down_at is not None and now - self._down_at <= TAP_TO_TYPE_SECONDS
+        self._down_at = None
+        return tapped and not self._is_busy()
 
 
 class EscWatch:
@@ -165,6 +214,10 @@ _WH_KEYBOARD_LL = 13
 _WM_KEYDOWN, _WM_KEYUP, _WM_SYSKEYDOWN, _WM_SYSKEYUP = 0x0100, 0x0101, 0x0104, 0x0105
 _LLKHF_INJECTED = 0x10
 _MASK_KEY = 0xE8  # unassigned key code, used to stop Alt opening menu bars
+# Keys that don't turn a held talk key into a shortcut: modifiers on their own
+# (AltGr layouts repeat a Left Ctrl alongside a held Right Alt) and our mask key.
+# Shift, Ctrl, Alt (both sides and generic), the Windows keys.
+_NOT_SHORTCUT_KEYS = {0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C, _MASK_KEY}
 
 
 class _KBDLLHOOKSTRUCT(ctypes.Structure):
@@ -198,26 +251,31 @@ def _tap_mask_key() -> None:
     _user32.keybd_event(_MASK_KEY, 0, 2, 0)  # 2 = KEYEVENTF_KEYUP
 
 
-def start(key_name: str, is_busy, on_event) -> None:
+def start(talk_key: str, type_key: str, is_busy, on_event, on_type) -> None:
     """
-    Start watching the push-to-talk key in background threads.
+    Start watching the keys in background threads. Either name may be "" (off).
     is_busy(): True while Jarvis is thinking or talking.
-    on_event(name): receives "start", "send", "cancel" and "lock"
+    on_event(name): the talk key's "start", "send", "cancel" and "lock"
     ("stop" is handled here directly by pressing Jarvis's brake).
+    on_type(): a clean tap of the type key: open the typing box.
     """
-    vk = key_code(key_name)
-    raw: queue.Queue = queue.Queue()  # (which key: "talk" or "esc", is_down, time) from the hook
+    talk_vk = key_code(talk_key) if talk_key else None
+    type_vk = key_code(type_key) if type_key else None
+    if talk_vk is not None and talk_vk == type_vk:
+        raise SystemExit(f"The talk key and the type key are both '{talk_key}': pick two different keys.")
+    raw: queue.Queue = queue.Queue()  # (vk, is_down, time) from the hook
 
     def hook(n_code, w_param, l_param):
         # Runs inside Windows' input handling: do almost nothing, return fast.
+        # Every real (not injected) key is queued: a press of any other key
+        # while a watched key is held turns that press into a shortcut.
         if n_code == 0:
             info = ctypes.cast(l_param, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
-            which = "talk" if info.vkCode == vk else "esc" if info.vkCode == _VK_ESCAPE else None
-            if which and not (info.flags & _LLKHF_INJECTED):
+            if not (info.flags & _LLKHF_INJECTED):
                 if w_param in (_WM_KEYDOWN, _WM_SYSKEYDOWN):
-                    raw.put((which, True, time.monotonic()))
+                    raw.put((info.vkCode, True, time.monotonic()))
                 elif w_param in (_WM_KEYUP, _WM_SYSKEYUP):
-                    raw.put((which, False, time.monotonic()))
+                    raw.put((info.vkCode, False, time.monotonic()))
         return _user32.CallNextHookEx(None, n_code, w_param, l_param)
 
     proc = _HOOKPROC(hook)  # kept alive by the closure below; ctypes would free it otherwise
@@ -227,39 +285,59 @@ def start(key_name: str, is_busy, on_event) -> None:
         if not handle:
             print(f"[hotkey] could not watch the keyboard (Windows error {ctypes.get_last_error()})")
             return
-        print(f"[hotkey] hold {key_name} to talk, double-tap for hands-free, tap or Esc twice to stop")
+        said = []
+        if talk_key:
+            said.append(f"hold {talk_key} to talk (double-tap for hands-free, tap or Esc twice to stop)")
+        if type_key:
+            said.append(f"tap {type_key} to type")
+        print(f"[hotkey] {'; '.join(said)}")
         msg = wintypes.MSG()
         # A hook only runs while its thread is waiting for messages.
         while _user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             pass
 
     machine = KeyMachine(is_busy)
+    tap = TapWatch(is_busy)
     esc = EscWatch(is_busy)
 
     def worker() -> None:
         held = False
         while True:
             try:
-                which, is_down, at = raw.get(timeout=0.05)
+                vk, is_down, at = raw.get(timeout=0.05)
             except queue.Empty:
                 events = machine.poll(time.monotonic())
             else:
-                if which == "esc":
-                    events = []
+                events = []
+                if vk == talk_vk:
+                    if is_down:
+                        if not held and vk in _ALT_KEYS:
+                            _tap_mask_key()
+                        events = machine.down(at)
+                        held = True
+                    else:
+                        events = machine.up(at)
+                        held = False
+                elif vk == type_vk:
+                    if is_down:
+                        tap.down(at)
+                    elif tap.up(at):
+                        on_type()
+                elif vk == _VK_ESCAPE:
+                    tap.other_key()
                     if not is_down:
                         esc.up()
                     elif esc.down(at):
                         events = ["stop"]
-                elif is_down:
-                    if not held and vk in _ALT_KEYS:
-                        _tap_mask_key()
-                    events = machine.down(at)
-                    held = True
-                else:
-                    events = machine.up(at)
-                    held = False
+                    else:
+                        events = machine.other_key()
+                elif is_down and vk not in _NOT_SHORTCUT_KEYS:
+                    tap.other_key()
+                    events = machine.other_key()
             for event in events:
                 if event == "stop":
+                    # Logged, so a surprise stop can be traced to its key later.
+                    print("[hotkey] stop: Esc twice" if vk == _VK_ESCAPE else "[hotkey] stop: talk key tapped while busy")
                     stop.stop_everything()
                 else:
                     on_event(event)

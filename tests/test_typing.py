@@ -1,113 +1,102 @@
 """
-Tests for phase 7, typed input: where the pill's text box opens, how a
-silent reply is split for the HUD caption and paced, and how typed text
-reaches the listener. Nothing here opens a window or calls a model.
+Tests for typed input and text replies: the overlay's idle controls and
+typing pill (where a click lands), how a text reply is shown and kept on
+screen, and how typed text reaches the listener. Nothing here opens a
+window or calls a model.
 """
 
 import queue
 import time
 from types import SimpleNamespace
 
+import numpy as np
+
 from jarvis import stop
 from jarvis.voice import audio, indicator, listener
 
-WORK = (0, 0, 1920, 1032)  # a 1080p screen minus a 48 px taskbar
+
+def _look(card, **extra):
+    """The overlay at rest showing `card` (as the window thread would build it)."""
+    w, h = indicator.card_size(card)
+    return indicator.Look(orb_r=indicator._R_HOVER, orb_look=indicator.ORB_LOOKS["idle"], appear=1.0,
+                          pill_w=w, pill_h=h, card=card, **extra)
 
 
-# --- where the box opens -----------------------------------------------------------
-def test_box_opens_centred_just_above_the_pill():
-    x, y = indicator.box_position((900, 980), WORK)
-    assert x + indicator._BOX_W // 2 == 900 + indicator._PW // 2
-    assert y + indicator._BOX_H == 980 - 8
+# --- where a click lands -------------------------------------------------------------
+def test_idle_controls_are_mic_keyboard_gear_in_a_row():
+    look = _look(indicator.Card(kind="controls"))
+    left, top, right, bottom = indicator.pill_box(look)
+    mid = (top + bottom) / 2
+    cx = indicator._CW / 2
+    gap = indicator._BUTTON_GAP
+    assert indicator.element_at(look, cx - gap, mid) == "mic"
+    assert indicator.element_at(look, cx, mid) == "keys"
+    assert indicator.element_at(look, cx + gap, mid) == "gear"
+    assert indicator.element_at(look, indicator._ORB_CX, indicator._ORB_CY) == "orb"  # click the orb to talk
+    assert indicator.element_at(look, 5, indicator._CH - 5) is None  # see-through: clicks pass through
 
 
-def test_box_goes_below_a_pill_at_the_top_and_stays_on_screen_at_the_edges():
-    x, y = indicator.box_position((5, 10), WORK)
-    assert y == 10 + indicator._PH + 8  # no room above: below
-    assert x == 0  # pushed back on screen, not hanging off the left edge
-    x, _ = indicator.box_position((1900, 980), WORK)
-    assert x == 1920 - indicator._BOX_W
+def test_typing_pill_offers_send_only_with_text():
+    empty = _look(indicator.Card(kind="input", text=""))
+    ready = _look(indicator.Card(kind="input", text="hello", caret=5))
+    left, top, right, bottom = indicator.pill_box(ready)
+    send = (right - 6 - indicator._SEND_R, (top + bottom) / 2)
+    assert indicator.element_at(ready, *send) == "send"
+    assert indicator.element_at(empty, *send) == "pill"
 
 
-def test_pill_draws_the_keyboard_button_and_its_hover():
-    plain, hover = indicator._render_pill(None), indicator._render_pill("keys")
-    assert plain.size == (indicator._PW, indicator._PH)
-    centre = (indicator._KEYS_X + 10, indicator._PH // 2 + 9)  # inside the hover disc, off the icon
-    assert plain.getpixel(centre) != hover.getpixel(centre)
+def test_typing_pill_draws_the_text_and_a_cyan_caret():
+    img = indicator.render_preview_image("idle", card=indicator.Card(kind="input", text="weather", caret=7))
+    arr = np.asarray(img).astype(int)
+    left, top, right, bottom = indicator.pill_box(_look(indicator.Card(kind="input", text="weather", caret=7)))
+    band = arr[int(top) + 4:int(bottom) - 4, int(left) + 10:int(right) - 40]
+    cyan = (band[..., 2] > 200) & (band[..., 1] > 170) & (band[..., 0] < 140)
+    dark_text = band[..., :3].sum(axis=2) < 200
+    assert cyan.any() and dark_text.any()  # the caret and the typed word, on light glass
 
 
-def test_pill_has_a_gear_button_that_opens_nothing_else():
-    # The gear is a real button again (not a right-click menu): clicking its
-    # centre must hit "gear", and the grip must stay a drag area.
-    mid = indicator._PH / 2
-    assert indicator.pill_button_at(indicator._GEAR_X, mid) == "gear"
-    assert indicator.pill_button_at(indicator._KEYS_X, mid) == "keys"
-    assert indicator.pill_button_at(indicator._MIC_X, mid) == "mic"
-    assert indicator.pill_button_at(indicator._GRIP_X, mid) is None
-    plain, hover = indicator._render_pill(None), indicator._render_pill("gear")
-    centre = (indicator._GEAR_X + 10, indicator._PH // 2 + 9)  # inside the hover disc, off the cog
-    assert plain.getpixel(centre) != hover.getpixel(centre)
-
-
-def test_typed_box_send_button_lights_accent_only_with_text():
-    idle, ready = indicator.render_box(False), indicator.render_box(True)
-    assert idle.size == (indicator._BOX_W, indicator._BOX_H)
-    # A point on the send disc, beside the arrow.
-    spot = (indicator._SEND_CX + 9, indicator._BOX_H // 2 + 6)
-    assert ready.getpixel(spot) == indicator.style.ACCENT
-    assert idle.getpixel(spot) != indicator.style.ACCENT
-    # The corners are the colour-key colour, so Windows makes them see-through.
-    assert idle.getpixel((0, 0)) == indicator._KEY
-
-
-# --- silent replies ----------------------------------------------------------------
-def test_caption_pieces_fit_two_lines_and_keep_every_word_in_order():
-    # The HUD shows up to two lines of text, so each piece must wrap into at most two.
-    text = ("The Nifty closed up 0.8 percent at a record high, led by banks and IT, while "
-            "midcaps lagged and the rupee was flat against the dollar. Crude slipped and gold "
-            "held steady ahead of the Fed meeting on Wednesday.")
-    pieces = indicator.caption_pieces(text)
-    assert len(pieces) >= 2
-    assert " ".join(pieces) == " ".join(text.split())
-    font = indicator._fonts()
-    assert all(len(indicator.wrap_lines(p, font, indicator._TEXT_W)) <= 2 for p in pieces)
-    assert indicator.caption_pieces("Done.") == ["Done."]
-    assert indicator.caption_pieces("   ") == []
-
-
+# --- text replies -------------------------------------------------------------------
 def test_reading_time_grows_with_the_words():
     assert audio.reading_seconds("Done.") < audio.reading_seconds("It is 26 degrees and cloudy in Bengaluru today.")
 
 
-def test_caption_speaker_shows_each_piece_on_the_hud_without_sound(monkeypatch):
-    shown = []
-    monkeypatch.setattr(audio, "reading_seconds", lambda text: 0.0)
-    monkeypatch.setattr(audio.indicator, "set_caption", shown.append)
+def test_text_reply_shows_the_whole_reply_without_sound_or_waiting(monkeypatch):
+    replies, states = [], []
+    monkeypatch.setattr(audio.indicator, "set_reply", replies.append)
+    monkeypatch.setattr(audio.indicator, "set_state", states.append)
+    monkeypatch.setattr(audio.indicator, "get_state", lambda: "thinking")
     monkeypatch.setattr(audio, "play", lambda *a, **k: (_ for _ in ()).throw(AssertionError("made a sound")))
-    speaker = audio.CaptionSpeaker()
-    speaker.say("First sentence.")
+    speaker = audio.TextReply()
+    speaker.say("Excalidraw's open.")
     speaker.say("  ")  # nothing to show
-    speaker.say("Second one.")
+    speaker.say("Want a diagram?")
+    started = time.monotonic()
     speaker.finish()
-    assert shown == ["First sentence.", "Second one."] and speaker.spoke
+    assert time.monotonic() - started < 0.05  # nothing to wait for: the overlay keeps it up
+    assert replies == ["Excalidraw's open.", "Excalidraw's open. Want a diagram?"] and speaker.spoke
+    assert states == ["replying", "replying"]
 
 
-def test_caption_speaker_drops_the_rest_after_stop(monkeypatch):
-    shown = []
-    monkeypatch.setattr(audio, "reading_seconds", lambda text: 5.0)  # would block if stop were ignored
-    monkeypatch.setattr(audio.indicator, "set_caption", shown.append)
-    speaker = audio.CaptionSpeaker()
+def test_text_reply_drops_words_after_stop(monkeypatch):
+    replies = []
+    monkeypatch.setattr(audio.indicator, "set_reply", replies.append)
+    monkeypatch.setattr(audio.indicator, "set_state", lambda s: None)
+    speaker = audio.TextReply()
     speaker.say("First.")
-    time.sleep(0.1)
     try:
         stop._flag.set()  # the brake, without running other modules' stop handlers
         speaker.say("Never shown.")
-        started = time.monotonic()
-        speaker.finish()
-        assert time.monotonic() - started < 1.0
     finally:
         stop.clear()
-    assert shown == ["First."]
+    assert replies == ["First."]
+
+
+def test_a_reply_stays_on_screen_until_read_then_goes():
+    now = time.monotonic()
+    snap = indicator.Snapshot("idle", "", "", "Excalidraw's open.", now + 2.0, None)
+    card = indicator.layout_card(snap, now)
+    assert card is not None and card.body == ("Excalidraw's open.",) and not card.stop
+    assert indicator.layout_card(snap, now + 2.1) is None  # read: the pill tucks back into the orb
 
 
 # --- typed text reaching the listener ---------------------------------------------

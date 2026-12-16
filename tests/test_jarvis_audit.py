@@ -197,100 +197,147 @@ def test_listener_wake_and_stop_patterns_and_pause():
     assert listener.is_paused() is False
 
 
-# --- 4. HUD / Indicator renderer tests ---------------------------------------
-def test_indicator_preview_renders_all_states_fast(tmp_path):
+# --- 4. The overlay (orb + frosted pill) -----------------------------------------
+def _snap(state, status="", caption="", reply=""):
     from jarvis.voice import indicator
 
-    # First verify headless preview rendering for all visual states.
-    states = [
-        ("listening", "Listening", "Listening...", 0.65, False),
-        ("thinking", "Searching Google", "You: Who won the last Formula 1 race?", 0.35, False),
-        ("speaking", "Speaking", "Bengaluru is 24 degrees and mostly clear today.", 0.80, False),
-        ("error", "Error", "Could not reach brain", 0.0, False),
-        ("stopped", "Stopped", "Stopped", 0.10, True),
-    ]
-    for st, lbl, cap, lvl, hov in states:
-        img = indicator.render_preview_image(st, status=lbl, caption=cap, level=lvl, hover_stop=hov)
-        assert img.size == (indicator._CW, indicator._CH)
-        assert img.mode == "RGBA"
-        arr = np.asarray(img)
-        cx = indicator._CW // 2
-        assert arr[int(indicator._ORB_CY), cx, 3] >= 240  # the orb is near-solid glass
-        # The pill is frosted glass: mostly opaque, never fully (unless text sits on that pixel).
-        pill_mid = int(indicator._PILL_TOP + indicator._H1 / 2)
-        assert arr[pill_mid, cx, 3] >= round(indicator._GLASS * 255) - 2
-        assert arr[0, 0, 3] == 0        # see-through outer corner
-        img.save(tmp_path / f"hud_{st}.png")
+    now = time.monotonic()
+    return indicator.Snapshot(state, status, caption, reply, now + 10, now - 1.4)
 
-    # Then time steady-state frames, reusing one renderer exactly as _run() does at 60 FPS.
-    renderer, reactor = indicator._Renderer(), indicator.Reactor()
-    rings, hot = indicator._PALETTE["speaking"]
-    lines = indicator.layout_text("speaking", "Speaking", "Bengaluru is 24 degrees and mostly clear today.", "")
-    look = indicator.settled_look("speaking", lines, renderer=renderer)
+
+def test_overlay_preview_renders_all_states_fast(tmp_path):
+    from jarvis.voice import indicator
+
+    states = [
+        ("listening", "Listening", "", "", 0.65),
+        ("thinking", "Searching the web", "Who won the last Formula 1 race?", "", 0.35),
+        ("speaking", "Speaking", "Bengaluru is 24 degrees and mostly clear today.", "", 0.80),
+        ("replying", "", "", "It's 24 degrees and clear in Bengaluru.", 0.0),
+        ("error", "Error", "Could not reach the model", "", 0.0),
+        ("stopped", "Stopped", "you took over (mouse moved)", "", 0.10),
+    ]
+    for st, status, caption, reply, level in states:
+        img = indicator.render_preview_image(st, status=status, caption=caption, reply=reply, level=level)
+        assert img.size == (indicator._CW, indicator._CH) and img.mode == "RGBA"
+        arr = np.asarray(img)
+        assert arr[int(indicator._ORB_CY), indicator._CW // 2, 3] >= 200  # the orb's body is near-solid
+        assert arr[indicator._CH - 1, 0, 3] == 0  # see-through outer corner: clicks pass through
+        img.save(tmp_path / f"overlay_{st}.png")
+
+    # Time steady frames, reusing one renderer exactly as _run() does at 60 fps:
+    # move the orb, paint it, compose the frame. The orb repaints every frame.
+    renderer, orb = indicator._Renderer(), indicator.Orb()
+    card = indicator.layout_card(_snap("thinking", "Opening excalidraw.com", "open excalidraw"), time.monotonic())
+    w, h = indicator.card_size(card)
+    look = indicator.Look(orb_r=indicator._R_ACTIVE, orb_look=indicator.ORB_LOOKS["thinking"], appear=1.0,
+                          pill_w=w, pill_h=h, card=card, stop=1.0)
     t0 = time.perf_counter()
     for _ in range(60):
-        # Everything one tick does: move the reactor, paint it, compose the frame.
-        reactor.advance(1 / 60, 0.6, "speaking")
-        field = indicator.paint_reactor(reactor, rings, hot, pulse=False)
-        frame = renderer.frame(field, look)
+        orb.advance(1 / 60, 0.6, "thinking")
+        frame = renderer.frame(indicator.paint_orb(orb, indicator._R_ACTIVE, indicator.ORB_LOOKS["thinking"]), look)
         assert frame.shape == (indicator._CH, indicator._CW, 4)
     per_frame_ms = (time.perf_counter() - t0) * 1000 / 60
-    # The first dot-scope HUD took about 7.5 ms a frame (AUDIT.md) because it
-    # repainted the whole window in numpy. Painting only the reactor must
-    # stay well under that; 4 ms leaves room for a slow machine.
-    assert per_frame_ms < 4.0
+    assert per_frame_ms < 6.0  # a 60 fps frame is 16.7 ms; leave most of it free
 
 
-def test_reactor_reacts_to_loudness_and_spins_by_state():
+def test_orb_ripples_with_loudness_and_swirls_by_state():
     from jarvis.voice import indicator
 
-    rings, hot = indicator._PALETTE["speaking"]
-    quiet, loud = indicator.Reactor(), indicator.Reactor()
-    for _ in range(40):
-        quiet.advance(1 / 40, 0.0, "speaking")
-        loud.advance(1 / 40, 0.9, "speaking")
-    # Loud audio lights more of the reactor (longer bars, bigger core).
-    lit = lambda r: int((indicator.paint_reactor(r, rings, hot, pulse=False).astype(int).sum(axis=2) > 200).sum())
-    assert lit(loud) > lit(quiet) * 1.3
-    # Thinking spins the arc ring faster than listening; stopped comes to rest.
-    spins = {}
+    look = indicator.ORB_LOOKS["speaking"]
+
+    def edge_spread(level):
+        """How uneven the orb's edge is: louder voice, deeper ripples."""
+        orb = indicator.Orb()
+        for _ in range(40):
+            orb.advance(1 / 40, level, "speaking")
+        alpha = indicator.paint_orb(orb, indicator._R_ACTIVE, look)[..., 3]
+        body = alpha > 0.5
+        radii = indicator._DIST[body & (indicator._DIST > indicator._R_ACTIVE * 0.8)]
+        return float(radii.max() - indicator._R_ACTIVE)
+
+    assert edge_spread(0.9) > edge_spread(0.0) + 1.0
+    swirls = {}
     for state in ("listening", "thinking", "stopped"):
-        r = indicator.Reactor()
+        orb = indicator.Orb()
         for _ in range(80):
-            r.advance(1 / 40, 0.0, state)
-        spins[state] = r.spin
-    assert spins["thinking"] > 3 * spins["listening"] > 0
-    assert spins["stopped"] == 0.0
+            orb.advance(1 / 40, 0.0, state)
+        swirls[state] = orb.swirl
+    assert swirls["thinking"] > 2 * swirls["listening"] > 0
+    assert swirls["stopped"] < 0.01
 
 
-def test_hud_text_says_one_thing_per_state():
-    from jarvis.voice import indicator, style
+def test_overlay_says_one_thing_per_row():
+    from jarvis.voice import indicator
 
-    # Speaking: the sentence only, no "Speaking" label repeating what the line shows.
-    lines = indicator.layout_text("speaking", "Speaking", "It is 24 degrees.", "")
-    assert [[t for t, _ in line] for line in lines] == [["It is 24 degrees."]]
-    # Thinking: what it is doing (accent capitals, a HUD readout) plus a muted
-    # timer, then what it heard, muted.
-    lines = indicator.layout_text("thinking", "Searching Google", "You: who won?", "1.4s")
-    assert lines[0] == [("Searching Google", style.ACCENT), ("  1.4s", style.MUTED)]
-    assert lines[1] == [("You: who won?", style.MUTED)]
+    now = time.monotonic()
+    # Speaking (voice mode): the sentence only.
+    card = indicator.layout_card(_snap("speaking", "Speaking", "It is 24 degrees."), now)
+    assert card.title == "" and card.body == ("It is 24 degrees.",)
+    # Thinking: the task with a timer, then what it heard, muted.
+    card = indicator.layout_card(_snap("thinking", "Searching the web", "who won?"), now)
+    assert card.title == "Searching the web" and card.timer.endswith("s")
+    assert card.body == ("who won?",) and card.body_muted and card.stop
+    # Thinking with a reply already written: the reply replaces your words.
+    card = indicator.layout_card(_snap("thinking", "Opening excalidraw.com", "open it", "On it."), now)
+    assert card.body == ("On it.",) and not card.body_muted
+    # Listening: your live words, or nothing but the title.
+    assert indicator.layout_card(_snap("listening", "Listening", "open spo"), now).body == ("open spo",)
+    assert indicator.layout_card(_snap("listening", "Listening", "Listening..."), now).body == ()
+    # Idle with nothing to read: no pill at all, just the orb.
+    assert indicator.layout_card(indicator.Snapshot("idle", "", "", "", 0.0, None), now) is None
 
 
 def test_long_spoken_sentence_pages_instead_of_cutting_off():
     from jarvis.voice import indicator
 
-    # Regression: the old HUD cut long captions to one line ending in "...".
     sentence = ("Max Verstappen won the Abu Dhabi Grand Prix on Sunday, his fourth win of the season, "
-                "finishing eleven seconds ahead of Lando Norris and Charles Leclerc in third place.")
-    all_lines = indicator.wrap_lines(sentence, indicator._fonts(), indicator._TEXT_W)
-    assert len(all_lines) > 2
-    first = indicator.layout_text("speaking", "", sentence, "", progress=0.0)
-    last = indicator.layout_text("speaking", "", sentence, "", progress=0.99)
-    shown_first = [line[0][0] for line in first]
-    shown_last = [line[0][0] for line in last]
-    assert shown_first == all_lines[:2] and shown_last != shown_first
-    assert shown_last[-1] == all_lines[-1]  # the end of the sentence is reached, uncut
-    assert not any(text.endswith("...") for text in shown_first + shown_last)
+                "finishing eleven seconds ahead of Lando Norris and Charles Leclerc in third place, "
+                "after a late safety car bunched the field up and he had to defend for ten laps.")
+    all_lines = indicator.wrap_lines(sentence, indicator._font("body"), indicator._TEXT_W)
+    assert len(all_lines) > 3
+    now = time.monotonic()
+    first = indicator.layout_card(_snap("speaking", "", sentence), now, progress=0.0).body
+    last = indicator.layout_card(_snap("speaking", "", sentence), now, progress=0.99).body
+    assert first == tuple(all_lines[:3]) and last != first
+    assert last[-1] == all_lines[-1]  # the end of the sentence is reached, uncut
+    assert not any(text.endswith("...") for text in first + last)
+
+
+def test_task_title_names_the_target():
+    from jarvis import brain
+
+    assert brain.task_title("open_website", '{"url": "https://www.excalidraw.com/"}') == "Opening excalidraw.com"
+    assert brain.task_title("open_app", '{"name": "Spotify"}') == "Opening Spotify"
+    assert brain.task_title("click", '{"target": "Save button"}') == "Clicking Save button"
+    assert brain.task_title("look_at_screen", "{}") == "Reading screen"
+    assert brain.task_title("open_app", "not json") == "Opening app"
+
+
+def test_text_mode_prompt_asks_for_glanceable_replies():
+    from jarvis import brain
+
+    text_rules = brain._system_message(spoken=False)["content"]
+    spoken_rules = brain._system_message(spoken=True)["content"]
+    assert "under 20 words" in text_rules and "SPOKEN" not in text_rules
+    assert "SPOKEN" in spoken_rules and "under 20 words" not in spoken_rules
+
+
+def test_text_mode_skips_the_spoken_filler():
+    from unittest.mock import patch
+
+    from jarvis import brain
+
+    round1 = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "1", "type": "function", "function": {"name": "web_search", "arguments": '{"query":"a"}'}}]}
+    round2 = {"role": "assistant", "content": "Done."}
+    shown = []
+    with (
+        patch.object(brain, "_stream_round", side_effect=[round1, round2]),
+        patch.dict(brain.TOOL_FUNCTIONS, {"web_search": lambda **_: "s"}),
+    ):
+        brain.ask("search", session_id="text-filler", on_sentence=shown.append, spoken=False)
+    assert "One moment, checking." not in shown  # the overlay shows "Searching a" instead
+    brain.forget("text-filler")
 
 
 # --- 5. Desktop, Spreadsheet, Reminders, Info, Web, Browse tests --------------

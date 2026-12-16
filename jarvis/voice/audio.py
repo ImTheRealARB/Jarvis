@@ -26,9 +26,10 @@ if config.TTS_DEVICE == "cuda":
     add_cuda_dlls()  # before onnxruntime loads, so it can find the CUDA DLLs
 
 import numpy as np  # noqa: E402
-import onnxruntime as ort  # noqa: E402
 import sounddevice as sd  # noqa: E402
-from kokoro_onnx import Kokoro  # noqa: E402
+# onnxruntime and kokoro_onnx (the voice) are imported inside _get_kokoro:
+# with spoken replies off they are never needed, and importing them costs
+# startup time.
 
 from jarvis import stop  # noqa: E402
 from jarvis.voice import indicator  # noqa: E402
@@ -180,10 +181,10 @@ def reset_devices() -> None:
 _MODEL_DIR = config.PROJECT_ROOT / "models"
 _MODEL, _VOICES = _MODEL_DIR / "kokoro-v1.0.onnx", _MODEL_DIR / "voices-v1.0.bin"
 _LANG = "en-gb" if config.TTS_VOICE.startswith("b") else "en-us"
-_kokoro: Kokoro | None = None
+_kokoro = None  # the loaded voice (kokoro_onnx.Kokoro), once loaded
 
 
-def _get_kokoro() -> Kokoro:
+def _get_kokoro():
     """
     Load Kokoro once (thread-safe), failing loudly if files or CUDA are missing.
 
@@ -197,6 +198,9 @@ def _get_kokoro() -> Kokoro:
     with _init_lock:
         if _kokoro is not None:
             return _kokoro
+        import onnxruntime as ort
+        from kokoro_onnx import Kokoro
+
         for _file in (_MODEL, _VOICES):
             if not _file.exists():
                 raise RuntimeError(f"Voice model missing: {_file}. See README step 2.")
@@ -424,49 +428,34 @@ class SentenceSpeaker:
             raise self._error
 
 
-def reading_seconds(text: str) -> float:
-    """
-    How long to leave a piece of a silent reply on the HUD: a moment to
-    notice it plus about 220 words a minute (a comfortable reading pace).
-    """
-    return 1.0 + 0.27 * len(text.split())
+# How long a text reply stays readable; lives with the overlay that shows it.
+reading_seconds = indicator.reading_seconds
 
 
-class CaptionSpeaker:
+class TextReply:
     """
-    The silent stand-in for SentenceSpeaker (same say() and finish()), for
-    typed requests with JARVIS_QUIET_WHEN_TYPED on: each sentence appears on
-    the HUD caption, split into pieces that fit the line, each held for its
-    reading time. Holding it is what keeps the HUD up long enough to read;
-    the brain keeps writing meanwhile, exactly as it does while Jarvis talks.
-    """
+    The silent stand-in for SentenceSpeaker (same say() and finish()): the
+    reply appears as text under the orb, word for word as the model writes
+    it. Used whenever replies are not spoken (JARVIS_VOICE_REPLIES off, or a
+    typed request with JARVIS_QUIET_WHEN_TYPED on).
 
-    _DONE = None  # sentinel: "no more sentences"
+    Why finish() doesn't wait: nothing is playing. The overlay itself keeps
+    the reply on screen for its reading time after the conversation ends
+    (indicator.set_reply), so Jarvis is ready for your next request at once.
+    """
 
     def __init__(self) -> None:
-        self._text: queue.Queue = queue.Queue()
         self.spoke = False
-        self._shower = threading.Thread(target=self._show, daemon=True, name="caption-speaker")
-        self._shower.start()
+        self._parts: list[str] = []
 
     def say(self, sentence: str) -> None:
-        if sentence.strip():
-            self.spoke = True
-            self._text.put(sentence)
-
-    def _show(self) -> None:
-        while (sentence := self._text.get()) is not self._DONE:
-            for piece in indicator.caption_pieces(sentence):
-                if stop.requested():
-                    break  # drop the rest after Stop, like the voice does
-                indicator.set_state("speaking")
-                indicator.set_status("Reply")
-                indicator.set_caption(piece)
-                until = time.monotonic() + reading_seconds(piece)
-                while time.monotonic() < until and not stop.requested():
-                    time.sleep(0.05)
+        if not sentence.strip() or stop.requested():
+            return
+        self.spoke = True
+        self._parts.append(sentence.strip())
+        indicator.set_reply(" ".join(self._parts))
+        if indicator.get_state() not in ("error", "stopped"):
+            indicator.set_state("replying")
 
     def finish(self) -> None:
-        """Wait until everything said so far has been shown."""
-        self._text.put(self._DONE)
-        self._shower.join()
+        """Nothing to wait for: the text is already on screen."""

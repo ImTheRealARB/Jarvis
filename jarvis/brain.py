@@ -20,23 +20,23 @@ import threading
 import time
 import uuid
 from datetime import datetime
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from jarvis import config, narrate, stop
 from jarvis.llm import client as _client
 from jarvis.tools import load_tools
 from jarvis.tools.screen import forget_press_capture, front_window_title
-from jarvis.voice import takeover
+from jarvis.voice import jarvis_cursor, takeover
 
-SYSTEM_PROMPT = """You are Jarvis, {owner}'s personal voice assistant: sharp, warm, a little witty, like Tony Stark's Jarvis.
+SYSTEM_PROMPT = """You are Jarvis, {owner}'s personal assistant: sharp, warm, a little witty, like Tony Stark's Jarvis.
 {owner} lives in {city}, {country}. Right now it is {now}.
 
-How to talk: your replies are SPOKEN. Keep them under 40 words, in plain sentences. No lists, markdown, emoji or URLs. Say numbers the way a person would. Don't repeat the question back.
+{reply_rules}
 
 How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Understand casual, Indian-English, half-finished commands ("volume thoda kam karo", "play something chill", "wake me at 7"). If the meaning is clear enough, act; ask a short question only if you truly can't tell.
 - Do the whole task yourself with your tools, end to end, and take the obvious next step without asking (built a sheet? open it). Ask first only when a wrong guess would be costly: sending, deleting, buying, or overwriting their work.
-- When a task takes more than one step, say one short line first ("On it, building that now.") in the same message as your first tool calls, so {owner} isn't left in silence.
 - Use tools whenever they help. Each round trip costs the user seconds of waiting, so when you need several tools, request them ALL in the same step (independent read-only tools run in parallel; sequential ones run in order); only wait for a result when the next call depends on it.
 - Never claim you did something you haven't confirmed. `open_app`, `open_website`, and `build_spreadsheet` already verify their own results—do NOT waste time calling `look_at_screen` after them unless something failed or {owner} asked what's on screen. DO call `look_at_screen` after `desktop` clicks or complex `type_text` steps to verify.
 - For fast keyboard shortcuts (save `ctrl+s`, switch window `alt+tab`, `enter`, `escape`, `ctrl+w`), use `press_keys` instead of slow `desktop` clicks.
@@ -54,7 +54,26 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Speech-to-text mishears words: read the request generously ("surround reads" in a scrolling request is probably "Instagram Reels"). If you can make a sensible guess, act on it instead of asking.
 - Email, calendar and Drive: use ask_my_accounts, ONLY for those (it is slow, 25+ seconds). You can read and draft, never send. Tell the user a draft is in Gmail.
 - You already know the date and time (above); don't call get_time for {owner}'s local time.
+- Drawing: you can't draw with the mouse in any app (Excalidraw, Paint, Figma). Never pretend you did. For a diagram, write it as a Mermaid flowchart, copy it with copy_to_clipboard, and tell {owner} to paste it into Excalidraw's More tools > Mermaid to Excalidraw.
 - Memory: use what you know about {owner} (below) naturally, without reciting it. When {owner} says "remember...", or shares a lasting preference, save it with the remember tool."""
+
+# How to reply depends on whether the reply is spoken or shown as text under
+# the orb (JARVIS_VOICE_REPLIES). Text is read at a glance while you keep
+# working, like Skydive, so it is much shorter, and the overlay already shows
+# each step ("Opening excalidraw.com"), so the model doesn't announce them.
+_SPOKEN_RULES = (
+    "How to talk: your replies are SPOKEN. Keep them under 40 words, in plain sentences. No lists, markdown, "
+    "emoji or URLs. Say numbers the way a person would. Don't repeat the question back. When a task takes more "
+    "than one step, say one short line first (\"On it, building that now.\") in the same message as your first "
+    "tool calls, so {owner} isn't left in silence."
+)
+_TEXT_RULES = (
+    "How to reply: your replies appear as text in a small overlay at the top of {owner}'s screen, read at a "
+    "glance while they keep working. One short sentence, under 20 words; up to 60 words only when {owner} asks "
+    "you to explain something or asks for details. No markdown, lists or emoji. After doing something, confirm "
+    "in a few words (\"Excalidraw's open.\"). Don't announce what you're about to do: the overlay already shows "
+    "each step as it happens. Don't repeat the question back."
+)
 
 # Safety limit: stops a confused model from calling tools forever.
 # Desktop tasks need several rounds (snapshot, click, snapshot...).
@@ -158,14 +177,53 @@ _TOOL_LABELS = {
     "spotify_play_liked": "Playing Liked Songs",
 }
 
+def task_title(name: str, arguments: str) -> str:
+    """
+    The overlay's title while a tool runs: what Jarvis is doing, with its
+    target where that helps ("Opening excalidraw.com", "Clicking Save"),
+    like Skydive's task line. Built from the tool call itself, so it costs
+    no extra model call.
+    """
+    try:
+        args = json.loads(arguments or "{}")
+    except json.JSONDecodeError:
+        args = {}
+    if not isinstance(args, dict):
+        args = {}
+
+    def short(value, limit: int = 36) -> str:
+        text = " ".join(str(value).split())
+        return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+    if name == "open_website" and args.get("url"):
+        url = str(args["url"])
+        host = urlparse(url if "://" in url else "https://" + url).netloc.removeprefix("www.")
+        return f"Opening {host}" if host else "Opening site"
+    if name == "open_app" and args.get("name"):
+        return f"Opening {short(args['name'])}"
+    if name == "click" and args.get("target"):
+        return f"Clicking {short(args['target'])}"
+    if name == "point_at" and args.get("target"):
+        return f"Finding {short(args['target'])}"
+    if name == "press_keys" and args.get("keys"):
+        return f"Pressing {short(args['keys'], 24)}"
+    if name == "spotify_play" and args.get("query"):
+        return f"Playing {short(args['query'])}"
+    if name == "web_search" and args.get("query"):
+        return f"Searching {short(args['query'], 30)}"
+    return _TOOL_LABELS.get(name, f"Running {name}")
+
+
 # session_id -> list of messages so far, protected by _conv_lock
 _conversations: dict[str, list] = {}
 _conv_lock = threading.Lock()
 
 
-def _system_message() -> dict:
+def _system_message(spoken: bool = True) -> dict:
     now = datetime.now(ZoneInfo(config.TIMEZONE)).strftime("%A %d %B %Y, %I:%M %p")
-    content = SYSTEM_PROMPT.format(owner=config.OWNER_NAME, city=config.CITY, country=config.COUNTRY, now=now)
+    rules = (_SPOKEN_RULES if spoken else _TEXT_RULES).format(owner=config.OWNER_NAME)
+    content = SYSTEM_PROMPT.format(owner=config.OWNER_NAME, city=config.CITY, country=config.COUNTRY, now=now,
+                                   reply_rules=rules)
     # Cheap context on every request: the title of the window he's looking
     # at (a few words of text, not a screenshot), so "close this" or
     # "what's this" can be understood without a 2-second look_at_screen.
@@ -391,6 +449,10 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> 
     )
     if stream is None:
         return None  # Stop pressed while waiting for the model to start answering
+    # When the server answered (HTTP headers in, retries included) and when the
+    # first word or tool call arrived. Logged below to tell a slow server
+    # start (time to first byte) from a long reply.
+    first_byte, first_token = time.monotonic() - started, None
     text, reasoning, pending = "", "", ""
     calls: dict[int, dict] = {}  # tool calls arrive in pieces, keyed by index
     try:
@@ -402,6 +464,8 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> 
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
+            if first_token is None and (delta.content or delta.tool_calls):
+                first_token = time.monotonic() - started
             # DeepSeek "thinks" first. Its thinking must be sent back with the
             # tool results, or the API complains, so we keep it.
             reasoning += (delta.model_extra or {}).get("reasoning_content") or ""
@@ -433,7 +497,8 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> 
     if on_sentence and pending.strip():
         on_sentence(pending.strip())  # the last sentence has no trailing space
     # One line per model call in data/jarvis.log, to see where time goes.
-    print(f"[timing] model round {time.monotonic() - started:.1f}s")
+    token = f", first token {first_token:.1f}s" if first_token is not None else ""
+    print(f"[timing] model round {time.monotonic() - started:.1f}s (server answered {first_byte:.1f}s{token})")
 
     message: dict = {"role": "assistant", "content": text}
     if reasoning:
@@ -446,21 +511,25 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> 
     return message
 
 
-def _set_hud(status: str | None = None, caption: str | None = None) -> None:
-    """Update the HUD telemetry without failing if running headless (e.g. chat.py)."""
+def _set_hud(status: str | None = None, caption: str | None = None, state: str | None = None) -> None:
+    """Update the overlay without failing if running headless (e.g. chat.py)."""
     from jarvis.voice import indicator
 
+    if state is not None:
+        indicator.set_state(state)
     if status is not None:
         indicator.set_status(status)
     if caption is not None:
         indicator.set_caption(caption)
 
 
-def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
+def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool = True) -> str:
     """
     Answer one request. Returns the full reply text.
     on_sentence: optional function called with each sentence as soon as it
-    is ready (the voice loop passes audio's speaker here; chat.py doesn't).
+    is ready (the voice loop passes the speaker or the text reply here; chat.py doesn't).
+    spoken: the reply is spoken (True) or shown as text under the orb (False);
+    this picks the reply rules in the system prompt.
     """
     session_id = session_id or str(uuid.uuid4())
     with _conv_lock:
@@ -471,9 +540,9 @@ def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
             while len(_conversations) >= _MAX_SESSIONS:
                 oldest = next(iter(_conversations))
                 _conversations.pop(oldest, None)
-            messages = [_system_message()]
+            messages = [_system_message(spoken)]
             _conversations[session_id] = messages
-        messages[0] = _system_message()  # refresh the clock + front window every turn
+        messages[0] = _system_message(spoken)  # refresh the clock + front window every turn
         _trim_history(messages)
         rollback_to = len(messages)
         messages.append({"role": "user", "content": text})
@@ -484,7 +553,7 @@ def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
     # has no HUD to say why it stopped.
     guard = takeover.Guard() if on_sentence else None
     if on_sentence:
-        _set_hud(status="Thinking", caption=f"You: {text}")
+        _set_hud(status="Thinking", caption=text)
         speak = on_sentence
 
         def on_sentence(sentence: str) -> None:
@@ -514,7 +583,7 @@ def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
 
             calls = reply["tool_calls"]
             announced_wait = False
-            if on_sentence and not reply["content"].strip():
+            if on_sentence and spoken and not reply["content"].strip():
                 if any(c["function"]["name"] in _SLOW_TOOLS for c in calls):
                     on_sentence("One moment, checking.")
                     announced_wait = True
@@ -526,7 +595,7 @@ def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
                 names = ", ".join(c["function"]["name"] for c in calls)
                 print(f"[jarvis] parallel tools: {names}")
                 if on_sentence:
-                    _set_hud(status="Fetching data")
+                    _set_hud(status="Fetching data", state="thinking")
                 results, stopped = _run_tools_parallel(calls)
                 for call, result in zip(calls, results):
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
@@ -543,15 +612,16 @@ def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": _STOPPED})
                     results.append(_STOPPED)
                     continue
-                if on_sentence and name in _SLOW_TOOLS and not reply["content"].strip() and not announced_wait:
+                if on_sentence and spoken and name in _SLOW_TOOLS and not reply["content"].strip() and not announced_wait:
                     on_sentence("One moment, checking.")
                     announced_wait = True
                 if on_sentence:
-                    _set_hud(status=_TOOL_LABELS.get(name, f"Running {name}"))
+                    _set_hud(status=task_title(name, arguments), state="thinking")
                 print(f"[jarvis] tool call: {name}({arguments})")
                 acting = guard is not None and name in takeover.ACTING_TOOLS
                 if acting:
                     guard.pause()  # Jarvis's own cursor moves during the action must not count as yours
+                    jarvis_cursor.claim()  # your pointer turns cyan: Jarvis has the mouse and keys
                 started = time.monotonic()
                 result = _run_tool(name, arguments)
                 print(f"[timing] tool {name} {time.monotonic() - started:.1f}s")
@@ -566,15 +636,15 @@ def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
                 # Quick command done: say its confirmation ourselves instead of
                 # a second model round. If the model already said something
                 # while calling the tools, that stands as the answer.
-                spoken = reply["content"].strip()
-                if not spoken:
-                    spoken = line
+                said = reply["content"].strip()
+                if not said:
+                    said = line
                     if on_sentence:
                         on_sentence(line)
                 # Record the answer so the conversation reads normally next turn.
-                messages.append({"role": "assistant", "content": spoken})
+                messages.append({"role": "assistant", "content": said})
                 print("[jarvis] quick command: no second round")
-                return spoken
+                return said
 
         return "Sorry, I got stuck doing that. Try asking differently."
     except Exception:
@@ -583,6 +653,7 @@ def ask(text: str, session_id: str | None = None, on_sentence=None) -> str:
         del messages[rollback_to:]
         raise
     finally:
+        jarvis_cursor.release()  # your pointer goes back to normal, whatever happened
         narrate.use(None)  # outside a request, tools must not speak with a stale speaker
         if guard is not None:
             guard.disarm()
@@ -606,7 +677,8 @@ def warm_up() -> None:
         try:
             _client.chat.completions.create(
                 model=config.JARVIS_MODEL,
-                messages=[_system_message(), {"role": "user", "content": "OK"}],
+                # The same reply rules real requests use, so the warmed prompt cache matches.
+                messages=[_system_message(config.VOICE_REPLIES), {"role": "user", "content": "OK"}],
                 tools=TOOLS,
                 max_tokens=4,
                 extra_headers={"x-opencode-session": "warm-up"},

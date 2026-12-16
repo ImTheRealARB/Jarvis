@@ -5,7 +5,7 @@
 <h1 align="center">Jarvis</h1>
 
 <p align="center">
-  A voice assistant for your Windows laptop: hold a key, ask, and it answers out loud.
+  A voice assistant for your Windows laptop: hold a key and ask, or tap a key and type, and it does the task.
 </p>
 
 <p align="center">
@@ -15,12 +15,12 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/jarvis-listening.png" alt="Jarvis HUD while listening: the reactor rings pulse white with your voice beside your words as you say them" width="536"><br>
-  <img src="docs/screenshots/jarvis-thinking.png" alt="Jarvis HUD while working: the cyan reactor spins fast beside the current step and a timer" width="536"><br>
-  <img src="docs/screenshots/jarvis-speaking.png" alt="Jarvis HUD while speaking the answer" width="536">
+  <img src="docs/screenshots/jarvis-listening.png" alt="The Jarvis orb while listening, with your words in a card below it as you say them" width="640"><br>
+  <img src="docs/screenshots/jarvis-thinking.png" alt="The orb while working, with the current step and a timer" width="640"><br>
+  <img src="docs/screenshots/jarvis-reply.png" alt="The orb with the reply shown as text" width="640">
 </p>
 
-You hold a key (or click the pill near the taskbar, or turn on the "Jarvis" wake word), Jarvis turns speech into text with Whisper, lets a tool-calling language model do the task, and speaks the answer with Kokoro. Speech recognition and voice run on your machine, and with the wake word off the microphone is closed while Jarvis is idle; only the text request goes to the model. Out of the box it handles timers, reminders, notes, weather, news, market quotes, volume, brightness, media keys, "what's on my screen?" and "where's the save button?" (a cyan reticle flies to it). "How do I insert a table?" starts guide mode: the cursor points at each step, Jarvis says one short line, and waits for your own click before the next. "Highlight the plus and equals buttons" draws cyan outlines, arrows or numbered steps on screen that fade when you click. Can't talk? The pill's keyboard button opens a text box: type, press Enter, and the reply is spoken, or only shown on screen with `JARVIS_QUIET_WHEN_TYPED=true`. With app control on, "click Save" presses it, and the cursor shows what Jarvis clicks or types into; clicks that would send, buy, pay, delete, post or submit wait for your yes, and touching your own mouse or keyboard between its steps stops it, so it never fights you for the computer. Optional integrations add Spotify, Obsidian memory, app and browser control, and Gmail, Calendar and Drive through Claude Code.
+You hold a key and talk, or tap another and type (or click the orb at the top of the screen, or turn on the "Jarvis" wake word). Jarvis turns speech into text with Whisper, lets a tool-calling language model do the task, and shows the answer as text under the orb. It can also speak its answers with Kokoro if you switch that on. Speech recognition and voice run on your machine, and with the wake word off the microphone is closed while Jarvis is idle; only the text request goes to the model. Out of the box it handles timers, reminders, notes, weather, news, market quotes, volume, brightness, media keys, "what's on my screen?" and "where's the save button?" (a cyan reticle flies to it). "How do I insert a table?" starts guide mode: the cursor points at each step, Jarvis gives one short line, and waits for your own click before the next. "Highlight the plus and equals buttons" draws cyan outlines, arrows or numbered steps on screen that fade when you click. Asked for a diagram, it writes one as Mermaid text and puts it on your clipboard, ready for Excalidraw's "Mermaid to Excalidraw" import. With app control on, "click Save" presses it, and your pointer turns cyan while Jarvis is using it; clicks that would send, buy, pay, delete, post or submit wait for your yes, and touching your own mouse or keyboard between its steps stops it, so it never fights you for the computer. Optional integrations add Spotify, Obsidian memory, app and browser control, and Gmail, Calendar and Drive through Claude Code.
 
 ## Installation
 
@@ -35,7 +35,7 @@ pip install -r requirements.txt
 copy .env.example .env      # then set OPENCODE_GO_API_KEY and JARVIS_OWNER_NAME in .env
 ```
 
-Download the two Kokoro voice files (about 340 MB) into `models\`:
+Only if you want spoken replies (off by default), download the two Kokoro voice files (about 340 MB) into `models\`:
 
 ```powershell
 New-Item -ItemType Directory -Force models
@@ -54,14 +54,20 @@ python main.py                  # voice assistant, tray icon and reminders
 python main.py --no-voice       # reminders only, no microphone
 ```
 
-Wait for `[voice] ready`, then hold **Right Alt**, ask "what's the weather?", and let go. Double-tap Right Alt to talk hands-free until you tap again; tap it, or press Esc twice, while Jarvis is busy to stop it. Your words appear on the HUD as you speak, and if you pause before letting go, the answer starts about 0.4 s sooner. You can also click the mic on the pill near the taskbar (its keyboard button opens a text box, its gear opens Settings), or left-click the tray icon. The pill only shows while Jarvis is idle; turn it off in Settings > App. Follow-ups within about 4 seconds need no key. Prefer a wake word? Set `JARVIS_WAKE_WORD=true` and say "Jarvis, what's the weather?". Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`.
+Wait for `[voice] ready`, then:
+
+- **Talk:** hold **Right Alt**, ask "what's the weather?", and let go. Double-tap it to talk hands-free until you tap again.
+- **Type:** tap **Right Ctrl**, type, and press Enter.
+- **Stop:** tap Right Alt, or press Esc twice, while Jarvis is busy.
+
+Both keys can be changed in Settings > Activation: click the key, then press the one you want. Replies are text; for spoken ones, turn on Settings > Voice > "Speak replies out loud". Your words appear under the orb as you speak. You can also hover the orb for its mic, keyboard and Settings buttons, or left-click the tray icon. To hide the orb while Jarvis is idle, use Settings > App. Follow-ups within about 4 seconds need no key. Prefer a wake word? Set `JARVIS_WAKE_WORD=true` and say "Jarvis, what's the weather?". Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`.
 
 To start Jarvis at login (hidden, restarted if it crashes), run `powershell -ExecutionPolicy Bypass -File install_startup.ps1`; run it again to remove it.
 
 <details>
 <summary><b>Configuration</b></summary>
 
-Settings live in `.env`; only the key and your name are required. To change them without editing the file, click the gear on the pill, or right-click the tray icon and choose **Settings...**, or say "open settings" (or run `python -m jarvis.settings`). Changes apply after the window's **Restart Jarvis** button. [`.env.example`](.env.example) lists all of them.
+Settings live in `.env`; only the key and your name are required. To change them without editing the file, hover the orb and click the gear, or right-click the tray icon and choose **Settings...**, or say "open settings" (or run `python -m jarvis.settings`). Changes apply after you restart Jarvis from that window. [`.env.example`](.env.example) lists all of them.
 
 | Name | Default | What it does |
 |---|---|---|
@@ -69,6 +75,9 @@ Settings live in `.env`; only the key and your name are required. To change them
 | `JARVIS_OWNER_NAME` | required | Your first name; Jarvis calls you by it |
 | `OPENCODE_GO_BASE_URL` | OpenCode Go | Any OpenAI-compatible endpoint |
 | `JARVIS_MODEL` | `muse-ember-1.1-free` | The model that plans and calls tools |
+| `JARVIS_HOTKEY` | `right_alt` | Hold to talk |
+| `JARVIS_TYPE_HOTKEY` | `right_ctrl` | Tap to type |
+| `JARVIS_VOICE_REPLIES` | `false` | Speak replies out loud instead of showing text |
 | `JARVIS_TTS_VOICE` | `bm_george` | Kokoro voice (`bm_daniel`, `bf_emma`, ...) |
 | `JARVIS_WHISPER_DEVICE`, `JARVIS_TTS_DEVICE` | `cuda` | `cpu` without an NVIDIA GPU |
 | `JARVIS_MIC_DEVICE` | system default | Part of a microphone's name |
@@ -120,4 +129,4 @@ $env:OPENCODE_GO_API_KEY = "test"; $env:JARVIS_OWNER_NAME = "Test"; python -m py
 
 ## License
 
-[MIT](LICENSE). The HUD's microphone auto-level (`_AutoLevel` in `jarvis/voice/indicator.py`) is a port from [Hex](https://github.com/anomalyco/hex) (MIT, Copyright (c) 2026 Christopher Langton); until 2026-12-16 the HUD also used Hex's "dot scope" waveform, since replaced by the reactor. The HUD's look is an original design in the spirit of film-style AI heads-up displays; it uses no studio artwork. The pointing cursor borrows two ideas, written fresh for Jarvis: a cursor that flies to what the model points at, from [Clicky](https://github.com/farzaa/clicky) (MIT), and reading the front window's controls as a numbered list, from [Nus Companion](https://github.com/potlakai/nus-companion) (Apache-2.0). The Kokoro, Whisper and openWakeWord models are downloaded from their own sources and keep their own licences. Built on [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and [openWakeWord](https://github.com/dscripka/openWakeWord).
+[MIT](LICENSE). The HUD's microphone auto-level (`_AutoLevel` in `jarvis/voice/indicator.py`) is a port from [Hex](https://github.com/anomalyco/hex) (MIT, Copyright (c) 2026 Christopher Langton); until 2026-12-16 the HUD also used Hex's "dot scope" waveform. The overlay's layout (one orb with a card under it) is modelled on OpenAI's Skydive; the Jarvis mark and all drawing code are original, and it uses no OpenAI or studio artwork. The pointing cursor borrows two ideas, written fresh for Jarvis: a cursor that flies to what the model points at, from [Clicky](https://github.com/farzaa/clicky) (MIT), and reading the front window's controls as a numbered list, from [Nus Companion](https://github.com/potlakai/nus-companion) (Apache-2.0). The Kokoro, Whisper and openWakeWord models are downloaded from their own sources and keep their own licences. Built on [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and [openWakeWord](https://github.com/dscripka/openWakeWord).

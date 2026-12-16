@@ -1,34 +1,41 @@
 """
-indicator.py: Jarvis's on-screen HUD plate, the idle pill and the typed-input box.
+indicator.py: Jarvis's on-screen overlay. ONE element, top centre of the screen.
 
-The HUD (Reactor design, 2026-12-16, which replaced the Amber hand design of
-2026-12-10; colours in style.py):
-- A 536 px ink plate with cut corners above the taskbar while Jarvis is busy:
-  the reactor, a small cluster of turning rings (white = your voice,
-  cyan = Jarvis), and at most two lines of text that say the one thing that
-  matters in that state (see layout_text).
-- Drawn with Pillow and numpy: the plate, Stop button and text are drawn
-  once and cached; each frame paints only the 56 px reactor, then shows it via
-  ImageTk.PhotoImage on a borderless tkinter window with colour-key
-  transparency (#010203).
-- Hidden from screenshots (WDA_EXCLUDEFROMCAPTURE) and non-activating
-  (WS_EX_NOACTIVATE), so it never steals focus or photobombs look_at_screen.
-- Interactive: click the diamond Stop button to halt Jarvis, drag anywhere else
-  to reposition, double-click to re-center above the active monitor's taskbar.
+The look (Orb design, 2026-12-16, modelled on how OpenAI's Skydive overlay
+behaves; watched 2026-12-16. Nothing of OpenAI's is copied: the mark in the
+orb is Jarvis's own dial, the colours are Jarvis's cyan):
 
-The pill: while Jarvis is idle (and the HUD is hidden) a small plate sits
-near the taskbar. Click its mic to talk (or to stop Jarvis if it is busy),
-its keyboard to type a request, its gear for Settings; drag its grip
-(or anywhere that is not a button) to move it. Its position is saved in data/pill.json.
-It lives in this same window thread as a second (Toplevel) window.
-JARVIS_PILL=false turns it off (the hotkey, wake word and tray still work).
+                 ( glowing orb )          <- a soft, rippling blob of light
+         [ Opening excalidraw.com  (■) ]  <- a frosted pill: what Jarvis is doing
+         [ Excalidraw's open.           ]    and, below it, Jarvis's text reply
 
-The text box (phase 7): the keyboard button opens a one-line ink plate
-just above the pill (render_box). Unlike the pill and the HUD it must take
-keyboard focus (you type into it), so it is a normal activating window; it
-is still hidden from screenshots. Enter or the send button sends, Esc or
-clicking elsewhere closes it. The talk hotkey keeps meaning voice: if a
-voice request starts, the box closes.
+- The ORB carries the state without words: small and pale at rest; pale and
+  rippling with your voice while listening (it lights up as you speak);
+  vivid cyan, swirling, glowing and glimmering while Jarvis thinks or acts;
+  red on an error, grey when stopped.
+- The PILL carries the words: a short task title (the tool label, with its
+  target: "Opening excalidraw.com"), a timer, and Jarvis's reply as text.
+  Replies stay on screen long enough to read, then the pill tucks back into
+  the orb. Click a reply to dismiss it.
+- At rest only the small orb shows. Hover it and the pill offers three
+  buttons: talk (mic), type (keyboard) and Settings (gear). Typing happens
+  inside the same pill: no separate box. Click the orb itself to talk (or to
+  stop Jarvis while it is busy). Drag the orb to move it; the place is saved
+  in data/orb.json (Settings > "Overlay position" resets it).
+
+Why it looks like glass: the window is drawn with per-pixel transparency
+(UpdateLayeredWindow), and the pill's glass is a blurred copy of the screen
+behind it (captured a few times a second), tinted light or dark to match what
+is behind (light glass over light pages, dark glass over dark apps), so it
+reads like frosted glass instead of a flat sticker.
+Why it moves smoothly: every size and fade is a spring (see Spring), so a
+change mid-animation bends the motion instead of jumping.
+
+The window is non-activating (never steals focus from your work) and hidden
+from screenshots (WDA_EXCLUDEFROMCAPTURE), so look_at_screen and the glass
+capture never see it. Typing needs keyboard focus, so a tiny, invisible text
+field window takes the keys while the pill is in typing mode, and the pill
+draws what is in it.
 """
 
 import ctypes
@@ -36,49 +43,55 @@ from ctypes import wintypes
 import functools
 import json
 import math
-import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from jarvis import stop
-from jarvis.voice import style
 
 TAU = 2 * math.pi
 
-# --- shared state written by voice/brain threads, read by the HUD thread ---
+# --- shared state written by voice/brain threads, read by the overlay thread ---
 _state_lock = threading.Lock()
-state = "idle"  # idle | listening | thinking | speaking | stopped | error
-_status_text = ""  # e.g. "Searching Google", "Building sheet"
-_caption_text = ""  # live user transcript or Jarvis sentence
+state = "idle"  # idle | listening | thinking | speaking | replying | stopped | error
+_status_text = ""  # the task title, e.g. "Opening excalidraw.com"
+_caption_text = ""  # your live words while listening / the request while thinking / the spoken sentence
+_reply_text = ""  # Jarvis's text reply (text mode), kept on screen until read
+_reply_until = 0.0  # monotonic time until which an idle overlay keeps showing the reply
 _thinking_started: float | None = None
 mic_rms = 0.0  # loudness of the latest microphone chunk, 0..1 of full scale
 _speech: tuple[float, np.ndarray, float] | None = None
-# What clicking the pill's mic does (set by main.py; the listener decides
-# whether that means "listen" or "stop").
-_talk_handler = None
-# What pressing Enter in the pill's text box does with the text (set by main.py).
-_type_handler = None
+_talk_handler = None  # what clicking the orb or mic does (set by main.py)
+_type_handler = None  # what pressing Enter in the typing pill does with the text (set by main.py)
 
 
 def set_talk_handler(fn) -> None:
-    """Register the function the pill's mic button calls."""
+    """Register the function the orb and the mic button call."""
     global _talk_handler
     _talk_handler = fn
 
 
+_typing_requested = threading.Event()  # the type key was tapped (hotkey.py's thread)
+
+
+def request_typing() -> None:
+    """Open the typing box (the type key, Right Ctrl). Safe from any thread:
+    the overlay's own thread picks it up on its next frame (<= 50 ms)."""
+    _typing_requested.set()
+
+
 def set_type_handler(fn) -> None:
-    """Register the function that gets the text typed into the pill's box (fn(text))."""
+    """Register the function that gets the text typed into the pill (fn(text))."""
     global _type_handler
     _type_handler = fn
 
 
 def set_state(new_state: str) -> None:
-    """Switch the HUD's visual mode and track when thinking/tools started."""
+    """Switch the overlay's mode and track when thinking started (for the timer)."""
     global state, _thinking_started
     with _state_lock:
         if new_state == "thinking" and state != "thinking":
@@ -89,27 +102,46 @@ def set_state(new_state: str) -> None:
 
 
 def get_state() -> str:
-    """Return the current HUD state string."""
     with _state_lock:
         return state
 
 
 def set_status(label: str) -> None:
-    """Set the short uppercase HUD telemetry label (e.g. 'Searching Google')."""
+    """Set the pill's title: what Jarvis is doing ("Opening excalidraw.com")."""
     global _status_text
     with _state_lock:
         _status_text = (label or "").strip()
 
 
 def set_caption(text: str) -> None:
-    """Set the live caption: your words while listening, the sentence while speaking."""
+    """Set the secondary line: your words while listening/thinking, the sentence being spoken."""
     global _caption_text
     with _state_lock:
         _caption_text = " ".join((text or "").split())
 
 
+def reading_seconds(text: str) -> float:
+    """
+    How long to leave a text reply on screen: a moment to notice it plus
+    about 220 words a minute (a comfortable reading pace).
+    """
+    return 1.0 + 0.27 * len(text.split())
+
+
+def set_reply(text: str) -> None:
+    """
+    Show Jarvis's text reply (text mode). It stays after the conversation
+    ends for its reading time. An empty text clears it at once.
+    """
+    global _reply_text, _reply_until
+    text = " ".join((text or "").split())
+    with _state_lock:
+        _reply_text = text
+        _reply_until = time.monotonic() + reading_seconds(text) + 0.6 if text else 0.0
+
+
 def set_speech(samples: np.ndarray, rate: int) -> None:
-    """Precompute a 30 ms loudness envelope just before audio playback begins."""
+    """Precompute a 30 ms loudness envelope just before audio playback begins (voice mode)."""
     global _speech
     if samples.ndim > 1:
         samples = samples.mean(axis=1)
@@ -123,7 +155,6 @@ def set_speech(samples: np.ndarray, rate: int) -> None:
 
 
 def clear_speech() -> None:
-    """Clear active speech envelope when playback ends or is stopped."""
     global _speech
     _speech = None
 
@@ -137,207 +168,29 @@ def _speech_level() -> float:
     return float(env[i]) if 0 <= i < len(env) else 0.0
 
 
-def _snapshot_hud() -> tuple[str, str, str, float | None]:
+def _speech_progress() -> float | None:
+    """How far through the clip being spoken Jarvis is (0..1), or None if not speaking."""
+    snap = _speech
+    if snap is None:
+        return None
+    start, env, step = snap
+    return min(max((time.monotonic() - start) / (len(env) * step), 0.0), 1.0)
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """Everything the other threads told the overlay, read in one go."""
+    state: str
+    status: str
+    caption: str
+    reply: str
+    reply_until: float
+    thinking_started: float | None
+
+
+def _snapshot() -> Snapshot:
     with _state_lock:
-        return state, _status_text, _caption_text, _thinking_started
-
-
-# --- the live element: the reactor (Reactor design, 2026-12-16) --------------
-# A small ring cluster in the spirit of a film-style AI heads-up display. It
-# replaced Hex's braided dot scope (2026-12-08 to 2026-12-16; MIT, Christopher
-# Langton, still credited in the README). Four parts, from the outside in:
-#   1. a ring of fine ticks turning slowly: the "Jarvis is on" sign;
-#   2. a ring of five arc segments spinning the other way. Its speed is the
-#      state: slow while listening, fast while thinking, still when stopped;
-#   3. a ring of short bars that grow with loudness (your voice while
-#      listening, Jarvis's while speaking). This is what the waveform did;
-#   4. a core that swells and brightens with loudness and breathes while thinking.
-#
-# Why numpy instead of PIL drawing: each pixel's distance from the centre and
-# its angle are worked out once, at import. A frame is then about a dozen array
-# operations on 56 x 56 pixels (well under a millisecond), and every edge comes
-# out soft (anti-aliased) for free, because coverage is computed per pixel.
-REACTOR = 56                 # px: the reactor's square field
-_TICK_R = (24.6, 27.2)       # the outer tick ring: inner and outer radius (px)
-_TICKS, _TICK_FILL = 60, 0.34  # 60 ticks, each a third of its slot
-_ARC_R = (17.6, 21.2)        # the arc ring
-_ARCS, _ARC_FILL = 5, 0.8    # five segments, each 80% of its slot
-_RING_R = (14.4, 15.2)       # a thin fixed ring between the arcs and the bars
-_BAR_R0, _BAR_MAX = 9.0, 4.6  # loudness bars start at 9 px and grow up to 4.6 px longer
-_BARS, _BAR_FILL = 28, 0.5
-_CORE_R = 4.6                # the core's radius at rest
-# How fast the arc ring turns in each state (turns a second). A quick glance
-# tells listening (slow) from thinking (fast) without reading the text.
-SPIN = {"listening": 0.18, "thinking": 0.85, "speaking": 0.3, "error": 0.0, "stopped": 0.0}
-ENTER = 0.35                 # seconds the rings take to open out from the core when the HUD appears
-
-_yy, _xx = np.mgrid[0:REACTOR, 0:REACTOR].astype(np.float32) + 0.5
-_DX, _DY = _xx - REACTOR / 2, _yy - REACTOR / 2
-_RADIUS = np.hypot(_DX, _DY)                  # each pixel's distance from the centre
-_ANGLE = np.arctan2(_DY, _DX) % TAU           # and its angle (0 = 3 o'clock, clockwise on screen)
-
-
-def _band(r0: float, r1: float, radius=_RADIUS) -> np.ndarray:
-    """How much of each pixel lies between radius r0 and r1 (0..1, soft at the edges)."""
-    return np.clip(np.minimum(radius - r0, r1 - radius) + 0.5, 0.0, 1.0)
-
-
-def _slots(turn: float, count: int, fill: float) -> np.ndarray:
-    """
-    How much of each pixel falls inside one of `count` equal slices of the
-    circle, each filled `fill` of the way, the whole pattern turned by `turn`
-    radians. The distance to the slice's edge is measured along the circle in
-    pixels (angle x radius), so edges are equally soft near and far from the centre.
-    """
-    slot = TAU / count
-    a = (_ANGLE - turn) % slot
-    span = slot * fill
-    inside = np.minimum(a, span - a)          # positive inside the slice
-    outside = -np.minimum(a - span, slot - a)  # negative in the gap after it
-    return np.clip(np.where(a <= span, inside, outside) * _RADIUS + 0.5, 0.0, 1.0)
-
-
-# The parts that never move, computed once.
-_TICK_BAND = _band(*_TICK_R)
-_ARC_BAND = _band(*_ARC_R)
-_RING = _band(*_RING_R)
-_BAR_SLOTS = _slots(0.0, _BARS, _BAR_FILL)
-_BAR_INDEX = (_ANGLE // (TAU / _BARS)).astype(int) % _BARS  # which bar's slice each pixel is in
-
-
-class Reactor:
-    """The reactor's motion: feed it loudness with advance(), draw it with paint_reactor()."""
-
-    def __init__(self) -> None:
-        rng = np.random.default_rng(7)
-        self.level = 0.0               # loudness, smoothed (0..1)
-        self.bars = np.zeros(_BARS)    # each bar's length (0..1)
-        self.spin = 0.0                # the arc ring's speed now, easing toward SPIN[state]
-        self.arc_turn = self.tick_turn = 0.0
-        self.time = self.shown_for = 0.0
-        # Each bar wobbles at its own speed, so loud speech ripples round the
-        # ring instead of every bar jumping together.
-        self._phase = rng.uniform(0, TAU, _BARS)
-        self._speed = rng.uniform(2.2, 5.5, _BARS)
-
-    def advance(self, dt: float, level: float, hud_state: str) -> None:
-        """Move dt seconds forward with loudness `level` (0..1) in `hud_state`."""
-        dt = min(dt, 0.25)  # after a stall, don't jump
-        tau = 0.04 if level > self.level else 0.14  # rise fast, fall slower
-        self.level += (level - self.level) * (1 - math.exp(-dt / tau))
-        self.spin += (SPIN.get(hud_state, 0.0) - self.spin) * (1 - math.exp(-dt / 0.3))
-        self.arc_turn = (self.arc_turn - TAU * self.spin * dt) % TAU   # anticlockwise
-        self.tick_turn = (self.tick_turn + TAU * 0.035 * dt) % TAU     # slowly clockwise
-        self.time += dt
-        self.shown_for += dt
-        wobble = 0.5 + 0.5 * np.sin(self._phase + self.time * self._speed)
-        target = self.level * (0.35 + 0.65 * wobble)
-        rate = np.where(target > self.bars, 1 - math.exp(-dt / 0.05), 1 - math.exp(-dt / 0.2))
-        self.bars += (target - self.bars) * rate
-
-
-class _AutoLevel:
-    """Adapts mic loudness dynamically between room noise floor and peak speech."""
-
-    def __init__(self):
-        self.peak, self.room = -30.0, -60.0
-
-    def step(self, db: float, dt: float) -> float:
-        self.peak = db if db > self.peak else self.peak + (db - self.peak) * (1 - math.exp(-dt / 3.0))
-        tau = 0.3 if db < self.room else 6.0
-        self.room += (db - self.room) * (1 - math.exp(-dt / tau))
-        top = max(self.peak, self.room + 16, -50.0)
-        return float(np.clip((db - self.room - 3) / (top - self.room - 3), 0, 1))
-
-
-# --- the HUD look (Orb design, 2026-12-16) ----------------------------------
-# Layout and feel follow the qualities of OpenAI's Skydive overlay (watched
-# 2026-12-16): small, top centre, out of the way, a soft floating mark with a
-# glass caption under it and a round stop button. The mark itself stays
-# Jarvis's own reactor, in Jarvis's cyan; nothing of OpenAI's is copied.
-#
-#            ( reactor orb )           <- floats, soft shadow and cyan glow
-#     [ Searching Google  1.4s    (■) ] <- glass pill grows out from under it
-#
-# The reactor's colour and motion carry the state; the pill carries the words:
-#   listening  white bars and core driven by your mic     "Listening..." / your words
-#   thinking   cyan, arc ring spinning fast, core breathes  "Searching Google  1.4s" / "You: ..."
-#   speaking   cyan bars and core driven by Jarvis's audio  the sentence being spoken
-#   error      red, still                                  the reason
-#   stopped    grey, still                                 "Stopped"
-#
-# Why it looks smoother than the old plate: the window is drawn with per-pixel
-# alpha (UpdateLayeredWindow), so edges are anti-aliased against whatever is
-# behind, shadows are soft and the glass is see-through. The old colour-key
-# window could only make each pixel fully drawn or fully invisible.
-# Why it moves smoothly: every size and fade is a spring (see Spring), so a
-# change mid-animation (a new caption, Jarvis stopping) bends the motion from
-# wherever it is instead of jumping.
-
-_CW, _CH = 600, 150          # the window; everything outside the orb and pill is see-through
-_ORB_CX, _ORB_CY = _CW / 2, 44.0   # the orb's centre: its 88 px patch (glow, shadow) starts at the window top
-_ORB_R = 29.5                # the orb's glass disc, just outside the reactor's tick ring
-_ORB_PATCH = 88              # the square patch the orb, glow and shadow are drawn in
-_PILL_TOP = _ORB_CY + 19     # the pill's top edge tucks under the orb's lower half
-_H1, _H2 = 40, 60            # pill height with one line of text, with two
-_PAD_L = 18                  # text inset from the pill's left end
-_STOP_R = 11                 # the round Stop button's radius
-_STOP_GAP = 12               # space between the text and the Stop button
-_TEXT_W = 440                # most text per line (px)
-_LINE_H = 20                 # px between text baselines
-_PILL_MIN = round(2 * _ORB_R)  # collapsed pill: as wide as the orb, so it grows out of it
-_PILL_MAX = _CW - 40
-_GLASS = 0.92                # the pill's opacity: a hint of what's behind, text still crisp over busy pages
-_FPS = 60
-_KEY = (1, 2, 3)             # colour-key transparency, still used by the idle pill and the text box
-
-
-def _rgb01(rgb: tuple[int, int, int]) -> np.ndarray:
-    """(63, 215, 255) -> array([0.25, 0.84, 1.0]): numpy maths works in 0..1."""
-    return np.array(rgb, np.float32) / 255.0
-
-
-# Each state's (rings, hot) colours: "rings" for the tick and arc rings,
-# "hot" for the loudness bars and the core. Your voice is white, Jarvis is
-# the accent (the style.py rule), so while listening the rings stay Jarvis's
-# but the parts that move with sound are yours.
-_PALETTE = {
-    "listening": (_rgb01(style.ACCENT_DIM), _rgb01(style.YOU)),
-    "thinking": (_rgb01(style.ACCENT), _rgb01(style.ACCENT)),
-    "speaking": (_rgb01(style.ACCENT), _rgb01(style.ACCENT_HOT)),
-    "error": (_rgb01((150, 50, 44)), _rgb01(style.RED)),
-    "stopped": (_rgb01((40, 54, 62)), _rgb01(style.GREY)),
-}
-_PLATE = _rgb01(style.INK)  # the orb's glass: the reactor is painted onto this colour
-_BUSY = ("listening", "thinking", "speaking")  # the states that show a Stop button
-
-
-def paint_reactor(reactor: Reactor, rings: np.ndarray, hot: np.ndarray, pulse: bool) -> np.ndarray:
-    """
-    Draw the reactor as a REACTOR x REACTOR RGB image (uint8) on the orb's ink glass.
-    rings / hot: the state's two colours (0..1 arrays, eased by the caller).
-    pulse: thinking, so the core breathes even with no sound.
-    """
-    lv = reactor.level
-    # Open out from the core when the HUD appears: nothing beyond `reach` px yet.
-    reach = (REACTOR / 2 + 1) * min(1.0, reactor.shown_for / ENTER) ** 0.6
-    shown = np.clip(reach - _RADIUS + 0.5, 0.0, 1.0)
-
-    ticks = _TICK_BAND * _slots(reactor.tick_turn, _TICKS, _TICK_FILL)
-    arcs = _ARC_BAND * _slots(reactor.arc_turn, _ARCS, _ARC_FILL)
-    ring_light = np.maximum(np.maximum(ticks * 0.45, arcs * 0.95), _RING * 0.35)
-
-    bar_tip = _BAR_R0 + 1.0 + reactor.bars[_BAR_INDEX] * _BAR_MAX
-    bars = _BAR_SLOTS * np.clip(np.minimum(_RADIUS - _BAR_R0, bar_tip - _RADIUS) + 0.5, 0.0, 1.0)
-    breath = 0.5 + 0.5 * math.sin(reactor.time * TAU / 1.4) if pulse else 0.0
-    core_r = _CORE_R + 2.2 * lv + 0.9 * breath
-    core = np.clip(core_r + 0.5 - _RADIUS, 0.0, 1.0) * (0.75 + 0.25 * max(lv, breath))
-    halo = np.exp(-((_RADIUS / (core_r + 4.5)) ** 2)) * (0.18 + 0.3 * max(lv, breath)) * (1 - core)
-    hot_light = np.minimum(np.maximum(bars * (0.55 + 0.45 * lv), core) + halo, 1.0)
-
-    out = _PLATE + (rings - _PLATE) * (ring_light * shown)[..., None]
-    out = out + (hot - out) * (hot_light * shown)[..., None]
-    return (np.clip(out, 0.0, 1.0) * 255.0).astype(np.uint8)
+        return Snapshot(state, _status_text, _caption_text, _reply_text, _reply_until, _thinking_started)
 
 
 # --- motion: springs ------------------------------------------------------------
@@ -347,7 +200,7 @@ class Spring:
     interface model, WWDC 2018). Two knobs instead of physics constants:
       response: roughly how many seconds it takes to get there (lower = snappier);
       damping:  1.0 = arrives without overshooting (the calm default),
-                below 1 = overshoots and settles (only for momentum-driven motion).
+                below 1 = overshoots a little and settles.
     Why not a fixed-length tween: a tween restarts from its start when the
     target changes mid-way, which shows as a jump. A spring keeps its current
     position and speed and simply heads somewhere new, so motion never breaks.
@@ -372,7 +225,7 @@ class Spring:
             self.value += self.velocity * h
         return self.value
 
-    def settled(self, tolerance: float = 0.5) -> bool:
+    def settled(self, tolerance: float = 0.01) -> bool:
         return abs(self.value - self.target) < tolerance and abs(self.velocity) < tolerance * 4
 
 
@@ -383,48 +236,55 @@ def _animations_on() -> bool:
     return bool(on.value)
 
 
-# --- text ------------------------------------------------------------------------
-_FONT: ImageFont.FreeTypeFont | None = None  # loaded on first use by _fonts()
-_FONT_STRONG: ImageFont.FreeTypeFont | None = None
+# --- geometry -------------------------------------------------------------------
+_CW, _CH = 640, 214          # the window; everything outside the orb and pill is see-through
+_ORB_CX, _ORB_CY = _CW / 2, 50.0  # the orb's centre in the window
+# The window sits a little above the top of the work area, so the orb's centre
+# lands this far below it: just under the title bars, like Skydive's.
+_ORB_SCREEN_Y = 30
+_PATCH = 100                 # the square the orb, its glow and its sparkles are drawn in
+_R_IDLE, _R_HOVER, _R_LISTEN, _R_ACTIVE = 11.0, 13.0, 20.0, 22.0  # orb radius per situation (px)
+_PILL_TOP = _ORB_CY + 18     # the pill's top edge: tucked under the orb's lower half
+_PILL_H1 = 32                # a one-row pill
+_PAD_X = 16                  # text inset from the pill's ends
+_TITLE_H, _BODY_H = 18, 19   # row heights: the title row, each body line
+_PAD_Y = 8                   # space above the first row and below the last
+_TEXT_W = 460                # most text per line (px)
+_MAX_BODY = 4                # most reply lines shown at once
+_STOP_R = 9                  # the round Stop button
+_PILL_MIN, _PILL_MAX = 30, _CW - 40
+_INPUT_W = 420               # the typing pill's width
+_SEND_R = 11                 # its send button
+_BUTTON_GAP = 34             # distance between the idle controls (mic, keyboard, gear)
+_FPS = 60
+_ORB_POS = Path(__file__).resolve().parents[2] / "data" / "orb.json"
 
 
-def _fonts() -> ImageFont.FreeTypeFont:
+# --- text -----------------------------------------------------------------------------
+@functools.lru_cache(maxsize=None)
+def _font(kind: str) -> ImageFont.FreeTypeFont:
     """
-    The HUD's text font: Segoe UI, 14 px, the Windows system font (Apple's
-    advice: start from the platform's own font; it is tuned for reading at
-    small sizes, and it is what the rest of the screen uses).
+    Segoe UI, the Windows system font, at 13 px: semibold for the title,
+    regular for the reply (Apple's advice: hierarchy from weight, not size or
+    capitals; start from the platform font, tuned for reading at small sizes).
+    The icons come from Segoe Fluent Icons, Windows 11's own icon font, so
+    they match the rest of the system.
     """
-    global _FONT
-    if _FONT is None:
-        _FONT = ImageFont.truetype("segoeui.ttf", 14)
-    return _FONT
+    files = {"title": "seguisb.ttf", "body": "segoeui.ttf", "icon": "SegoeIcons.ttf"}
+    sizes = {"title": 13, "body": 13, "icon": 15}
+    return ImageFont.truetype(files[kind], sizes[kind])
 
 
-def _strong_font() -> ImageFont.FreeTypeFont:
-    """Segoe UI Semibold, for what Jarvis is doing: weight, not size or capitals, makes it stand out."""
-    global _FONT_STRONG
-    if _FONT_STRONG is None:
-        _FONT_STRONG = ImageFont.truetype("seguisb.ttf", 14)
-    return _FONT_STRONG
-
-
-def _font_for(colour: tuple[int, int, int]) -> ImageFont.FreeTypeFont:
-    """Accent-coloured spans are Jarvis's status line, set in the semibold face."""
-    return _strong_font() if colour == style.ACCENT else _fonts()
+_ICONS = {"mic": "", "keys": "", "gear": "", "send": ""}
 
 
 def wrap_lines(text: str, font: ImageFont.FreeTypeFont, max_w: int) -> list[str]:
-    """
-    Split text into lines no wider than max_w pixels, breaking between words.
-    A single word wider than a whole line gets a line of its own, cut with "...".
-    """
+    """Split text into lines no wider than max_w px, breaking between words."""
     return list(_wrap_cached(text, font, max_w))
 
 
-# Why the caches: the HUD lays its text out 60 times a second, but the text
-# changes only a few times a second. Measuring every word with the font each
-# frame cost up to 5 ms (more than drawing the frame); remembering the answer
-# for the last few hundred texts makes a repeat free.
+# The overlay lays its text out 60 times a second but the text changes only a
+# few times a second, so measuring is cached.
 @functools.lru_cache(maxsize=256)
 def _wrap_cached(text: str, font: ImageFont.FreeTypeFont, max_w: int) -> tuple[str, ...]:
     lines: list[str] = []
@@ -452,85 +312,294 @@ def _cut(text: str, font: ImageFont.FreeTypeFont, max_w: int) -> str:
     return text.rstrip() + "..."
 
 
-# A span is (text, colour): one line of the HUD is a list of spans side by side.
-Span = tuple[str, tuple[int, int, int]]
-
-
-def layout_text(hud_state: str, status: str, caption: str, timer: str,
-                progress: float | None = None) -> list[list[Span]]:
+@dataclass(frozen=True)
+class Card:
     """
-    The HUD's text: at most two lines, each a list of coloured spans.
-
-    - thinking: what it is doing, in the accent and semibold ("Searching
-      Google", the brain sets it to the tool's label), plus a muted timer, and
-      below it, muted, what it heard ("You: ..."). Two different facts, so no
-      repetition.
-    - everything else: the caption (the sentence, the error, "Listening..."),
-      wrapped to two lines. A longer spoken sentence is shown two lines at a
-      time, paged by how far through the audio Jarvis is (progress, 0..1).
+    What the pill shows. kind:
+      "status"   a title row (task + timer) and/or body lines (reply, your words)
+      "controls" the idle buttons: mic, keyboard, gear
+      "input"    the typing field
     """
-    font = _fonts()
-    if hud_state == "thinking":
-        head = status or "Thinking"
-        room = _TEXT_W - (font.getlength("  " + timer) if timer else 0)
-        first: list[Span] = [(_cut(head, _strong_font(), room), style.ACCENT)]
-        if timer:
-            first.append(("  " + timer, style.MUTED))
-        out = [first]
+    kind: str = "status"
+    title: str = ""
+    timer: str = ""
+    body: tuple[str, ...] = ()
+    body_muted: bool = False  # your words are muted; Jarvis's reply is not
+    stop: bool = False        # show the Stop button
+    text: str = ""            # input: what is typed
+    caret: int = 0            # input: where the caret is
+
+    def key(self) -> tuple:
+        """The content minus the ticking timer and the caret: a change here cross-fades the text."""
+        return (self.kind, self.title, self.body, self.body_muted, self.stop, self.text)
+
+
+_PLACEHOLDERS = {"listening...", "listening", "listening for follow-up..."}
+
+
+def layout_card(snap: Snapshot, now: float, progress: float | None = None) -> Card | None:
+    """
+    The pill's content for this moment, or None for no pill (just the orb).
+    One fact per row, most important first (Apple's hierarchy rule):
+      listening  "Listening" + your live words (or the last reply, still readable)
+      thinking   the task ("Searching the web") + timer + Jarvis's reply so far,
+                 or your request, muted
+      speaking   the sentence being spoken (voice mode)
+      replying   Jarvis's text reply
+      stopped / error: what happened, and why
+      idle       the reply, while it is still being read; otherwise no pill
+    """
+    title_font, body_font = _font("title"), _font("body")
+    st = snap.state
+    caption = "" if snap.caption.lower() in _PLACEHOLDERS else snap.caption
+    reply_lines = tuple(wrap_lines(snap.reply, body_font, _TEXT_W))
+    if len(reply_lines) > _MAX_BODY:  # a long reply: the last lines, so the newest words show
+        reply_lines = reply_lines[-_MAX_BODY:]
+    busy = st in ("listening", "thinking", "speaking", "replying")
+
+    if st == "listening":
         if caption:
-            out.append([(_cut(caption, font, _TEXT_W), style.MUTED)])
-        return out
+            words = tuple(wrap_lines(caption, body_font, _TEXT_W))[-2:]
+            return Card(title="Listening", body=words, body_muted=False, stop=True)
+        return Card(title="Listening", body=reply_lines, stop=True)
+    if st == "thinking":
+        timer = f"{now - snap.thinking_started:.1f}s" if snap.thinking_started is not None else ""
+        title = _cut(snap.status or "Thinking", title_font, _TEXT_W - 60)
+        if snap.reply:
+            return Card(title=title, timer=timer, body=reply_lines, stop=True)
+        you = (_cut(caption, body_font, _TEXT_W),) if caption else ()
+        return Card(title=title, timer=timer, body=you, body_muted=True, stop=True)
+    if st == "speaking":
+        lines = tuple(wrap_lines(caption or snap.reply, body_font, _TEXT_W))
+        if len(lines) > 3:  # page a long sentence by how far through the audio Jarvis is
+            pages = [lines[i:i + 3] for i in range(0, len(lines), 3)]
+            lines = pages[min(int((progress or 0.0) * len(pages)), len(pages) - 1)]
+        return Card(body=lines, stop=busy)
+    if st == "replying":
+        return Card(body=reply_lines, stop=busy)
+    if st in ("stopped", "error"):
+        title = "Stopped" if st == "stopped" else "Something went wrong"
+        why = (_cut(caption, body_font, _TEXT_W),) if caption and caption.lower() != "stopped" else ()
+        return Card(title=title, body=why, body_muted=st == "stopped")
+    # idle: keep the reply up until it has been read
+    if snap.reply and now < snap.reply_until:
+        return Card(body=reply_lines)
+    return None
 
-    text = caption or status or hud_state.capitalize()
-    lines = wrap_lines(text, font, _TEXT_W)
-    if len(lines) > 2:
-        if progress is not None:
-            pages = [lines[i:i + 2] for i in range(0, len(lines), 2)]
-            lines = pages[min(int(progress * len(pages)), len(pages) - 1)]
-        else:
-            lines = [lines[0], _cut(lines[1] + " " + lines[2], font, _TEXT_W)]
-    colour = style.MUTED if hud_state == "stopped" else style.TEXT
-    return [[(line, colour)] for line in lines]
+
+def card_size(card: Card) -> tuple[float, float]:
+    """How big the pill is for this card: it hugs its text."""
+    if card.kind == "controls":
+        return 3 * _BUTTON_GAP + 10, _PILL_H1
+    if card.kind == "input":
+        return _INPUT_W, _PILL_H1 + 4
+    title_w = _font("title").getlength(card.title) if card.title else 0.0
+    if card.timer:
+        title_w += _font("body").getlength("  " + card.timer)
+    body_w = max([_font("body").getlength(line) for line in card.body] or [0.0])
+    end = 10 + 2 * _STOP_R + 9 if card.stop else _PAD_X
+    width = min(max(_PAD_X + max(title_w, body_w) + end, 88), _PILL_MAX)
+    rows = (1 if card.title else 0)
+    if not card.body:
+        return width, _PILL_H1
+    height = 2 * _PAD_Y + rows * _TITLE_H + len(card.body) * _BODY_H
+    return width, float(max(height, _PILL_H1))
 
 
-def caption_pieces(text: str) -> list[str]:
+# --- the orb --------------------------------------------------------------------------
+# A soft blob of light with a gently rippling edge (seven lobes that drift
+# round it), a bright rim, a glass highlight, Jarvis's dial in the middle,
+# a cyan bloom around it, and, while Jarvis works, a shimmer that runs round
+# the rim and a few sparkles that twinkle near it ("glimmering").
+#
+# Drawn with numpy: each pixel's distance from the centre and its angle are
+# worked out once; a frame is a few dozen array operations on 100 x 100
+# pixels (about a millisecond), and every edge comes out soft for free
+# because coverage is computed per pixel.
+_py, _px = np.mgrid[0:_PATCH, 0:_PATCH].astype(np.float32) + 0.5
+_DX, _DY = _px - _PATCH / 2, _py - _PATCH / 2
+_DIST = np.hypot(_DX, _DY)
+_ANG = np.arctan2(_DY, _DX) % TAU  # 0 = 3 o'clock, clockwise on screen
+
+
+def _slots(angle: np.ndarray, radius: np.ndarray, turn: float, count: int, fill: float) -> np.ndarray:
+    """How much of each pixel falls inside one of `count` equal slices of the circle, turned by `turn`."""
+    slot = TAU / count
+    a = (angle - turn) % slot
+    span = slot * fill
+    inside = np.minimum(a, span - a)
+    outside = -np.minimum(a - span, slot - a)
+    return np.clip(np.where(a <= span, inside, outside) * radius + 0.5, 0.0, 1.0)
+
+
+# Each state's look, as one vector so it can be eased smoothly between states:
+# rim colour (3), core colour (3), opacity, dial strength, glow, glimmer.
+def _look(edge, inner, opacity, dial, glow, glimmer) -> np.ndarray:
+    return np.array([*np.array(edge) / 255, *np.array(inner) / 255, opacity, dial, glow, glimmer], np.float32)
+
+
+_CYAN = _look((128, 230, 255), (14, 126, 236), 0.97, 0.85, 0.75, 1.0)  # Jarvis at work
+ORB_LOOKS = {
+    "idle": _look((214, 232, 242), (150, 192, 222), 0.80, 0.45, 0.0, 0.0),
+    "listening": _look((206, 232, 246), (124, 184, 228), 0.88, 0.55, 0.22, 0.0),
+    "thinking": _CYAN,
+    "speaking": _look((128, 230, 255), (20, 140, 240), 0.96, 0.80, 0.55, 0.35),
+    "replying": _look((128, 230, 255), (20, 140, 240), 0.96, 0.80, 0.50, 0.25),
+    "error": _look((255, 176, 166), (214, 52, 42), 0.95, 0.80, 0.40, 0.0),
+    "stopped": _look((214, 218, 224), (138, 146, 156), 0.90, 0.60, 0.0, 0.0),
+}
+# How fast the edge's ripples drift (radians a second) and the dial turns (turns a second), per state.
+_SWIRL = {"idle": 0.25, "listening": 0.6, "thinking": 1.9, "speaking": 0.9, "replying": 0.7, "error": 0.0, "stopped": 0.0}
+_SPIN = {"idle": 0.0, "listening": 0.08, "thinking": 0.45, "speaking": 0.15, "replying": 0.12, "error": 0.0, "stopped": 0.0}
+_NAVY = np.array([8, 44, 96], np.float32) / 255  # the dial's ink: deep blue
+_SPARKLE_ANGLES = (0.6, 2.7, 4.6)
+
+
+class Orb:
+    """The orb's motion: feed it loudness with advance(), draw it with paint_orb()."""
+
+    def __init__(self) -> None:
+        self.level = 0.0       # loudness, smoothed (0..1)
+        self.swirl = 0.0       # how fast the ripples drift now, easing toward _SWIRL[state]
+        self.spin = 0.0        # how fast the dial turns now
+        self.ripple = 0.0      # the ripples' phase
+        self.dial = 0.0        # the dial's angle
+        self.time = 0.0
+
+    def advance(self, dt: float, level: float, mode: str, moving: bool = True) -> None:
+        dt = min(dt, 0.25)  # after a stall, don't jump
+        tau = 0.05 if level > self.level else 0.18  # rise fast, fall slower
+        self.level += (level - self.level) * (1 - math.exp(-dt / tau))
+        ease = 1 - math.exp(-dt / 0.35)
+        self.swirl += (_SWIRL.get(mode, 0.0) * (1 if moving else 0) - self.swirl) * ease
+        self.spin += (_SPIN.get(mode, 0.0) * (1 if moving else 0) - self.spin) * ease
+        self.ripple += self.swirl * dt * (1 + 1.5 * self.level)
+        self.dial = (self.dial + TAU * self.spin * dt) % TAU
+        self.time += dt
+
+
+def paint_orb(orb: Orb, radius: float, look: np.ndarray, moving: bool = True) -> np.ndarray:
     """
-    Split text into pieces that each fit the HUD's two text lines whole. A
-    silent (typed) reply shows them one after another instead of cutting a
-    sentence off with "...". A single word too long for a line is cut.
+    The orb as a _PATCH x _PATCH premultiplied RGBA image (float32, 0..1).
+    radius: its size now (a spring); look: the eased ORB_LOOKS vector.
     """
-    font = _fonts()
-    lines = wrap_lines(text, font, _TEXT_W)
-    return [" ".join(lines[i:i + 2]) for i in range(0, len(lines), 2)]
+    edge, inner = look[0:3], look[3:6]
+    opacity, dial_k, glow_k, glimmer = (float(v) for v in look[6:10])
+    t, lv = orb.time, orb.level
+
+    # The rippling edge: seven slow lobes plus five faster ones, louder voice = deeper ripples.
+    # Few, broad lobes (three and four round the edge) read as a soft blob of
+    # light; many narrow ones read as a gear.
+    depth = (0.035 + 0.07 * lv) if moving else 0.0
+    wobble = (0.55 * np.sin(3 * _ANG + orb.ripple) + 0.45 * np.sin(4 * _ANG - 1.3 * orb.ripple + 1.1))
+    r_edge = radius * (1 + depth * wobble + 0.06 * lv)
+    inside = r_edge - _DIST                                   # px inside the edge (negative outside)
+    cover = np.clip(inside / 2.4 + 0.5, 0.0, 1.0)             # a soft, slightly frosted edge
+
+    # Body: deep in the middle, bright towards the rim, like light in a glass bead.
+    depth01 = np.clip(_DIST / np.maximum(r_edge, 1.0), 0.0, 1.0) ** 1.6
+    rgb = inner + (edge - inner) * depth01[..., None]
+    rim = np.exp(-((inside - 1.5) / 2.4) ** 2) * 0.35
+    shine = np.exp(-(((_DX) / (radius * 0.55)) ** 2 + ((_DY + radius * 0.42) / (radius * 0.3)) ** 2)) * 0.28
+    rgb = rgb + (1 - rgb) * (rim + shine)[..., None]
+
+    # The glimmer: a band of light that runs round just inside the rim.
+    if glimmer > 0.01:
+        sweep = orb.time * 2.2
+        gap = np.abs(((_ANG - sweep) + math.pi) % TAU - math.pi)
+        streak = np.exp(-(gap / 0.45) ** 2) * np.exp(-((inside - 3.0) / 2.6) ** 2) * 0.55 * glimmer
+        rgb = rgb + (1 - rgb) * streak[..., None]
+
+    # Jarvis's dial: five arcs round a lit core, in deep navy, turning slowly.
+    arc_r, arc_w = radius * 0.44, max(1.4, radius * 0.11)
+    arcs = np.clip(np.minimum(_DIST - (arc_r - arc_w / 2), (arc_r + arc_w / 2) - _DIST) + 0.5, 0.0, 1.0)
+    arcs = arcs * _slots(_ANG, _DIST, orb.dial, 5, 0.72)
+    core_r = radius * 0.13 * (1 + 0.25 * lv)
+    core = np.clip(core_r + 0.5 - _DIST, 0.0, 1.0)
+    dial = np.maximum(arcs, core) * dial_k * 0.75  # sunk into the light, not stamped on it
+    rgb = rgb + (_NAVY - rgb) * dial[..., None]
+
+    alpha = cover * opacity
+    out = np.zeros((_PATCH, _PATCH, 4), np.float32)
+
+    # The bloom: cyan light spilling round the orb, stronger with your voice or Jarvis's work.
+    breath = 0.5 + 0.5 * math.sin(t * TAU / 1.6) if moving else 0.5
+    glow = glow_k * (0.75 + 0.25 * breath) * (0.6 + 0.4 * lv)
+    if glow > 0.01:
+        halo = np.exp(-((_DIST - r_edge) / (5.0 + radius * 0.25)) ** 2) * (_DIST > r_edge - 1.5) * 0.5 * glow
+        out[..., :3] = edge * halo[..., None]
+        out[..., 3] = halo
+
+    out[..., :3] = rgb * alpha[..., None] + out[..., :3] * (1 - alpha[..., None])
+    out[..., 3] = alpha + out[..., 3] * (1 - alpha)
+
+    # Sparkles: three points of light near the rim that twinkle in turn.
+    if glimmer > 0.01 and moving:
+        for i, base in enumerate(_SPARKLE_ANGLES):
+            a = base + t * 0.35
+            sx, sy = math.cos(a) * radius * 1.32, math.sin(a) * radius * 1.32
+            twinkle = max(0.0, math.sin(t * 2.6 + i * 2.1)) ** 6 * glimmer
+            if twinkle > 0.01:
+                spot = np.exp(-(((_DX - sx) ** 2 + (_DY - sy) ** 2) / 1.6)) * twinkle
+                out[..., :3] = np.minimum(out[..., :3] + spot[..., None] * 0.95, 1.0)
+                out[..., 3] = np.minimum(out[..., 3] + spot * 0.95, 1.0)
+    return out
 
 
-def content_key(lines: list[list[Span]]) -> tuple:
+class _AutoLevel:
+    """Adapts mic loudness between the room's noise floor and your peak speech (0..1)."""
+
+    def __init__(self):
+        self.peak, self.room = -30.0, -60.0
+
+    def step(self, db: float, dt: float) -> float:
+        self.peak = db if db > self.peak else self.peak + (db - self.peak) * (1 - math.exp(-dt / 3.0))
+        tau = 0.3 if db < self.room else 6.0
+        self.room += (db - self.room) * (1 - math.exp(-dt / tau))
+        top = max(self.peak, self.room + 16, -50.0)
+        return float(np.clip((db - self.room - 3) / (top - self.room - 3), 0, 1))
+
+
+# --- the glass ------------------------------------------------------------------------
+# Light glass over light content, dark glass over dark content, eased between
+# them so a change of page behind it fades rather than flips (Apple: avoid
+# abrupt brightness jumps). Text and the Stop button flip with it.
+_LIGHT_TINT = np.array([250, 251, 253], np.float32) / 255
+_DARK_TINT = np.array([28, 31, 36], np.float32) / 255
+_TINT_AMOUNT = 0.66  # how much tint over the blurred backdrop: frosted, still legible over busy pages
+_INK_ON_LIGHT = {"title": (22, 24, 28), "body": (36, 40, 46), "muted": (104, 110, 118)}
+_INK_ON_DARK = {"title": (243, 246, 249), "body": (226, 231, 236), "muted": (150, 158, 166)}
+_ACCENT = np.array([63, 215, 255], np.float32) / 255
+
+
+def _ink(role: str, dark: float) -> np.ndarray:
+    light, darkc = np.array(_INK_ON_LIGHT[role], np.float32), np.array(_INK_ON_DARK[role], np.float32)
+    return (light + (darkc - light) * dark) / 255
+
+
+def blur_backdrop(rgb: np.ndarray) -> np.ndarray:
     """
-    The words, minus the thinking timer. The text cross-fades when this
-    changes; the timer ticks ten times a second and must not trigger a fade.
+    Frost a captured backdrop (H x W x 3 uint8): shrink it 4x, blur, grow it
+    back. Shrinking first makes a wide blur cheap (about 1 ms for the window).
     """
-    return tuple(tuple(s for s in line if not _TIMER.match(s[0])) for line in lines)
+    h, w = rgb.shape[:2]
+    small = Image.fromarray(rgb).resize((max(1, w // 4), max(1, h // 4)), Image.Resampling.BILINEAR)
+    small = small.filter(ImageFilter.GaussianBlur(3))
+    return np.asarray(small.resize((w, h), Image.Resampling.BILINEAR), np.float32) / 255
 
 
-_TIMER = re.compile(r"^\s+\d+(\.\d)?s$")
+def luminance(rgb: np.ndarray) -> float:
+    """Average perceived brightness (0..1) of a float RGB image."""
+    return float((rgb[..., 0] * 0.2126 + rgb[..., 1] * 0.7152 + rgb[..., 2] * 0.0722).mean())
 
 
-# --- drawing -------------------------------------------------------------------
+# --- drawing --------------------------------------------------------------------------
 # All drawing is numpy maths on premultiplied colour (each colour already
-# multiplied by its opacity: Windows wants it that way, and layering two
-# see-through things is then one multiply-add). Shapes come from distance
-# fields: for each pixel, how far it is from the shape's edge. Coverage is
-# "0.5 - distance" clipped to 0..1, which anti-aliases every edge for free,
-# and a shadow is a soft fall-off of the same distance.
-_YS = np.arange(_CH, dtype=np.float32)[:, None] + 0.5  # each row's centre
-_XS = np.arange(_CW, dtype=np.float32)[None, :] + 0.5  # each column's centre
-_py, _px = np.mgrid[0:_ORB_PATCH, 0:_ORB_PATCH].astype(np.float32) + 0.5
-_ORB_DIST = np.hypot(_px - _ORB_PATCH / 2, _py - _ORB_PATCH / 2)               # from the orb's centre
-_ORB_DIST_LOW = np.hypot(_px - _ORB_PATCH / 2, _py - _ORB_PATCH / 2 - 3)       # from 3 px lower: its shadow
-_ORB_DISC = np.clip(_ORB_R + 0.5 - _ORB_DIST, 0.0, 1.0)
-_ORB_SHADOW = 0.38 * np.exp(-np.maximum(_ORB_DIST_LOW - _ORB_R + 2, 0) ** 2 / 40)
-_ORB_RIM = np.clip(1 - np.abs(_ORB_DIST - _ORB_R + 0.8), 0.0, 1.0) * np.clip((_ORB_PATCH / 2 - _py) / _ORB_R, 0.0, 1.0)
-_ORB_GLOW = np.exp(-((_ORB_DIST - _ORB_R) / 7.0) ** 2) * (_ORB_DIST > _ORB_R - 1)
+# multiplied by its opacity: Windows wants it that way). Shapes come from
+# distance fields: for each pixel, how far it is from the shape's edge.
+# Coverage is "0.5 - distance" clipped to 0..1, which anti-aliases every edge.
+_YS = np.arange(_CH, dtype=np.float32)[:, None] + 0.5
+_XS = np.arange(_CW, dtype=np.float32)[None, :] + 0.5
 _WHITE = np.ones(3, np.float32)
 _BLACK = np.zeros(3, np.float32)
 
@@ -543,7 +612,7 @@ def _round_box_distance(xs, ys, cx: float, cy: float, hw: float, hh: float, r: f
 
 
 def _over(canvas: np.ndarray, rgb, alpha: np.ndarray, y0: int, x0: int) -> None:
-    """Lay colour `rgb` (straight, 0..1) at opacity `alpha` (h x w) over the canvas at (x0, y0)."""
+    """Lay colour `rgb` (straight, 0..1) at opacity `alpha` (h x w) over the premultiplied canvas at (x0, y0)."""
     h, w = alpha.shape
     region = canvas[y0:y0 + h, x0:x0 + w]
     a = alpha[..., None]
@@ -551,163 +620,257 @@ def _over(canvas: np.ndarray, rgb, alpha: np.ndarray, y0: int, x0: int) -> None:
     region[..., 3:] = a + region[..., 3:] * (1 - a)
 
 
+@functools.lru_cache(maxsize=512)
+def _text_mask(text: str, kind: str) -> np.ndarray:
+    """The text as a coverage mask (h x w, 0..1), drawn once and cached by its content."""
+    font = _font(kind)
+    width = int(math.ceil(font.getlength(text))) + 2
+    img = Image.new("L", (max(width, 1), 22), 0)
+    ImageDraw.Draw(img).text((0, 0), text, font=font, fill=255)
+    return np.asarray(img, np.float32) / 255
+
+
 @dataclass
 class Look:
     """Everything one frame shows, after the springs have moved."""
-    appear: float           # 0 = gone, 1 = fully shown (drives fades and the pill's slide)
+    orb_r: float                    # the orb's radius now
+    orb_look: np.ndarray            # its eased colours etc. (ORB_LOOKS vector)
+    appear: float                   # 0 = no pill, 1 = pill fully out
     pill_w: float
     pill_h: float
-    lines: list             # the text now
-    old_lines: list         # the text it is fading from (empty when not fading)
-    fade: float             # 0..1 through that cross-fade
-    stop: float             # 0..1 how shown the Stop button is
-    hover_stop: bool
-    glow: float             # 0..1 how bright the orb's outer glow is
-    slide: float = 12.0     # px the pill travels out from under the orb (0 with animations off)
+    card: Card | None               # the content now
+    old_card: Card | None = None    # the content it is fading from
+    fade: float = 1.0               # 0..1 through that cross-fade
+    stop: float = 0.0               # 0..1 how shown the Stop button is
+    hover: str | None = None        # what the mouse is on: orb, stop, mic, keys, gear, send, pill
+    dark: float = 0.0               # 0 = light glass, 1 = dark glass
+    caret_on: bool = True           # typing caret blink
+    slide: float = 10.0             # px the pill travels out from under the orb (0 with animations off)
+    moving: bool = True             # animations on (Windows setting)
+    extra: dict = field(default_factory=dict)
+
+
+def pill_box(look: Look) -> tuple[float, float, float, float]:
+    """The pill's (left, top, right, bottom) in window pixels, where it is now."""
+    top = _PILL_TOP - look.slide * (1 - look.appear)
+    hw = look.pill_w / 2
+    return _CW / 2 - hw, top, _CW / 2 + hw, top + look.pill_h
+
+
+def element_at(look: Look | None, px: float, py: float) -> str | None:
+    """
+    What is at window point (px, py): "orb", "stop", "mic", "keys", "gear",
+    "send", "pill" (the rest of the pill) or None (see-through).
+    """
+    if look is None:
+        return None
+    if math.hypot(px - _ORB_CX, py - _ORB_CY) <= max(look.orb_r, 12) + 3:
+        return "orb"
+    card = look.card
+    if card is None or look.appear < 0.5:
+        return None
+    left, top, right, bottom = pill_box(look)
+    if not (left <= px <= right and top <= py <= bottom):
+        return None
+    cy = (top + bottom) / 2
+    if card.kind == "controls":
+        for i, name in enumerate(("mic", "keys", "gear")):
+            if math.hypot(px - (_CW / 2 + (i - 1) * _BUTTON_GAP), py - cy) <= 15:
+                return name
+        return "pill"
+    if card.kind == "input":
+        if card.text.strip() and math.hypot(px - (right - 6 - _SEND_R), py - cy) <= _SEND_R + 3:
+            return "send"
+        return "pill"
+    if look.stop > 0.5 and math.hypot(px - (right - 9 - _STOP_R), py - (top + _PILL_H1 / 2)) <= _STOP_R + 4:
+        return "stop"
+    return "pill"
 
 
 class _Renderer:
     """
-    Builds HUD frames as the bytes Windows draws: premultiplied blue, green,
-    red, alpha (uint8). The pill layer is cached and redrawn only when the
-    pill itself changes (size, fade, text, Stop); the orb, which moves every
-    frame, is drawn on top of a copy. At rest a frame costs about 1 ms
-    instead of about 10 ms for drawing everything every time.
+    Builds frames as the bytes Windows draws: premultiplied blue, green, red,
+    alpha (uint8). The pill layer is cached and redrawn only when it changes;
+    the orb, which moves every frame, is drawn on top of a copy.
     """
 
     def __init__(self) -> None:
-        self._texts: dict = {}
         self._base_key: tuple | None = None
         self._base: np.ndarray | None = None
+        self.backdrop: np.ndarray | None = None  # frosted screen behind the window (H x W x 3, 0..1)
+        self.backdrop_version = 0
 
-    def text_image(self, lines: list[list[Span]]) -> np.ndarray:
-        """The lines drawn once as straight RGBA (0..1), cached by their content."""
-        key = tuple(tuple(line) for line in lines)
-        if key not in self._texts:
-            if len(self._texts) > 64:  # captions change all the time; keep the cache small
-                self._texts.clear()
-            width = max([sum(_font_for(c).getlength(t) for t, c in line) for line in lines] or [0])
-            img = Image.new("RGBA", (int(math.ceil(width)) + 2, _LINE_H * 2 + 6), (0, 0, 0, 0))
-            d = ImageDraw.Draw(img)
-            for row, line in enumerate(lines):
-                x = 0.0
-                for text, colour in line:
-                    font = _font_for(colour)
-                    d.text((x, row * _LINE_H), text, font=font, fill=colour + (255,))
-                    x += font.getlength(text)
-            self._texts[key] = np.asarray(img, np.float32) / 255.0
-        return self._texts[key]
-
-    def pill_width(self, lines: list[list[Span]], stop_shown: bool) -> float:
-        """How wide the pill should be for these lines: it hugs its text."""
-        text_w = self.text_image(lines).shape[1] - 2 if lines else 0
-        end = _STOP_GAP + 2 * _STOP_R + 9 if stop_shown else _PAD_L
-        return float(min(max(_PAD_L + text_w + end, 120), _PILL_MAX))
-
-    def frame(self, field: np.ndarray, look: Look) -> np.ndarray:
-        """One frame: H x W x 4 uint8, premultiplied BGRA. field: paint_reactor()'s image."""
-        # Rounded so a spring creeping its last fraction of a pixel doesn't redraw the pill.
-        key = (round(look.pill_w * 2), round(look.pill_h * 2), round(look.appear, 3), content_key(look.lines),
-               tuple(tuple(line) for line in look.lines), content_key(look.old_lines), round(look.fade, 2),
-               round(look.stop, 2), look.hover_stop)
+    def frame(self, orb_patch: np.ndarray, look: Look) -> np.ndarray:
+        """One frame: H x W x 4 uint8, premultiplied BGRA."""
+        card_key = look.card.key() if look.card else None
+        old_key = look.old_card.key() if look.old_card else None
+        live = (look.card.timer, look.card.caret, look.caret_on) if look.card else None
+        key = (round(look.pill_w * 2), round(look.pill_h * 2), round(look.appear, 3), card_key, live, old_key,
+               round(look.fade, 2), round(look.stop, 2), look.hover, round(look.dark, 2), self.backdrop_version)
         if key != self._base_key:
             canvas = np.zeros((_CH, _CW, 4), np.float32)
             pill_alpha = min(1.0, max(0.0, (look.appear - 0.1) / 0.9))
-            if pill_alpha > 0.003:
+            if look.card is not None and pill_alpha > 0.003:
                 self._pill(canvas, look, pill_alpha)
             self._base = (np.clip(canvas[..., [2, 1, 0, 3]], 0, 1) * 255 + 0.5).astype(np.uint8)
             self._base_key = key
         out = self._base.copy()
-        # The orb, composed onto its own small patch of the frame only.
-        x0, y0 = int(_ORB_CX - _ORB_PATCH / 2), int(_ORB_CY - _ORB_PATCH / 2)
-        view = out[y0:y0 + _ORB_PATCH, x0:x0 + _ORB_PATCH]
-        patch = view[..., [2, 1, 0, 3]].astype(np.float32) / 255.0
-        self._orb(patch, field, look)
-        view[...] = (np.clip(patch[..., [2, 1, 0, 3]], 0, 1) * 255 + 0.5).astype(np.uint8)
+        # The orb goes on top of the pill, on its own small patch of the frame only.
+        x0, y0 = int(_ORB_CX - _PATCH / 2), int(_ORB_CY - _PATCH / 2)
+        view = out[y0:y0 + _PATCH, x0:x0 + _PATCH]
+        under = view[..., [2, 1, 0, 3]].astype(np.float32) / 255
+        a = orb_patch[..., 3:4]
+        merged = orb_patch + under * (1 - a)
+        view[...] = (np.clip(merged[..., [2, 1, 0, 3]], 0, 1) * 255 + 0.5).astype(np.uint8)
         return out
 
     def _pill(self, canvas: np.ndarray, look: Look, pill_alpha: float) -> None:
-        # The pill slides out from under the orb as it appears and back under
-        # it as it goes: the same path both ways (spatial consistency).
-        top = _PILL_TOP - look.slide * (1 - look.appear)
+        left, top, right, bottom = pill_box(look)
         hw, hh = look.pill_w / 2, look.pill_h / 2
         cx, cy = _CW / 2, top + hh
-        radius = min(hh, 20.0)
-        x0, x1 = max(0, int(cx - hw - 16)), min(_CW, int(math.ceil(cx + hw + 16)))
-        y0, y1 = max(0, int(top - 6)), min(_CH, int(math.ceil(top + look.pill_h + 18)))
+        radius = min(hh, 17.0)
+        x0, x1 = max(0, int(left - 14)), min(_CW, int(math.ceil(right + 14)))
+        y0, y1 = max(0, int(top - 4)), min(_CH, int(math.ceil(bottom + 16)))
         xs, ys = _XS[:, x0:x1], _YS[y0:y1]
 
-        # A soft shadow 4 px below: lifts the glass off whatever is behind it.
-        shadow_d = _round_box_distance(xs, ys, cx, cy + 4, hw, hh, radius)
-        _over(canvas, _BLACK, 0.30 * pill_alpha * np.exp(-np.maximum(shadow_d, 0) ** 2 / 60), y0, x0)
+        # A soft shadow below lifts the glass off the page (heavier over dark content).
+        shadow_d = _round_box_distance(xs, ys, cx, cy + 3, hw, hh, radius)
+        _over(canvas, _BLACK, (0.16 + 0.14 * look.dark) * pill_alpha * np.exp(-np.maximum(shadow_d, 0) ** 2 / 50),
+              y0, x0)
 
-        # The glass: ink, a touch lighter towards the top, with a hairline of
-        # light on its upper edge (light catching the material).
+        # The glass: the frosted screen behind it, tinted light or dark, with a
+        # bright hairline along its top edge (light catching the material) and
+        # a faint edge all round, so it holds its shape on any background.
         d = _round_box_distance(xs, ys, cx, cy, hw, hh, radius)
         cover = np.clip(0.5 - d, 0.0, 1.0)
-        from_top = np.clip((ys - top) / look.pill_h, 0.0, 1.0)
-        rgb = _PLATE + 0.05 * (1 - from_top)[..., None]
-        rim = np.clip(1 - np.abs(d + 0.8), 0.0, 1.0) * (0.22 * (1 - from_top) + 0.05)
-        rgb = rgb + (1 - rgb) * rim[..., None]
-        _over(canvas, rgb, cover * pill_alpha * (_GLASS + (1 - _GLASS) * rim), y0, x0)
+        tint = _LIGHT_TINT + (_DARK_TINT - _LIGHT_TINT) * look.dark
+        if self.backdrop is not None:
+            behind = self.backdrop[y0:y1, x0:x1]
+            rgb = behind + (tint - behind) * _TINT_AMOUNT
+        else:
+            rgb = np.broadcast_to(tint, (y1 - y0, x1 - x0, 3)).copy()
+        from_top = np.clip((ys - top) / max(look.pill_h, 1), 0.0, 1.0)
+        edge = np.clip(1 - np.abs(d + 0.7), 0.0, 1.0)
+        highlight = edge * (1 - from_top) * (0.55 - 0.35 * look.dark)
+        rgb = rgb + (1 - rgb) * highlight[..., None]
+        outline = edge * (0.07 + 0.05 * look.dark)
+        line_colour = _BLACK if look.dark < 0.5 else _WHITE
+        rgb = rgb + (line_colour - rgb) * outline[..., None]
+        _over(canvas, rgb, cover * pill_alpha, y0, x0)
 
-        # The text, clipped to the glass and kept clear of the Stop button (it
-        # is revealed as the pill widens). New words replace old ones in two
-        # halves, old out then new in, so two sentences never sit on top of
-        # each other half-faded.
-        text_x = int(round(cx - hw + _PAD_L))
-        block_h = _LINE_H * (max(len(look.lines), 1) - 1) + 18
-        text_y = int(round(cy - block_h / 2 - 3))
-        stop_left = cx + hw - 9 - 2 * _STOP_R - _STOP_GAP / 2
-        room = cover * np.clip(stop_left - xs, 0.0, 1.0) if look.stop > 0.01 else cover
-        if look.old_lines:
+        # The content, clipped to the glass. New content replaces old in two
+        # halves (old out, then new in), so two texts never sit on top of each other.
+        if look.old_card is not None:
             old_w, new_w = max(0.0, 1 - 2 * look.fade), max(0.0, 2 * look.fade - 1)
         else:
             old_w, new_w = 0.0, 1.0
-        for lines, weight in ((look.old_lines, old_w), (look.lines, new_w)):
-            if lines and weight > 0.01:
-                self._text(canvas, lines, text_x, text_y, weight * pill_alpha, room, x0, y0)
+        for card, weight in ((look.old_card, old_w), (look.card, new_w)):
+            if card is not None and weight > 0.01:
+                self._content(canvas, card, look, weight * pill_alpha, cover, x0, y0)
 
-        if look.stop > 0.01:
-            self._stop(canvas, cx + hw - 9 - _STOP_R, cy, look.stop * pill_alpha, look.hover_stop)
-
-    def _text(self, canvas, lines, x, y, alpha, cover, cover_x0, cover_y0) -> None:
-        img = self.text_image(lines)
-        h, w = img.shape[:2]
-        # Only the part that lies on the glass and inside the window.
-        left, top = max(x, cover_x0), max(y, cover_y0)
-        right = min(x + w, cover_x0 + cover.shape[1])
-        bottom = min(y + h, cover_y0 + cover.shape[0])
-        if right <= left or bottom <= top:
+    def _content(self, canvas, card: Card, look: Look, alpha: float, cover, cx0: int, cy0: int) -> None:
+        left, top, right, bottom = pill_box(look)
+        mid_y = (top + bottom) / 2
+        if card.kind == "controls":
+            for i, name in enumerate(("mic", "keys", "gear")):
+                bx = _CW / 2 + (i - 1) * _BUTTON_GAP
+                if look.hover == name:  # a soft disc under the hovered button
+                    self._disc(canvas, bx, mid_y, 13, _ink("muted", look.dark), 0.22 * alpha)
+                self._icon(canvas, name, bx, mid_y, _ink("title" if look.hover == name else "body", look.dark),
+                           alpha, cover, cx0, cy0)
             return
-        part = img[top - y:bottom - y, left - x:right - x]
-        clip = cover[top - cover_y0:bottom - cover_y0, left - cover_x0:right - cover_x0]
-        _over(canvas, part[..., :3], part[..., 3] * clip * alpha, top, left)
+        if card.kind == "input":
+            self._input(canvas, card, look, alpha, cover, cx0, cy0)
+            return
+        y = top + (_PAD_Y if card.body else (_PILL_H1 - 18) / 2)
+        x = left + _PAD_X
+        room = right - (10 + 2 * _STOP_R + 9 if card.stop else _PAD_X)
+        if card.title:
+            ty = top + (_PILL_H1 - 18) / 2 if not card.body else y
+            self._text(canvas, card.title, "title", x, ty, _ink("title", look.dark), alpha, cover, cx0, cy0, room)
+            if card.timer:
+                tx = x + _font("title").getlength(card.title) + _font("body").getlength("  ")
+                self._text(canvas, card.timer, "body", tx, ty, _ink("muted", look.dark), alpha, cover, cx0, cy0, room)
+            y = ty + _TITLE_H
+        role = "muted" if card.body_muted else "body"
+        for line in card.body:
+            self._text(canvas, line, "body", x, y, _ink(role, look.dark), alpha, cover, cx0, cy0, room)
+            y += _BODY_H
+        if card.stop and look.stop > 0.01:
+            self._stop(canvas, right - 9 - _STOP_R, top + _PILL_H1 / 2, look.stop * alpha,
+                       look.hover == "stop", look.dark)
 
-    def _stop(self, canvas, cx: float, cy: float, alpha: float, hover: bool) -> None:
-        """Stop: a light round button with a dark square, the accent when the mouse is on it."""
+    def _text(self, canvas, text, kind, x, y, colour, alpha, cover, cx0, cy0, clip_right) -> None:
+        mask = _text_mask(text, kind)
+        h, w = mask.shape
+        xi, yi = int(round(x)), int(round(y))
+        x_end = min(xi + w, int(clip_right), cx0 + cover.shape[1])
+        y_end = min(yi + h, cy0 + cover.shape[0])
+        xl, yt = max(xi, cx0), max(yi, cy0)
+        if x_end <= xl or y_end <= yt:
+            return
+        part = mask[yt - yi:y_end - yi, xl - xi:x_end - xi]
+        clip = cover[yt - cy0:y_end - cy0, xl - cx0:x_end - cx0]
+        _over(canvas, colour, part * clip * alpha, yt, xl)
+
+    def _icon(self, canvas, name, cx, cy, colour, alpha, cover, cx0, cy0) -> None:
+        glyph = _ICONS[name]
+        font = _font("icon")
+        box = font.getbbox(glyph)
+        x = cx - (box[0] + box[2]) / 2
+        y = cy - (box[1] + box[3]) / 2
+        self._text(canvas, glyph, "icon", x, y, colour, alpha, cover, cx0, cy0, _CW)
+
+    def _disc(self, canvas, cx, cy, r, colour, alpha) -> None:
+        size = int(2 * r + 4)
+        x0, y0 = int(cx - size / 2), int(cy - size / 2)
+        xs, ys = _XS[:, x0:x0 + size], _YS[y0:y0 + size]
+        disc = np.clip(r + 0.5 - np.hypot(xs - cx, ys - cy), 0.0, 1.0)
+        _over(canvas, colour, disc * alpha, y0, x0)
+
+    def _stop(self, canvas, cx, cy, alpha, hover, dark) -> None:
+        """Stop: a solid disc with a square in it: black on light glass, white on dark, cyan under the mouse."""
+        disc_rgb = _ACCENT if hover else (_BLACK + (_WHITE - _BLACK) * dark)
+        self._disc(canvas, cx, cy, _STOP_R, disc_rgb, alpha)
         size = 2 * _STOP_R + 4
         x0, y0 = int(cx - size / 2), int(cy - size / 2)
         xs, ys = _XS[:, x0:x0 + size], _YS[y0:y0 + size]
-        disc = np.clip(_STOP_R + 0.5 - np.hypot(xs - cx, ys - cy), 0.0, 1.0)
-        _over(canvas, _rgb01(style.ACCENT if hover else (226, 236, 241)), disc * alpha, y0, x0)
-        square = np.clip(4.5 - np.abs(xs - cx), 0.0, 1.0) * np.clip(4.5 - np.abs(ys - cy), 0.0, 1.0)
-        _over(canvas, _PLATE, square * alpha, y0, x0)
+        square = np.clip(3.6 - np.abs(xs - cx), 0.0, 1.0) * np.clip(3.6 - np.abs(ys - cy), 0.0, 1.0)
+        mark = _BLACK if (hover or dark > 0.5) else _WHITE
+        _over(canvas, mark, square * alpha, y0, x0)
 
-    def _orb(self, canvas: np.ndarray, field: np.ndarray, look: Look) -> None:
-        """The reactor on a disc of ink glass, with a soft shadow and a cyan glow round it."""
-        x0 = y0 = 0  # `canvas` is the orb's own patch of the frame
-        a = min(1.0, look.appear * 1.6)  # the orb arrives first, then the pill grows out of it
-        _over(canvas, _BLACK, _ORB_SHADOW * a, y0, x0)
-        _over(canvas, _rgb01(style.ACCENT), _ORB_GLOW * (0.10 + 0.22 * look.glow) * a, y0, x0)
-        disc_rgb = np.broadcast_to(_PLATE, (_ORB_PATCH, _ORB_PATCH, 3)).copy()
-        o = (_ORB_PATCH - REACTOR) // 2
-        disc_rgb[o:o + REACTOR, o:o + REACTOR] = field.astype(np.float32) / 255.0
-        disc_rgb = disc_rgb + (1 - disc_rgb) * (_ORB_RIM * 0.25)[..., None]
-        _over(canvas, disc_rgb, _ORB_DISC * 0.96 * a, y0, x0)
+    def _input(self, canvas, card: Card, look: Look, alpha, cover, cx0, cy0) -> None:
+        left, top, right, bottom = pill_box(look)
+        mid_y = (top + bottom) / 2
+        x = left + _PAD_X
+        field_right = right - 6 - 2 * _SEND_R - 8
+        ty = mid_y - 9
+        font = _font("body")
+        if not card.text:
+            self._text(canvas, "Ask Jarvis", "body", x, ty, _ink("muted", look.dark), alpha, cover, cx0, cy0,
+                       field_right)
+            shown, caret_x = "", x
+        else:
+            # Keep the caret in view: if the text is wider than the field, show its end.
+            shown = card.text
+            room = field_right - x
+            start = 0
+            while font.getlength(shown[start:card.caret]) > room and start < card.caret:
+                start += 1
+            shown = shown[start:]
+            self._text(canvas, shown, "body", x, ty, _ink("title", look.dark), alpha, cover, cx0, cy0, field_right)
+            caret_x = x + font.getlength(card.text[start:card.caret])
+        if look.caret_on:  # a cyan caret: Jarvis is listening to your keys
+            xs, ys = _XS[:, int(caret_x):int(caret_x) + 3], _YS[int(mid_y - 9):int(mid_y + 9)]
+            bar = np.clip(1.0 - np.abs(xs - (caret_x + 0.75)), 0.0, 1.0) * np.ones_like(ys)
+            _over(canvas, _ACCENT, bar * alpha, int(mid_y - 9), int(caret_x))
+        if card.text.strip():  # send: a cyan disc with an arrow, only once there is something to send
+            sx = right - 6 - _SEND_R
+            self._disc(canvas, sx, mid_y, _SEND_R, _ACCENT, alpha * (1.0 if look.hover != "send" else 0.85))
+            self._icon(canvas, "send", sx, mid_y, np.array([6, 30, 62], np.float32) / 255, alpha, cover, cx0, cy0)
 
 
-def _straight_rgba(frame: np.ndarray) -> Image.Image:
+def straight_rgba(frame: np.ndarray) -> Image.Image:
     """A frame (premultiplied BGRA) as an ordinary see-through PIL image, for tests and screenshots."""
     bgra = frame.astype(np.float32)
     alpha = bgra[..., 3:4]
@@ -715,72 +878,54 @@ def _straight_rgba(frame: np.ndarray) -> Image.Image:
     return Image.fromarray(np.concatenate([np.clip(rgb + 0.5, 0, 255), alpha], axis=2).astype(np.uint8), "RGBA")
 
 
-def stop_hit(look: Look, px: float, py: float) -> bool:
-    """Is window point (px, py) on the Stop button (with a little slack)?"""
-    cx = _CW / 2 + look.pill_w / 2 - 9 - _STOP_R
-    cy = _PILL_TOP + look.pill_h / 2
-    return look.stop > 0.5 and math.hypot(px - cx, py - cy) <= _STOP_R + 4
-
-
-def _speech_progress() -> float | None:
-    """How far through the clip being spoken Jarvis is (0..1), or None if not speaking."""
-    snap = _speech
-    if snap is None:
-        return None
-    start, env, step = snap
-    return min(max((time.monotonic() - start) / (len(env) * step), 0.0), 1.0)
-
-
-def settled_look(hud_state: str, lines: list[list[Span]], hover_stop: bool = False,
-                 level: float = 0.0, renderer: "_Renderer | None" = None) -> Look:
-    """What the HUD looks like once every spring has come to rest."""
-    renderer = renderer or _Renderer()
-    busy = hud_state in _BUSY
-    return Look(appear=1.0, pill_w=renderer.pill_width(lines, busy), pill_h=_H2 if len(lines) > 1 else _H1,
-                lines=lines, old_lines=[], fade=1.0, stop=1.0 if busy else 0.0, hover_stop=hover_stop,
-                glow=level)
-
-
 def render_preview_image(
-    hud_state: str = "listening",
-    status: str | None = None,
-    caption: str = "Jarvis, check Bengaluru weather and Nifty",
-    level: float = 0.65,
-    hover_stop: bool = False,
+    hud_state: str = "thinking",
+    status: str = "Opening excalidraw.com",
+    caption: str = "",
+    reply: str = "",
+    level: float = 0.5,
+    hover: str | None = None,
+    backdrop: Image.Image | None = None,
+    card: Card | None = None,
 ) -> Image.Image:
     """
-    Pure, headless renderer for tests and screenshots: the HUD at rest, as an
-    RGBA image of the whole window (see-through outside the orb and pill).
+    Pure, headless renderer for tests and screenshots: the overlay at rest
+    over `backdrop` (an image the window's size; plain light grey if None),
+    as an RGBA image of the whole window.
     """
-    reactor = Reactor()
-    for _ in range(18):
-        reactor.advance(0.03, level, hud_state)
-    rings, hot = _PALETTE.get(hud_state, _PALETTE["listening"])
-    field = paint_reactor(reactor, rings, hot, pulse=(hud_state == "thinking"))
-    timer = "1.4s" if hud_state == "thinking" else ""
-    lines = layout_text(hud_state, status or "", caption, timer)
+    snap = Snapshot(hud_state, status, caption, reply, time.monotonic() + 10, time.monotonic() - 1.4)
+    card = card if card is not None else layout_card(snap, time.monotonic())
     renderer = _Renderer()
-    return _straight_rgba(renderer.frame(field, settled_look(hud_state, lines, hover_stop, level, renderer)))
+    back = backdrop.convert("RGB").resize((_CW, _CH)) if backdrop is not None else Image.new("RGB", (_CW, _CH),
+                                                                                             (236, 238, 242))
+    back_arr = np.asarray(back, np.uint8)
+    renderer.backdrop = blur_backdrop(back_arr)
+    dark = 1.0 if luminance(renderer.backdrop) < 0.45 else 0.0
+    orb = Orb()
+    mode = hud_state if hud_state in ORB_LOOKS else "idle"
+    for _ in range(30):
+        orb.advance(1 / 30, level, mode)
+    if hud_state == "idle":
+        radius = _R_HOVER if card is not None else _R_IDLE
+    else:
+        radius = _R_LISTEN if hud_state == "listening" else _R_ACTIVE
+    look_vec = ORB_LOOKS[mode]
+    if hud_state == "listening":
+        look_vec = look_vec + (_CYAN - look_vec) * min(1.0, level * 1.2)
+    w, h = card_size(card) if card else (_PILL_MIN, _PILL_H1)
+    look = Look(orb_r=radius, orb_look=look_vec, appear=1.0 if card else 0.0, pill_w=w, pill_h=h, card=card,
+                stop=1.0 if (card and card.stop) else 0.0, hover=hover, dark=dark)
+    frame = renderer.frame(paint_orb(orb, radius, look_vec), look)
+    return straight_rgba(frame)
 
 
-# --- Win32 monitor & window helpers ------------------------------------------
+# --- Win32 helpers ------------------------------------------------------------------------
 class _RECT(ctypes.Structure):
     _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
 
 class _MONITORINFO(ctypes.Structure):
     _fields_ = [("cbSize", ctypes.c_uint32), ("rcMonitor", _RECT), ("rcWork", _RECT), ("dwFlags", ctypes.c_uint32)]
-
-
-def _active_work_area(user32) -> tuple[int, int, int, int]:
-    """Return (left, top, right, bottom) of the work area on the active monitor."""
-    fg = user32.GetForegroundWindow()
-    mon = user32.MonitorFromWindow(fg, 2)
-    info = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
-    if user32.GetMonitorInfoW(mon, ctypes.byref(info)):
-        r = info.rcWork
-        return r.left, r.top, r.right, r.bottom
-    return 0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
 
 
 class _BLENDFUNCTION(ctypes.Structure):
@@ -808,6 +953,10 @@ _u32.UpdateLayeredWindow.argtypes = [
     ctypes.POINTER(wintypes.POINT), wintypes.COLORREF, ctypes.POINTER(_BLENDFUNCTION), wintypes.DWORD,
 ]
 _u32.UpdateLayeredWindow.restype = wintypes.BOOL
+_u32.GetForegroundWindow.restype = wintypes.HWND
+_u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+_u32.MonitorFromWindow.restype = wintypes.HANDLE
+_u32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
 _g32.CreateCompatibleDC.argtypes = [wintypes.HDC]
 _g32.CreateCompatibleDC.restype = wintypes.HDC
 _g32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p),
@@ -815,6 +964,38 @@ _g32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT, 
 _g32.CreateDIBSection.restype = wintypes.HBITMAP
 _g32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
 _g32.SelectObject.restype = wintypes.HGDIOBJ
+_g32.BitBlt.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HDC,
+                        ctypes.c_int, ctypes.c_int, wintypes.DWORD]
+_g32.BitBlt.restype = wintypes.BOOL
+
+
+def _active_work_area() -> tuple[int, int, int, int]:
+    """(left, top, right, bottom) of the work area on the monitor you're working on."""
+    mon = _u32.MonitorFromWindow(_u32.GetForegroundWindow(), 2)  # MONITOR_DEFAULTTONEAREST
+    info = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
+    if not _u32.GetMonitorInfoW(mon, ctypes.byref(info)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    r = info.rcWork
+    return r.left, r.top, r.right, r.bottom
+
+
+class _Bitmap:
+    """A _CW x _CH 32-bit bitmap in memory that Windows can draw from or into."""
+
+    def __init__(self, screen_dc) -> None:
+        self.dc = _g32.CreateCompatibleDC(screen_dc)
+        header = _BITMAPINFOHEADER(biSize=ctypes.sizeof(_BITMAPINFOHEADER), biWidth=_CW,
+                                   biHeight=-_CH, biPlanes=1, biBitCount=32)  # negative height: rows top-down
+        self.bits = ctypes.c_void_p()
+        bitmap = _g32.CreateDIBSection(screen_dc, ctypes.byref(header), 0, ctypes.byref(self.bits), None, 0)
+        if not bitmap:
+            raise ctypes.WinError(ctypes.get_last_error())
+        _g32.SelectObject(self.dc, bitmap)  # kept for the overlay's whole life
+
+    def array(self) -> np.ndarray:
+        """A copy of the bitmap's pixels as H x W x 4 (BGRA) uint8."""
+        buf = (ctypes.c_ubyte * (_CW * _CH * 4)).from_address(self.bits.value)
+        return np.frombuffer(buf, np.uint8).reshape(_CH, _CW, 4).copy()
 
 
 class _LayeredSurface:
@@ -822,197 +1003,53 @@ class _LayeredSurface:
     Draws whole frames, with per-pixel transparency, onto a window
     (UpdateLayeredWindow). Windows blends each pixel with what is behind it,
     and a click on a fully see-through pixel goes to the window underneath.
-    Measured 2026-12-16: one update takes about 0.25 ms.
+    Also captures the screen behind the window, for the frosted glass: the
+    window is excluded from capture, so the capture shows what is under it.
     """
 
     def __init__(self, hwnd: int) -> None:
         self.hwnd = hwnd
         self._screen_dc = _u32.GetDC(None)
-        self._dc = _g32.CreateCompatibleDC(self._screen_dc)
-        header = _BITMAPINFOHEADER(biSize=ctypes.sizeof(_BITMAPINFOHEADER), biWidth=_CW,
-                                   biHeight=-_CH, biPlanes=1, biBitCount=32)  # negative height: rows top-down
-        self._bits = ctypes.c_void_p()
-        bitmap = _g32.CreateDIBSection(self._screen_dc, ctypes.byref(header), 0, ctypes.byref(self._bits), None, 0)
-        if not bitmap:
-            raise ctypes.WinError(ctypes.get_last_error())
-        _g32.SelectObject(self._dc, bitmap)  # kept for the HUD's whole life
+        self._out = _Bitmap(self._screen_dc)
+        self._grab = _Bitmap(self._screen_dc)
 
     def show(self, frame: np.ndarray, x: int, y: int) -> None:
         """Put `frame` (H x W x 4 premultiplied BGRA, uint8) on screen with its top-left at (x, y)."""
         data = frame.tobytes()
-        ctypes.memmove(self._bits, data, len(data))
+        ctypes.memmove(self._out.bits, data, len(data))
         blend = _BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER, use the pixels' own alpha
         if not _u32.UpdateLayeredWindow(self.hwnd, self._screen_dc, ctypes.byref(wintypes.POINT(x, y)),
-                                        ctypes.byref(wintypes.SIZE(_CW, _CH)), self._dc,
+                                        ctypes.byref(wintypes.SIZE(_CW, _CH)), self._out.dc,
                                         ctypes.byref(wintypes.POINT(0, 0)), 0, ctypes.byref(blend), 2):  # ULW_ALPHA
             raise ctypes.WinError(ctypes.get_last_error())
 
-
-# --- the pill -------------------------------------------------------------
-# Amber hand design (2026-12-10), Reactor plate since 2026-12-16: a grip you can see is a grip, then the
-# buttons in rising order of use: settings, keyboard, and the mic as the main
-# control (the only one on a raised disc). The gear was briefly a right-click
-# menu; a visible button is easier to find and doesn't pop a plain Windows menu.
-_PW, _PH = 130, 34         # pill size in pixels
-_GRIP_X = 13               # centre of the 2x3 grip dots (the drag area)
-_MIC_X = _PW - 20          # centre of the mic button
-_KEYS_X = _PW - 51         # centre of the keyboard (type) button
-_GEAR_X = _PW - 82         # centre of the settings (gear) button
-_BUTTONS = (("mic", _MIC_X, 15), ("keys", _KEYS_X, 14), ("gear", _GEAR_X, 14))  # (name, centre x, hit radius)
-_BOX_W, _BOX_H = 440, 50   # the text box opened by the keyboard button
-_PILL_POS = Path(__file__).resolve().parents[2] / "data" / "pill.json"
+    def capture_behind(self, x: int, y: int) -> np.ndarray:
+        """What the screen shows under the window at (x, y), as H x W x 3 RGB uint8."""
+        if not _g32.BitBlt(self._grab.dc, 0, 0, _CW, _CH, self._screen_dc, x, y, 0x00CC0020):  # SRCCOPY
+            raise ctypes.WinError(ctypes.get_last_error())
+        return self._grab.array()[..., 2::-1]
 
 
-def pill_button_at(px: float, py: float) -> str | None:
-    """Which pill button is at pill point (px, py): "mic", "keys", "gear", or None (the drag area)."""
-    for name, cx, radius in _BUTTONS:
-        if math.hypot(px - cx, py - _PH / 2) <= radius:
-            return name
-    return None
-
-
-def _draw_gear(d: ImageDraw.ImageDraw, cx: float, cy: float, k: int, ink: tuple[int, int, int],
-               hole: tuple[int, int, int]) -> None:
-    """
-    A settings cog at (cx, cy), drawn at scale k: eight square teeth around a
-    ring, with a hole in the middle (painted `hole`, the colour behind it).
-    Each tooth is a small square turned to face outwards (rotated with
-    cos/sin), so the outline stays even.
-    """
-    teeth, r_out, r_in, half_w = 8, 7.6 * k, 5.2 * k, 1.5 * k
-    for i in range(teeth):
-        a = TAU * i / teeth
-        ca, sa = math.cos(a), math.sin(a)
-        # The tooth's four corners: from the ring (r_in) out to r_out, half_w either side.
-        corners = [(cx + ca * r - sa * s, cy + sa * r + ca * s) for r, s in
-                   ((r_in, -half_w), (r_out, -half_w), (r_out, half_w), (r_in, half_w))]
-        d.polygon(corners, fill=ink)
-    d.ellipse((cx - 5.6 * k, cy - 5.6 * k, cx + 5.6 * k, cy + 5.6 * k), fill=ink)       # the ring's body
-    d.ellipse((cx - 2.4 * k, cy - 2.4 * k, cx + 2.4 * k, cy + 2.4 * k), fill=hole)  # the hole
-
-
-def _render_pill(hover: str | None) -> Image.Image:
-    """
-    Draw the pill at 3x size and shrink it, for smooth (anti-aliased) edges.
-    hover: "mic", "keys", "gear" or None, for which button lights up under the mouse.
-    """
-    k = 3
-    w, h = _PW * k, _PH * k
-    cy = h // 2
-    img = Image.new("RGB", (w, h), _KEY)
-    d = ImageDraw.Draw(img)
-    # Ink plate with cut corners and a 1 px rim, the same as every other Jarvis surface (style.py).
-    style.plate(d, (0, 0, w - 1, h - 1), 8 * k, fill=style.INK, outline=style.RIM, width=k)
-    # Left: six grip dots (two columns of three), the universal "drag me" sign.
-    for col in (-1, 1):
-        for row in (-1, 0, 1):
-            x, y = _GRIP_X * k + col * 2.5 * k, cy + row * 5 * k
-            d.ellipse((x - 1.3 * k, y - 1.3 * k, x + 1.3 * k, y + 1.3 * k), fill=style.RIM)
-    # The gear: like the keyboard, no background until hovered.
-    gx = _GEAR_X * k
-    if hover == "gear":
-        d.ellipse((gx - 13 * k, cy - 13 * k, gx + 13 * k, cy + 13 * k), fill=style.INK_2)
-    on = hover == "gear"
-    _draw_gear(d, gx, cy, k, style.TEXT if on else style.MUTED, style.INK_2 if on else style.INK)
-    # Middle: the keyboard button. No background until hovered: it is the secondary action.
-    kx = _KEYS_X * k
-    if hover == "keys":
-        d.ellipse((kx - 13 * k, cy - 13 * k, kx + 13 * k, cy + 13 * k), fill=style.INK_2)
-    keys_ink = style.TEXT if hover == "keys" else style.MUTED
-    d.rounded_rectangle((kx - 8.5 * k, cy - 5.5 * k, kx + 8.5 * k, cy + 5.5 * k), radius=2 * k,
-                        outline=keys_ink, width=int(1.5 * k))
-    for row, y in enumerate((cy - 2.5 * k, cy + 0.2 * k)):
-        for i in range(4):
-            x = kx - 5.4 * k + i * 3.6 * k + (0.9 * k if row else 0)
-            d.rectangle((x - 0.8 * k, y - 0.7 * k, x + 0.8 * k, y + 0.7 * k), fill=keys_ink)
-    d.line((kx - 3.5 * k, cy + 3 * k, kx + 3.5 * k, cy + 3 * k), fill=keys_ink, width=int(1.4 * k))  # space bar
-    # Right: the mic, the main control, so it always sits on a raised disc.
-    mx, br = _MIC_X * k, 13 * k
-    d.ellipse((mx - br, cy - br, mx + br, cy + br), fill=style.INK_HOVER if hover == "mic" else style.INK_2,
-              outline=style.ACCENT_DIM, width=k)
-    ink = style.TEXT
-    d.rounded_rectangle((mx - 3 * k, cy - 8 * k, mx + 3 * k, cy + 2 * k), radius=3 * k, fill=ink)  # mic head
-    d.arc((mx - 6 * k, cy - 6 * k, mx + 6 * k, cy + 5 * k), start=10, end=170, fill=ink, width=int(1.5 * k))
-    d.line((mx, cy + 5 * k, mx, cy + 8 * k), fill=ink, width=int(1.5 * k))  # stand
-    d.line((mx - 3 * k, cy + 8 * k, mx + 3 * k, cy + 8 * k), fill=ink, width=int(1.5 * k))
-    return img.resize((_PW, _PH), Image.Resampling.LANCZOS)
-
-
-# The typed box (Amber hand 2026-12-10, Reactor plate 2026-12-16): the same
-# ink plate as the HUD and pill, so it reads as part of Jarvis rather than a
-# stray Windows field. Left, the Jarvis mark says who you are talking to;
-# right, a send button that turns cyan once there is something to send.
-_BOX_MARK = 22                       # the mark's size (px)
-_BOX_TEXT_X = 14 + _BOX_MARK + 12    # where typing starts
-_SEND_R = 15                         # the send button's radius
-_SEND_CX = _BOX_W - 9 - _SEND_R      # its centre
-
-
-def render_box(ready: bool) -> Image.Image:
-    """
-    The typed box's background (the text field sits on top of it), drawn 3x
-    and shrunk for smooth edges, on the colour-key colour so its corners are
-    see-through. ready: is there text to send (the send button lights up)?
-    """
-    k = 3
-    w, h = _BOX_W * k, _BOX_H * k
-    cy = h // 2
-    img = Image.new("RGB", (w, h), _KEY)
-    d = ImageDraw.Draw(img)
-    style.plate(d, (0, 0, w - 1, h - 1), 10 * k, fill=style.INK, outline=style.RIM, width=k)
-    # Send: an up arrow on a disc. Grey and quiet when empty, cyan when ready.
-    sx, r = _SEND_CX * k, _SEND_R * k
-    d.ellipse((sx - r, cy - r, sx + r, cy + r), fill=style.ACCENT if ready else style.INK_2)
-    ink = style.INK if ready else style.GREY
-    lw = int(2 * k)
-    d.line((sx, cy + 6 * k, sx, cy - 6 * k), fill=ink, width=lw)                             # shaft
-    d.line((sx - 5 * k, cy - 1 * k, sx, cy - 6 * k, sx + 5 * k, cy - 1 * k), fill=ink, width=lw,
-           joint="curve")                                                                   # head
-    img = img.resize((_BOX_W, _BOX_H), Image.Resampling.LANCZOS)
-    m = style.mark(_BOX_MARK)
-    img.paste(m, (14, (_BOX_H - _BOX_MARK) // 2), m)
-    return img
-
-
-def box_position(pill: tuple[int, int], work_area: tuple[int, int, int, int]) -> tuple[int, int]:
-    """
-    Top-left corner for the text box: centred on the pill, 8 px above it,
-    or below it if there is no room above; always inside the work area
-    (the screen minus the taskbar).
-    """
-    px, py = pill
-    left, top, right, bottom = work_area
-    x = px + _PW // 2 - _BOX_W // 2
-    y = py - _BOX_H - 8
-    if y < top:
-        y = py + _PH + 8
-    x = min(max(x, left), right - _BOX_W)
-    y = min(max(y, top), bottom - _BOX_H)
-    return x, y
-
-
-def _load_pill_pos() -> tuple[int, int] | None:
+def _load_orb_pos() -> tuple[int, int] | None:
+    """The orb's saved screen position (its centre), or None if it was never moved."""
     try:
-        data = json.loads(_PILL_POS.read_text(encoding="utf-8"))
+        data = json.loads(_ORB_POS.read_text(encoding="utf-8"))
         return int(data["x"]), int(data["y"])
     except FileNotFoundError:
-        return None  # never dragged: use the default spot above the taskbar
+        return None
     except (ValueError, KeyError, TypeError) as e:
-        # A damaged file (half-written, edited by hand) used to kill the whole
-        # HUD thread at startup: no HUD, no pill. A saved position is only a
-        # convenience, so say so in the log and use the default spot; the
-        # next drag writes a good file over it.
-        print(f"[hud] ignoring damaged {_PILL_POS.name} ({e}); using the default pill position")
+        # A damaged file must not kill the overlay thread: the position is only a convenience.
+        print(f"[hud] ignoring damaged {_ORB_POS.name} ({e}); using the default position")
         return None
 
 
-def _save_pill_pos(x: int, y: int) -> None:
-    _PILL_POS.write_text(json.dumps({"x": x, "y": y}), encoding="utf-8")
+def _save_orb_pos(x: int, y: int) -> None:
+    _ORB_POS.write_text(json.dumps({"x": x, "y": y}), encoding="utf-8")
 
 
-def _run(show_hud: bool, show_pill: bool) -> None:
+# --- the window ------------------------------------------------------------------------
+def _run(show_hud: bool, show_idle_orb: bool) -> None:
     import tkinter as tk
-    from PIL import ImageTk
 
     user32 = ctypes.windll.user32
     user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
@@ -1023,403 +1060,326 @@ def _run(show_hud: bool, show_pill: bool) -> None:
     user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
     user32.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     user32.SetWindowDisplayAffinity.restype = ctypes.c_bool
-    user32.GetForegroundWindow.restype = ctypes.c_void_p
-    user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-    user32.MonitorFromWindow.restype = ctypes.c_void_p
-    user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-
+    user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+    user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, ctypes.c_uint]
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except (AttributeError, OSError):
-        pass
+        pass  # already set by another part of Jarvis
 
     root = tk.Tk()
     root.overrideredirect(True)
     root.attributes("-topmost", True)
-    key = "#%02x%02x%02x" % _KEY  # the idle pill and text box still use colour-key transparency
-    root.configure(bg=key)
     root.attributes("-alpha", 0.0)  # invisible until the first frame is drawn
 
-    def _default_pos() -> tuple[int, int]:
-        # Top centre of the screen you're working on, like Skydive: out of the
-        # way of the taskbar and of most content, and where the eye goes for status.
-        wl, wt, wr, wb = _active_work_area(user32)
-        return wl + ((wr - wl) - _CW) // 2, wt + 2
+    def default_centre() -> tuple[int, int]:
+        """Top centre of the screen you're working on, like Skydive: where the eye goes for status."""
+        wl, wt, wr, _ = _active_work_area()
+        return wl + (wr - wl) // 2, wt + _ORB_SCREEN_Y
 
-    anchor_x, anchor_y = _default_pos()
-    root.geometry(f"{_CW}x{_CH}+{anchor_x}+{anchor_y}")
+    saved = _load_orb_pos()
+    centre = saved or default_centre()  # the orb's centre on screen
+    custom = saved is not None
+
+    def window_xy() -> tuple[int, int]:
+        return int(centre[0] - _ORB_CX), int(centre[1] - _ORB_CY)
+
+    wx, wy = window_xy()
+    root.geometry(f"{_CW}x{_CH}+{wx}+{wy}")
     root.update_idletasks()
 
-    # Make the HUD non-activating (never steals focus) and hidden from screenshots.
+    # Non-activating (never steals focus), not in Alt+Tab, hidden from screenshots.
     hwnd = user32.GetAncestor(ctypes.c_void_p(root.winfo_id()), 2) or ctypes.c_void_p(root.winfo_id())
     GWL_EXSTYLE = -20
-    WS_EX_TOOLWINDOW = 0x00000080
-    WS_EX_NOACTIVATE = 0x08000000
-    WS_EX_LAYERED = 0x00080000
+    WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_LAYERED = 0x80, 0x08000000, 0x00080000
     exstyle = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
-    # Per-pixel transparency (UpdateLayeredWindow) refuses a window whose
-    # transparency was set the simple way ("-alpha" above, used only to keep
-    # it invisible while starting). Switching the layered style off and on
-    # again resets that, so _LayeredSurface can draw it.
+    # Per-pixel transparency refuses a window whose transparency was set the
+    # simple way ("-alpha" above). Switching the layered style off and on resets that.
     user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle & ~WS_EX_LAYERED)
     user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle | WS_EX_LAYERED)
-    user32.SetWindowDisplayAffinity(hwnd, 0x00000011)
+    user32.SetWindowDisplayAffinity(hwnd, 0x00000011)  # WDA_EXCLUDEFROMCAPTURE
     surface = _LayeredSurface(hwnd)
-    _blank = np.zeros((_CH, _CW, 4), np.uint8)
-    surface.show(_blank, anchor_x, anchor_y)
+    blank = np.zeros((_CH, _CW, 4), np.uint8)
+    surface.show(blank, wx, wy)
 
-    renderer = _Renderer()
-    reactor, auto = Reactor(), _AutoLevel()
-    rings, hot = _PALETTE["listening"]  # the reactor's colours, eased toward the state's colours
-    # The motion. Responses follow Apple's defaults (WWDC 2018): about a third
-    # of a second, critically damped (no bounce), because these changes are
-    # caused by Jarvis, not flung by your hand. With Windows' animation effects
-    # off, sizes change at once and only the fades remain.
+    # --- the invisible text field that takes the keys while typing ----------------
+    # The overlay window never takes focus, so typing goes to a separate,
+    # fully transparent window holding a tkinter Entry; the pill draws its text.
+    keys_win = tk.Toplevel(root)
+    keys_win.overrideredirect(True)
+    keys_win.attributes("-alpha", 0.0)
+    keys_win.attributes("-topmost", True)
+    keys_win.geometry("1x1+0+0")
+    entry = tk.Entry(keys_win)
+    entry.pack()
+    keys_win.withdraw()
+    keys_win.update_idletasks()
+    keys_hwnd = user32.GetAncestor(ctypes.c_void_p(keys_win.winfo_id()), 2) or ctypes.c_void_p(keys_win.winfo_id())
+    user32.SetWindowDisplayAffinity(keys_hwnd, 0x00000011)
+    typing: dict = {"open": False, "previous": None}
+
+    def open_typing() -> None:
+        # The overlay never takes focus, so the window in front is still yours; remember it.
+        typing["previous"] = user32.GetForegroundWindow()
+        keys_win.geometry(f"1x1+{centre[0]}+{centre[1]}")
+        keys_win.deiconify()
+        # Windows lets a program take the keyboard only if it got the last
+        # input. After a click on the overlay it did; after the type key it
+        # did NOT (a keyboard hook only watches keys). Sending one key that
+        # means nothing (0xE8, the same "mask key" hotkey.py uses against
+        # Alt's menu bar) makes us the last input, so the box gets the keys.
+        user32.keybd_event(0xE8, 0, 0, 0)
+        user32.keybd_event(0xE8, 0, 2, 0)  # 2 = key up
+        keys_win.focus_force()
+        entry.focus_set()
+        typing["open"] = True
+
+    def close_typing(give_back: bool = True) -> None:
+        if not typing["open"]:
+            return
+        typing["open"] = False
+        entry.delete(0, "end")
+        keys_win.withdraw()
+        # Hand the keyboard back to the window you were in, so "type my email
+        # here" acts on it and your next keys land there.
+        if give_back and typing["previous"]:
+            user32.SetForegroundWindow(typing["previous"])
+
+    def send_typing(_event=None) -> None:
+        text = entry.get().strip()
+        close_typing()
+        if text and _type_handler is not None:
+            threading.Thread(target=_type_handler, args=(text,), daemon=True, name="overlay-type").start()
+
+    def typing_focus_out(_event) -> None:
+        # Clicking anywhere else closes it; checked a moment later, because
+        # focus moves briefly while the field opens.
+        keys_win.after(150, lambda: typing["open"] and keys_win.focus_get() is None and close_typing(False))
+
+    entry.bind("<Return>", send_typing)
+    entry.bind("<Escape>", lambda _e: close_typing())
+    entry.bind("<FocusOut>", typing_focus_out)
+
+    def open_settings() -> None:
+        from jarvis.settings.launch import open_settings as launch  # here, so the overlay loads without it
+
+        threading.Thread(target=launch, daemon=True, name="overlay-settings").start()
+
+    def talk() -> None:
+        if _talk_handler is not None:
+            threading.Thread(target=_talk_handler, daemon=True, name="overlay-talk").start()
+
+    # --- motion ---------------------------------------------------------------------
+    # Responses follow Apple's defaults (WWDC 2018): about a third of a second,
+    # critically damped for changes Jarvis causes. The orb's size gets a
+    # little bounce: it answers your own press, like a button giving under a finger.
+    # With Windows' animation effects off, sizes change at once and the orb's
+    # ripples, glimmer and sparkles stop; only fades remain.
     moving = _animations_on()
-    appear = Spring(0.0, 0.30)
+    orb_r = Spring(_R_IDLE, 0.32 if moving else 0, 0.78)
+    appear = Spring(0.0, 0.30 if moving else 0.12)
     pill_w = Spring(_PILL_MIN, 0.34 if moving else 0)
-    pill_h = Spring(_H1, 0.28 if moving else 0)
+    pill_h = Spring(_PILL_H1, 0.28 if moving else 0)
     stop_shown = Spring(0.0, 0.20)
-    lines_now: list = []    # the text on the pill
-    lines_old: list = []    # the text it is cross-fading away from
-    fade = 1.0              # 0..1 through that cross-fade (0.14 s)
-    last = time.monotonic()
-    was_active = False
-    hidden = True  # parked: fully see-through and ticking slowly while Jarvis is idle
-    custom_pos: tuple[int, int] | None = None
-    hover_stop = False
-    drag_state: dict = {"active": False, "dx": 0, "dy": 0}
-    # What the last frame showed, so a click is tested against what you saw.
+    dark = Spring(0.0, 0.45)
+    orb, auto = Orb(), _AutoLevel()
+    look_vec = ORB_LOOKS["idle"].copy()
+    renderer = _Renderer()
+    card_now: Card | None = None
+    card_old: Card | None = None
+    fade = 1.0
+    hover: str | None = None
+    hover_left_at = 0.0       # when the mouse left the orb/pill (the controls stay a moment)
+    press: dict = {"element": None, "x": 0, "y": 0, "dragging": False, "grab": (0, 0)}
     shown: dict = {"look": None}
-    # Windows' timer normally ticks every 15.6 ms, so tkinter's after(14)
-    # really waits 31 ms: the HUD ran at 32 fps (measured 2026-12-16). Asking
-    # for 1 ms ticks gives 62 fps. Only while the HUD is on screen: finer
-    # ticks cost a little battery, and an idle Jarvis needs none.
+    last = time.monotonic()
+    last_grab = 0.0
+    fast = False              # 1 ms timer resolution on (only while animating)
     winmm = ctypes.windll.winmm
+    last_frame_key = None
+    was_busy = False
 
-    def _in_stop_target(px: int, py: int) -> bool:
-        return shown["look"] is not None and stop_hit(shown["look"], px, py)
+    def set_fast(on: bool) -> None:
+        # Windows' timer normally ticks every 15.6 ms, so after(16) really
+        # waits 31 ms (32 fps). 1 ms ticks give 60 fps, but cost a little
+        # battery, so only while something moves.
+        nonlocal fast
+        if on and not fast:
+            winmm.timeBeginPeriod(1)
+        elif fast and not on:
+            winmm.timeEndPeriod(1)
+        fast = on
 
-    def _on_motion(event) -> None:
-        nonlocal hover_stop
-        hover_stop = _in_stop_target(event.x, event.y)
+    # --- the mouse ---------------------------------------------------------------------
+    def on_motion(event) -> None:
+        nonlocal hover, centre, custom
+        if press["element"] is not None:
+            moved = math.hypot(event.x_root - press["x"], event.y_root - press["y"])
+            if press["element"] in ("orb", "pill") and (press["dragging"] or moved > 4):
+                press["dragging"] = True
+                centre = (event.x_root - press["grab"][0], event.y_root - press["grab"][1])
+                custom = True
+            return
+        hover = element_at(shown["look"], event.x, event.y)
 
-    def _on_leave(_event) -> None:
-        nonlocal hover_stop
-        hover_stop = False
+    def on_leave(_event) -> None:
+        nonlocal hover, hover_left_at
+        if press["element"] is None:
+            hover, hover_left_at = None, time.monotonic()
 
-    def _on_press(event) -> None:
-        if _in_stop_target(event.x, event.y):
-            drag_state["active"] = False
+    def on_press(event) -> None:
+        element = element_at(shown["look"], event.x, event.y)
+        press.update(element=element, x=event.x_root, y=event.y_root, dragging=False,
+                     grab=(event.x_root - centre[0], event.y_root - centre[1]))
+
+    def on_release(event) -> None:
+        element, dragged = press["element"], press["dragging"]
+        press.update(element=None, dragging=False)
+        if dragged:
+            _save_orb_pos(*centre)
+            return
+        # Act on release, and only if the mouse is still on what was pressed
+        # (Apple's tap rule: you can cancel by sliding off).
+        if element is None or element != element_at(shown["look"], event.x, event.y):
+            return
+        card = shown["look"].card if shown["look"] else None
+        if element in ("orb", "mic"):
+            close_typing(give_back=False)
+            talk()
+        elif element == "stop":
             threading.Thread(target=stop.stop_everything, daemon=True).start()
-            return
-        drag_state["active"] = True
-        drag_state["dx"] = event.x_root - anchor_x
-        drag_state["dy"] = event.y_root - anchor_y
+        elif element == "keys":
+            open_typing()
+        elif element == "gear":
+            open_settings()
+        elif element == "send":
+            send_typing()
+        elif element == "pill" and card is not None and card.kind == "status" and get_state() == "idle":
+            set_reply("")  # click a lingering reply to dismiss it
 
-    def _on_drag(event) -> None:
-        nonlocal anchor_x, anchor_y, custom_pos
-        if not drag_state["active"]:
-            return
-        anchor_x = event.x_root - drag_state["dx"]
-        anchor_y = event.y_root - drag_state["dy"]
-        custom_pos = (anchor_x, anchor_y)
-        root.geometry(f"{_CW}x{_CH}+{anchor_x}+{anchor_y}")
-
-    def _on_release(_event) -> None:
-        drag_state["active"] = False
-
-    def _on_double_click(event) -> None:
-        nonlocal custom_pos, anchor_x, anchor_y
-        if not _in_stop_target(event.x, event.y):
-            custom_pos = None
-            anchor_x, anchor_y = _default_pos()
-            root.geometry(f"{_CW}x{_CH}+{anchor_x}+{anchor_y}")
-
-    # --- the pill window ---------------------------------------------------
-    pill = None
-    if show_pill:
-        pill = tk.Toplevel(root)
-        pill.overrideredirect(True)
-        pill.configure(bg=key)
-        pill.attributes("-transparentcolor", key)
-        pill.attributes("-topmost", True)
-        saved = _load_pill_pos()
-        if saved is None:  # first run: centred just above the taskbar
-            wl, wt, wr, wb = _active_work_area(user32)
-            saved = (wl + ((wr - wl) - _PW) // 2, wb - _PH - 14)
-        pill_x, pill_y = saved
-        pill.geometry(f"{_PW}x{_PH}+{pill_x}+{pill_y}")
-        pill.update_idletasks()
-        pill_hwnd = user32.GetAncestor(ctypes.c_void_p(pill.winfo_id()), 2) or ctypes.c_void_p(pill.winfo_id())
-        pill_ex = user32.GetWindowLongPtrW(pill_hwnd, GWL_EXSTYLE)
-        user32.SetWindowLongPtrW(pill_hwnd, GWL_EXSTYLE, pill_ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
-        user32.SetWindowDisplayAffinity(pill_hwnd, 0x00000011)  # hidden from screenshots
-        pill_images = {hover: ImageTk.PhotoImage(_render_pill(hover)) for hover in (None, "mic", "keys", "gear")}
-        pill_label = tk.Label(pill, image=pill_images[None], bd=0, bg=key)
-        pill_label.pack()
-        pill_drag: dict = {"active": False, "dx": 0, "dy": 0, "moved": False}
-
-        # --- the text box (keyboard button) ---------------------------------
-        # A normal window (it must take keyboard focus), borderless, on top,
-        # hidden from screenshots. Made once, then shown and hidden.
-        # Built in layers: a picture of the plate (render_box) fills the
-        # window, the text field sits on top of its middle, and a grey
-        # "Ask Jarvis anything" label sits on the field while it is empty
-        # (tkinter's Entry has no placeholder text of its own).
-        box = tk.Toplevel(root)
-        box.withdraw()
-        box.overrideredirect(True)
-        box.attributes("-topmost", True)
-        box.configure(bg=key)
-        box.attributes("-transparentcolor", key)  # the plate's cut corners are see-through
-        box.geometry(f"{_BOX_W}x{_BOX_H}")
-        box_images = {ready: ImageTk.PhotoImage(render_box(ready)) for ready in (False, True)}
-        box_back = tk.Label(box, image=box_images[False], bd=0, bg=key)
-        box_back.place(x=0, y=0, width=_BOX_W, height=_BOX_H)
-        # Colours from style.py, written as "#rrggbb" because tkinter wants text.
-        ink, field_font = style.to_hex(style.INK), ("Segoe UI", 12)
-        box_entry = tk.Entry(
-            box, font=field_font, bd=0, relief="flat", bg=ink, fg=style.to_hex(style.TEXT),
-            insertbackground=style.to_hex(style.ACCENT), insertwidth=2,  # a cyan caret: Jarvis is listening to your keys
-            selectbackground=style.to_hex(style.ACCENT_DIM), selectforeground=style.to_hex(style.TEXT),
-            highlightthickness=0,
-        )
-        field_w = _SEND_CX - _SEND_R - 10 - _BOX_TEXT_X
-        box_entry.place(x=_BOX_TEXT_X, rely=0.5, anchor="w", width=field_w)
-        box_hint = tk.Label(box, text="Ask Jarvis anything", font=field_font, bd=0, padx=0,
-                            bg=ink, fg=style.to_hex(style.MUTED), cursor="xterm")
-        box_hint.place(x=_BOX_TEXT_X, rely=0.5, anchor="w")
-
-        def _box_changed(_event=None) -> None:
-            """Show the placeholder only when empty; light the send button only when not."""
-            has_text = bool(box_entry.get().strip())
-            if box_entry.get():
-                box_hint.place_forget()
-            else:
-                box_hint.place(x=_BOX_TEXT_X, rely=0.5, anchor="w")
-            box_back.configure(image=box_images[has_text])
-
-        def _box_click(event) -> None:
-            """A click on the plate: the send button sends, anywhere else puts the caret in the field."""
-            if math.hypot(event.x - _SEND_CX, event.y - _BOX_H / 2) <= _SEND_R + 2:
-                _send_box()
-            else:
-                box_entry.focus_set()
-
-        box_back.bind("<Button-1>", _box_click)
-        box_hint.bind("<Button-1>", lambda _e: box_entry.focus_set())
-        box_entry.bind("<KeyRelease>", _box_changed)
-        box.update_idletasks()
-        box_hwnd = user32.GetAncestor(ctypes.c_void_p(box.winfo_id()), 2) or ctypes.c_void_p(box.winfo_id())
-        user32.SetWindowDisplayAffinity(box_hwnd, 0x00000011)  # hidden from screenshots
-        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
-        # "previous": the window you were in before the box took the keyboard.
-        box_state: dict = {"open": False, "previous": None}
-
-        def _close_box(_event=None, give_back: bool = True) -> None:
-            """give_back=False when you closed it by clicking another window: that one keeps the keyboard."""
-            if box_state["open"]:
-                box_state["open"] = False
-                box_entry.delete(0, "end")
-                _box_changed()  # empty again: placeholder back, send button grey
-                box.withdraw()
-                # Hand the keyboard back to the window you were in, so a typed
-                # "type my email here" acts on it, and your next keys land there
-                # (without this, focus stayed on the hidden box). Allowed: our
-                # process holds the foreground right now.
-                if give_back and box_state["previous"]:
-                    user32.SetForegroundWindow(box_state["previous"])
-
-        def _open_box() -> None:
-            # The pill never takes focus, so the window in front is still yours.
-            box_state["previous"] = user32.GetForegroundWindow()
-            x, y = box_position((pill_x, pill_y), _active_work_area(user32))
-            box.geometry(f"{_BOX_W}x{_BOX_H}+{x}+{y}")
-            box.deiconify()
-            box.lift()
-            # Windows lets a program take the keyboard only if it got the last
-            # input; it did (your click on the pill), so this focus succeeds.
-            box.focus_force()
-            box_entry.focus_set()
-            box_state["open"] = True
-
-        def _send_box(_event=None) -> None:
-            text = box_entry.get().strip()
-            _close_box()
-            if text and _type_handler is not None:
-                # Off the window thread: the handler hands the text to the listener.
-                threading.Thread(target=_type_handler, args=(text,), daemon=True, name="pill-type").start()
-
-        def _box_focus_out(_event) -> None:
-            # Clicking anywhere else closes the box. Checked a moment later,
-            # because focus briefly moves between the box and its entry.
-            box.after(150, lambda: box_state["open"] and box.focus_get() is None and _close_box(give_back=False))
-
-        box_entry.bind("<Return>", _send_box)
-        box_entry.bind("<Escape>", _close_box)
-        box_entry.bind("<FocusOut>", _box_focus_out)
-
-        def _open_settings() -> None:
-            from jarvis.settings.launch import open_settings  # here, so the HUD loads without it
-
-            threading.Thread(target=open_settings, daemon=True, name="pill-settings").start()
-
-        def _pill_motion(event) -> None:
-            pill_label.configure(image=pill_images[pill_button_at(event.x, event.y)])
-
-        def _pill_leave(_event) -> None:
-            pill_label.configure(image=pill_images[None])
-
-        def _pill_press(event) -> None:
-            button = pill_button_at(event.x, event.y)
-            if button == "gear":
-                pill_drag["active"] = False
-                _open_settings()
-                return
-            if button == "mic":
-                pill_drag["active"] = False
-                if _talk_handler is not None:
-                    threading.Thread(target=_talk_handler, daemon=True, name="pill-talk").start()
-                return
-            if button == "keys":
-                pill_drag["active"] = False
-                if box_state["open"]:  # the button toggles the box
-                    _close_box()
-                else:
-                    _open_box()
-                return
-            pill_drag.update(active=True, moved=False, dx=event.x_root - pill_x, dy=event.y_root - pill_y)
-
-        def _pill_drag(event) -> None:
-            nonlocal pill_x, pill_y
-            if pill_drag["active"]:
-                pill_x, pill_y = event.x_root - pill_drag["dx"], event.y_root - pill_drag["dy"]
-                pill_drag["moved"] = True
-                pill.geometry(f"{_PW}x{_PH}+{pill_x}+{pill_y}")
-
-        def _pill_release(_event) -> None:
-            if pill_drag["active"] and pill_drag["moved"]:
-                _save_pill_pos(pill_x, pill_y)
-            pill_drag["active"] = False
-
-        pill_label.bind("<Motion>", _pill_motion)
-        pill_label.bind("<Leave>", _pill_leave)
-        pill_label.bind("<ButtonPress-1>", _pill_press)
-        pill_label.bind("<B1-Motion>", _pill_drag)
-        pill_label.bind("<ButtonRelease-1>", _pill_release)
-
-    user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
-                                    ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-    pill_shown = True
-    last_raise = 0.0
-
-    def _update_pill(active: bool, now: float) -> None:
-        """Show the pill only while Jarvis is idle; keep it above the taskbar."""
-        nonlocal pill_shown, last_raise
-        if pill is None:
-            return
-        want = not active
-        if active:
-            _close_box()  # a voice request (the hotkey) started: the box goes with the pill
-        if want != pill_shown:
-            pill.attributes("-alpha", 1.0 if want else 0.0)
-            pill_shown = want
-        if want and now - last_raise > 2.0:
-            # Clicking the taskbar can cover it; push it back on top without
-            # taking focus (HWND_TOPMOST=-1, flags NOMOVE|NOSIZE|NOACTIVATE).
-            user32.SetWindowPos(pill_hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010)
-            last_raise = now
-
-    root.bind("<Motion>", _on_motion)
-    root.bind("<Leave>", _on_leave)
-    root.bind("<ButtonPress-1>", _on_press)
-    root.bind("<B1-Motion>", _on_drag)
-    root.bind("<ButtonRelease-1>", _on_release)
-    root.bind("<Double-Button-1>", _on_double_click)
+    root.bind("<Motion>", on_motion)
+    root.bind("<B1-Motion>", on_motion)
+    root.bind("<Leave>", on_leave)
+    root.bind("<ButtonPress-1>", on_press)
+    root.bind("<ButtonRelease-1>", on_release)
 
     def tick() -> None:
-        nonlocal rings, hot, last, was_active, anchor_x, anchor_y, reactor, hidden, lines_now, lines_old, fade
+        nonlocal last, card_now, card_old, fade, centre, look_vec, last_grab, last_frame_key, was_busy
         now = time.monotonic()
         dt, last = min(now - last, 0.1), now
-        cur_state, status_txt, caption_txt, think_t0 = _snapshot_hud()
-        active = cur_state != "idle"
-        _update_pill(active, now)
+        snap = _snapshot()
+        busy = snap.state != "idle"
         if not show_hud:
-            active = False  # JARVIS_INDICATOR=false: the pill only, no HUD
+            busy = False  # JARVIS_INDICATOR=false: the idle orb only
+        if _typing_requested.is_set():
+            _typing_requested.clear()
+            if not busy and not typing["open"]:
+                open_typing()
+        if busy and not was_busy:
+            close_typing()  # a voice request started: typing gives way
+            if not custom:
+                centre = default_centre()  # follow you to the monitor you're on
+            user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010)  # back on top
+        was_busy = busy
 
-        if active and not was_active:
-            if hidden:  # coming back from parked: grow out of the orb again
-                winmm.timeBeginPeriod(1)
-                reactor = Reactor()
-                pill_w.value, pill_w.velocity, appear.velocity = _PILL_MIN, 0.0, 0.0
-                anchor_x, anchor_y = custom_pos if custom_pos is not None else _default_pos()
-                root.geometry(f"{_CW}x{_CH}+{anchor_x}+{anchor_y}")
-            root.attributes("-topmost", True)
-        was_active = active
-
-        if not active and hidden:
-            # Parked. This branch runs 10 times a second all day, so it does
-            # nothing else: no drawing, no Windows calls.
-            root.after(100, tick)
-            return
-
-        if active:
-            timer = f"{now - think_t0:.1f}s" if (cur_state == "thinking" and think_t0 is not None) else ""
-            new_lines = layout_text(cur_state, status_txt, caption_txt, timer, _speech_progress())
-            if content_key(new_lines) != content_key(lines_now):
-                # New words: fade from what's showing (unless it is barely shown yet).
-                lines_old = lines_now if fade > 0.5 else lines_old
-                fade = 0.0 if lines_now else 1.0
-            lines_now = new_lines
-            busy = cur_state in _BUSY
-            appear.target = 1.0
-            pill_w.target = renderer.pill_width(lines_now, busy)
-            pill_h.target = _H2 if len(lines_now) > 1 else _H1
-            stop_shown.target = 1.0 if busy else 0.0
+        # What to show.
+        if typing["open"]:
+            card = Card(kind="input", text=entry.get(), caret=entry.index("insert"))
+        elif busy or (snap.reply and now < snap.reply_until):
+            card = layout_card(snap, now, _speech_progress())
+        elif hover is not None or now - hover_left_at < 0.5:
+            card = Card(kind="controls") if show_idle_orb else None
         else:
-            # Going: the pill shrinks back into the orb along the path it came out on.
-            appear.target, pill_w.target, stop_shown.target = 0.0, _PILL_MIN, 0.0
-        fade = min(1.0, fade + dt / 0.14)
-        for spring in (appear, pill_w, pill_h, stop_shown):
-            spring.step(dt)
+            card = None
+        if (card.key() if card else None) != (card_now.key() if card_now else None):
+            card_old = card_now if (card_now is not None and fade > 0.5) else card_old
+            fade = 0.0 if card_now is not None else 1.0
+        if card is not None:
+            card_now = card
+        fade = min(1.0, fade + dt / 0.16)
 
-        if not active and appear.value < 0.01:
-            surface.show(_blank, anchor_x, anchor_y)  # park: fully see-through, clicks pass through
-            winmm.timeEndPeriod(1)
-            hidden, lines_now, lines_old = True, [], []
-            root.after(100, tick)
-            return
-        hidden = False
+        mode = snap.state if busy else ("idle" if snap.state == "idle" else snap.state)
+        if not busy and card is not None and card.kind == "status":
+            mode = "replying"  # a lingering reply keeps the orb lit
+        if busy:
+            target_r = _R_LISTEN if snap.state == "listening" else _R_ACTIVE
+        elif card is not None or hover == "orb":
+            target_r = _R_HOVER if card is None or card.kind != "status" else _R_ACTIVE * 0.85
+        else:
+            target_r = _R_IDLE
+        orb_r.target = target_r if (show_idle_orb or busy or card is not None) else 0.0
+        appear.target = 1.0 if card is not None else 0.0
+        if card is not None:
+            w, h = card_size(card)
+            pill_w.target, pill_h.target = w, h
+        else:
+            pill_w.target = _PILL_MIN  # tuck back into the orb along the path it came out on
+        stop_shown.target = 1.0 if (card is not None and card.stop) else 0.0
 
-        # Ease the reactor's colours toward the state's colours over about 0.2 s,
-        # so white (you) melts into cyan (Jarvis) instead of snapping.
-        target_rings, target_hot = _PALETTE.get(cur_state, _PALETTE["listening"])
-        k = min(1.0, dt / 0.20)
-        rings = rings + (target_rings - rings) * k
-        hot = hot + (target_hot - hot) * k
-
-        if cur_state == "listening":
+        # Loudness drives the orb: your voice while listening, Jarvis's while speaking.
+        if snap.state == "listening":
             level = auto.step(20 * math.log10(max(mic_rms, 1e-6)), dt)
-        elif cur_state == "speaking":
+        elif snap.state == "speaking":
             level = _speech_level()
         else:
             level = 0.0
-        reactor.advance(dt, level, cur_state)
-        field = paint_reactor(reactor, rings, hot, pulse=(cur_state == "thinking"))
+        target_look = ORB_LOOKS.get(mode, ORB_LOOKS["idle"])
+        if snap.state == "listening":  # the orb lights up as you speak
+            target_look = target_look + (_CYAN - target_look) * min(1.0, orb.level * 1.2)
+        look_vec = look_vec + (target_look - look_vec) * min(1.0, dt / 0.22)
+        orb.advance(dt, level, mode, moving)
 
-        look = Look(appear=max(0.0, min(1.0, appear.value)), pill_w=pill_w.value, pill_h=pill_h.value,
-                    lines=lines_now, old_lines=lines_old if fade < 1.0 else [], fade=fade,
-                    stop=max(0.0, min(1.0, stop_shown.value)), hover_stop=hover_stop, glow=reactor.level,
-                    slide=12.0 if moving else 0.0)
+        # The glass follows what is behind it, a few times a second while the pill is out.
+        if appear.value > 0.01 or appear.target > 0:
+            if now - last_grab > 0.15:
+                last_grab = now
+                x, y = window_xy()
+                renderer.backdrop = blur_backdrop(surface.capture_behind(x, y))
+                renderer.backdrop_version += 1
+                left, top, right, bottom = pill_box(shown["look"]) if shown["look"] else (0, 0, _CW, _CH)
+                region = renderer.backdrop[max(0, int(top)):max(1, int(bottom)), max(0, int(left)):max(1, int(right))]
+                lum = luminance(region) if region.size else 1.0
+                # Hysteresis: switch to dark glass below 0.42, back to light above 0.52.
+                if lum < 0.42:
+                    dark.target = 1.0
+                elif lum > 0.52:
+                    dark.target = 0.0
+
+        for spring in (orb_r, appear, pill_w, pill_h, stop_shown, dark):
+            spring.step(dt)
+
+        look = Look(orb_r=max(0.0, orb_r.value), orb_look=look_vec, appear=min(1.0, max(0.0, appear.value)),
+                    pill_w=pill_w.value, pill_h=pill_h.value, card=card_now if appear.value > 0.01 else None,
+                    old_card=card_old if fade < 1.0 else None, fade=fade,
+                    stop=min(1.0, max(0.0, stop_shown.value)), hover=hover, dark=min(1.0, max(0.0, dark.value)),
+                    caret_on=(now % 1.06) < 0.62, slide=10.0 if moving else 0.0, moving=moving)
+        if appear.value <= 0.01 and appear.target == 0:
+            card_now, card_old = None, None
+
+        animating = busy or card is not None or not all(
+            s.settled() for s in (orb_r, appear, pill_w, pill_h, stop_shown, dark)) or fade < 1.0 or (
+            np.abs(target_look - look_vec).max() > 0.003)
+        set_fast(animating)
+        wx_, wy_ = window_xy()
+        frame_key = (round(look.orb_r, 2), look.card.key() if look.card else None, look.hover, wx_, wy_,
+                     round(look.appear, 3))
+        if animating or frame_key != last_frame_key:
+            if look.orb_r < 0.5 and look.card is None:
+                surface.show(blank, wx_, wy_)
+            else:
+                surface.show(renderer.frame(paint_orb(orb, look.orb_r, look_vec, moving), look), wx_, wy_)
+            last_frame_key = frame_key
         shown["look"] = look
-        surface.show(renderer.frame(field, look), anchor_x, anchor_y)
-        root.after(max(1, int(1000 / _FPS - (time.monotonic() - now) * 1000)), tick)
+        if animating:
+            root.after(max(1, int(1000 / _FPS - (time.monotonic() - now) * 1000)), tick)
+        else:
+            root.after(50, tick)  # at rest: nothing moves, so nothing is drawn; just check for news
 
     tick()
     root.mainloop()
 
 
 def start(show_hud: bool = True, show_pill: bool = True) -> None:
-    """Open the HUD window (and the pill) in their own background thread."""
+    """Open the overlay window in its own background thread. show_pill: the small orb while idle."""
     threading.Thread(target=_run, args=(show_hud, show_pill), daemon=True, name="indicator").start()

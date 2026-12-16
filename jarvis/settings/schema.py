@@ -55,8 +55,10 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_COUNTRY", "Country", "You", default="India"),
     Setting("JARVIS_TIMEZONE", "Timezone", "You", default="Asia/Kolkata", hint="IANA name, like Europe/London."),
     # --- Activation
-    Setting("JARVIS_HOTKEY", "Push-to-talk key", "Activation", "choice", "right_alt",
-            "Hold to talk, double-tap for hands-free, tap to stop.", HOTKEY_CHOICES),
+    Setting("JARVIS_HOTKEY", "Talk", "Activation", "choice", "right_alt",
+            "Hold to talk. Double-tap for hands-free, tap to stop.", HOTKEY_CHOICES),
+    Setting("JARVIS_TYPE_HOTKEY", "Type", "Activation", "choice", "right_ctrl",
+            "Tap to type a request.", HOTKEY_CHOICES),
     Setting("JARVIS_WAKE_WORD", "Wake word \"Jarvis\"", "Activation", "bool", "false",
             "Keeps the microphone open all the time."),
     Setting("JARVIS_WAKE_THRESHOLD", "Wake word sensitivity", "Activation", "number", "0.5",
@@ -74,8 +76,10 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_TTS_DEVICE", "Voice runs on", "Voice", "choice", "cuda", "cuda is the NVIDIA GPU (fast).",
             ["cuda", "cpu"]),
     Setting("JARVIS_MIC_DEVICE", "Microphone", "Voice", "mic", None),
+    Setting("JARVIS_VOICE_REPLIES", "Speak replies out loud", "Voice", "bool", "false",
+            "Off: replies show as text under the orb and Jarvis makes no sound."),
     Setting("JARVIS_QUIET_WHEN_TYPED", "Answer typed requests silently", "Voice", "bool", "false",
-            "The reply shows on screen only."),
+            "Only matters when replies are spoken."),
     # --- Hearing
     Setting("JARVIS_WHISPER_MODEL", "Speech recognition model", "Hearing", "choice", "small.en",
             "Bigger is more accurate and slower.", ["tiny.en", "base.en", "small.en", "medium.en"]),
@@ -93,6 +97,8 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_POINTER", "Point at things on screen", "Cursor", "bool", "true",
             "\"Where's the save button?\" A cyan cursor shows you."),
     Setting("JARVIS_CURSOR_SHOW_ACTIONS", "Show the cursor when Jarvis clicks or types", "Cursor", "bool", "true"),
+    Setting("JARVIS_CURSOR_TINT", "Tint your mouse pointer while Jarvis uses it", "Cursor", "bool", "true",
+            "The pointer turns cyan while Jarvis clicks or types, then goes back."),
     # --- Permissions
     Setting("JARVIS_ALLOW_DESKTOP", "Control apps and the browser", "Permissions", "bool", "false",
             "Open apps, type, click, use your signed-in browser."),
@@ -115,7 +121,8 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_SECRET", "Alexa bridge secret", "Keys and integrations", "secret", hint="Unused unless you run server.py."),
     # --- App
     Setting("JARVIS_INDICATOR", "Show the HUD while Jarvis works", "App", "bool", "true"),
-    Setting("JARVIS_PILL", "Show the pill near the taskbar", "App", "bool", "true"),
+    Setting("JARVIS_PILL", "Show the small orb while Jarvis is idle", "App", "bool", "true",
+            "Hover it to talk, type or open Settings."),
 ]
 
 BY_ENV = {s.env: s for s in SETTINGS}

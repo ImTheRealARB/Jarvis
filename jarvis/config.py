@@ -155,10 +155,15 @@ WAKE_THRESHOLD = float(os.getenv("JARVIS_WAKE_THRESHOLD", "0.5"))
 # How much silence after your last word before Whisper transcribes it (seconds).
 END_SILENCE_SECONDS = float(os.getenv("JARVIS_END_SILENCE", "0.65"))
 # --- How you start Jarvis -----------------------------------------------------
-# Push-to-talk key: hold it to talk, double-tap for hands-free, tap to stop.
-# Names: right_alt, left_alt, right_ctrl, right_shift, caps_lock, scroll_lock,
-# pause, insert, menu, f1..f24. Empty = no hotkey.
+# Two keys, like OpenAI's Skydive. Names: right_alt, left_alt, right_ctrl,
+# right_shift, caps_lock, scroll_lock, pause, insert, menu, f1..f24.
+# Empty = that key is off.
+# HOTKEY: hold it to talk, double-tap for hands-free, tap to stop.
+# TYPE_HOTKEY: tap it to open the overlay's typing box.
 HOTKEY = os.getenv("JARVIS_HOTKEY", "right_alt").strip()
+TYPE_HOTKEY = os.getenv("JARVIS_TYPE_HOTKEY", "right_ctrl").strip()
+if HOTKEY and HOTKEY.lower() == TYPE_HOTKEY.lower():
+    raise SystemExit(f"JARVIS_HOTKEY and JARVIS_TYPE_HOTKEY are both '{HOTKEY}': pick two different keys.")
 # "Jarvis, ..." / "Hey Jarvis" by voice. Off by default: with it off the
 # microphone is closed whenever Jarvis is idle (more private, and the GPU
 # stops transcribing every sound in the room).
@@ -167,20 +172,30 @@ WAKE_WORD = os.getenv("JARVIS_WAKE_WORD", "false").strip().lower() == "true"
 # without pressing the key again.
 FOLLOW_UP = os.getenv("JARVIS_FOLLOW_UP", "true").strip().lower() == "true"
 FOLLOW_UP_SECONDS = float(os.getenv("JARVIS_FOLLOW_UP_SECONDS", "4"))
-# The small always-visible pill near the taskbar: click its mic to talk.
+# The small orb at the top of the screen while Jarvis is idle: hover it for
+# talk / type / Settings, click it to talk. Off = only the hotkey and tray.
 PILL = os.getenv("JARVIS_PILL", "true").strip().lower() == "true"
-# Requests typed into the pill's text box: answer on the HUD only, without
-# speaking (for libraries, meetings, late nights). Off = typed requests are
-# spoken like voice ones.
+# Speak replies out loud (Kokoro voice) or show them as text under the orb,
+# like OpenAI's Skydive. Off (the default since 2026-12-16): replies are text,
+# Jarvis makes no sound (no voice, no chimes), and the voice model is not
+# loaded. On: it loads in the background after "ready", so it never slows
+# the start.
+VOICE_REPLIES = os.getenv("JARVIS_VOICE_REPLIES", "false").strip().lower() == "true"
+# With VOICE_REPLIES on: requests typed into the overlay are still answered
+# as text only (for libraries, meetings, late nights).
 QUIET_WHEN_TYPED = os.getenv("JARVIS_QUIET_WHEN_TYPED", "false").strip().lower() == "true"
-if not (HOTKEY or WAKE_WORD or PILL):
-    raise SystemExit("JARVIS_HOTKEY, JARVIS_WAKE_WORD and JARVIS_PILL are all off: there is no way to start Jarvis.")
+if not (HOTKEY or TYPE_HOTKEY or WAKE_WORD or PILL):
+    raise SystemExit("JARVIS_HOTKEY, JARVIS_TYPE_HOTKEY, JARVIS_WAKE_WORD and JARVIS_PILL are all off: "
+                     "there is no way to start Jarvis.")
 
 # --- The pointing cursor -------------------------------------------------------
 # "Where's the save button?": a cyan cursor flies to it (the point_at tool).
 POINTER = os.getenv("JARVIS_POINTER", "true").strip().lower() == "true"
 # The same cursor flies to whatever Jarvis clicks or types into, first.
 CURSOR_SHOW_ACTIONS = os.getenv("JARVIS_CURSOR_SHOW_ACTIONS", "true").strip().lower() == "true"
+# While Jarvis drives the mouse or keyboard, your real mouse pointer turns
+# Jarvis-cyan (voice/jarvis_cursor.py), so you can see it is busy and hands off.
+CURSOR_TINT = os.getenv("JARVIS_CURSOR_TINT", "true").strip().lower() == "true"
 
 # Part of the microphone's name; empty = Windows default microphone.
 MIC_DEVICE = _optional("JARVIS_MIC_DEVICE")

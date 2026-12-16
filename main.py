@@ -209,12 +209,16 @@ else:
     # Let the tray menu pause/resume microphone listening without importing
     # listener.py from tray.py (avoids circular imports and GPU init in --no-voice).
     tray.set_pause_toggle(listener_mod.is_paused, listener_mod.set_paused)
+    if config.CURSOR_TINT:
+        from jarvis.voice import jarvis_cursor  # noqa: E402
+
+        jarvis_cursor.reset_after_crash()  # in the background: an earlier crash may have left the pointer cyan
     if config.INDICATOR or config.PILL:
-        indicator.start(show_hud=config.INDICATOR, show_pill=config.PILL)  # HUD + pill
+        indicator.start(show_hud=config.INDICATOR, show_pill=config.PILL)  # the orb overlay
     listener = Listener()
-    # The pill's mic and a left-click on the tray icon: talk, or stop if busy.
+    # The orb (or its mic) and a left-click on the tray icon: talk, or stop if busy.
     indicator.set_talk_handler(listener.request_talk)
-    indicator.set_type_handler(listener.request_typed)  # Enter in the pill's text box
+    indicator.set_type_handler(listener.request_typed)  # Enter in the overlay's typing pill
     tray.set_talk_action(listener.request_talk)
     # One line per start in data/jarvis.log, so a slow start shows WHERE the
     # time went. "python" is from the moment Windows created the process

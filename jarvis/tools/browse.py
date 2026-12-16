@@ -188,7 +188,13 @@ def use_browser(code: str) -> str:
         "  })();\n"
         "  return __res === undefined ? '(script ran with no return value)' : __res;\n"
         "} catch (__err) {\n"
-        f"  return {json.dumps(_JS_ERR_PREFIX + ' ')} + (__err && __err.stack ? __err.stack : String(__err));\n"
+        # The message first, then the stack. Browse's script engine leaves the
+        # message OUT of err.stack (V8 puts it in), so returning the stack alone
+        # gave the model "at makeError (...)" with no reason, and it could not
+        # fix its script (2026-12-16, three failed 2048 rounds in a row).
+        "  const __msg = String(__err);\n"
+        "  const __stack = (__err && __err.stack) || '';\n"
+        f"  return {json.dumps(_JS_ERR_PREFIX + ' ')} + (__stack.startsWith(__msg) ? __stack : __msg + '\\n' + __stack);\n"
         "} finally {\n"
         "  await page.close().catch(() => {});\n"
         "}"
@@ -217,6 +223,8 @@ TOOLS = [
             "start with `await page.goto(url)`, read with `await page.evaluate(() => document.body.innerText.slice(0, 4000))`, "
             "act with `await page.getByRole('button', {name: 'Search'}).click()` or `await page.getByLabel('Email').fill('x')`, "
             "and `return` what you need. No require/fetch/fs. The tab closes afterwards. "
+            "The script itself runs OUTSIDE the page: `document` and `window` exist only inside a "
+            "`page.evaluate(() => ...)` callback, and values passed into it must be plain JSON (no functions). "
             "Never send, post, delete, buy or submit without the user's yes. "
             "To just show him a page, use open_website instead.",
             {"code": {"type": "string", "description": "The script body (it runs inside an async function)"}},

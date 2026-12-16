@@ -10,110 +10,171 @@
   appears here without touching this file.
 -->
 <style>
-  /* Reactor palette (2026-12-16). These repeat the colours in jarvis/voice/style.py
-     (HTML can't import Python): change one, change the other. */
+  /* Skydive-style look (2026-12-16): quiet graphite surfaces, white type, and
+     Jarvis cyan used only where something is ON or FOCUSED (switches, the
+     key being recorded, focus rings, the orb). Grey does the structure,
+     colour carries meaning. The cyan repeats jarvis/voice/style.py. */
   :root {
-    /* Surfaces, darkest to lightest: the side menu, the page (INK), the card
-       the settings sit on, a field or button on the card. */
-    --nav: #050a0f; --bg: #070e14; --card: #0b161e; --field: #0e1d26;
-    --line: #132530; --rim: #1f5464; --rim-hover: #2b7086;
-    --text: #e2f6fc; --muted: #7aa0ae; --faint: #546670;
-    --accent: #3fd7ff; --accent-ink: #070e14; --accent-dim: #186278;
-    --accent-glow: rgba(63, 215, 255, .16);
-    --danger: #ff5a4e; --ok: #4fd69c;
-    --control-w: 320px;   /* every control column is this wide, so field edges line up */
-    --h: 34px;            /* one height for fields and buttons */
+    --bg: #0e0f11;          /* the page */
+    --side: #0a0b0c;        /* the side menu: a darker, heavier material */
+    --card: #17181b;        /* grouped rows sit on this */
+    --fill: rgba(255, 255, 255, .055);       /* fields and quiet buttons */
+    --fill-hover: rgba(255, 255, 255, .085);
+    --hair: rgba(255, 255, 255, .07);        /* hairlines between rows */
+    --text: #f3f4f5; --text-2: #a3a6ad; --text-3: #8a8d95;
+    --accent: #3fd7ff; --accent-soft: rgba(63, 215, 255, .14); --accent-glow: rgba(63, 215, 255, .35);
+    --danger: #ff6b61; --ok: #52d19a;
+    --control-w: 300px;     /* every control column is this wide, so edges line up */
+    --h: 32px;              /* one height for fields and buttons */
+    --ease: cubic-bezier(.2, .8, .2, 1);   /* critically damped feel: fast in, no overshoot */
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
-    font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    font: 13.5px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased; }
-  body { display: grid; grid-template-columns: 224px 1fr; grid-template-rows: 1fr auto; }
+  body { display: grid; grid-template-columns: 232px 1fr; overflow: hidden; }
+  button { font: inherit; color: inherit; }
 
   /* --- side menu --- */
-  nav { grid-row: 1 / 3; background: var(--nav); border-right: 1px solid var(--line); padding: 20px 12px;
-    overflow-y: auto; }
-  .brand { display: flex; align-items: center; gap: 12px; padding: 2px 8px 22px; }
-  .brand svg { width: 34px; height: 34px; flex: none; }
-  .brand b { display: block; font-size: 15px; font-weight: 600; letter-spacing: .01em; }
-  .brand small { display: block; font-size: 12px; color: var(--muted); }
-  nav .group { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
-    color: var(--faint); padding: 16px 12px 6px; }
-  nav button { display: flex; align-items: center; width: 100%; text-align: left; background: none; border: 0;
-    color: var(--muted); padding: 7px 12px; margin: 1px 0; border-radius: 8px; font: inherit; cursor: pointer;
-    transition: background .12s, color .12s; }
-  nav button:hover { color: var(--text); background: rgba(255, 255, 255, .04); }
-  nav button.active { color: var(--text); background: var(--field); box-shadow: inset 2px 0 0 var(--accent); }
-  /* An accent dot: this section has unsaved changes. */
-  nav .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: auto; }
+  nav { display: flex; flex-direction: column; background: var(--side); border-right: 1px solid var(--hair);
+    padding: 18px 10px 14px; min-height: 0; }
+  .brand { display: flex; align-items: center; gap: 11px; padding: 4px 10px 20px; }
+  /* The Jarvis orb glows softly, like the overlay at the top of the screen. */
+  .brand .orb { position: relative; width: 30px; height: 30px; flex: none; }
+  .brand .orb::before { content: ""; position: absolute; inset: -9px; border-radius: 50%;
+    background: radial-gradient(circle, var(--accent-glow), transparent 68%); animation: breathe 4.2s ease-in-out infinite; }
+  .brand svg { position: relative; width: 30px; height: 30px; }
+  .brand b { display: block; font-size: 14px; font-weight: 600; letter-spacing: -.005em; }
+  .brand small { display: block; font-size: 12px; color: var(--text-3); }
+  @keyframes breathe { 0%, 100% { opacity: .55; transform: scale(.92); } 50% { opacity: 1; transform: scale(1.04); } }
+  #nav { flex: 1; overflow-y: auto; }
+  nav .group { font-size: 11.5px; font-weight: 500; color: var(--text-3); padding: 16px 10px 5px; }
+  nav #nav button { display: flex; align-items: center; width: 100%; height: 31px; text-align: left; background: none;
+    border: 0; color: var(--text-2); padding: 0 10px; margin: 1px 0; border-radius: 8px; cursor: pointer;
+    transition: background .15s var(--ease), color .15s var(--ease); }
+  nav #nav button:hover { color: var(--text); background: rgba(255, 255, 255, .04); }
+  nav #nav button:active { background: rgba(255, 255, 255, .07); }  /* feedback on press, not release */
+  nav #nav button.active { color: var(--text); background: rgba(255, 255, 255, .075); font-weight: 500; }
+  /* A cyan dot: this section has unsaved changes. */
+  nav .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: auto;
+    }
+  /* Bottom of the menu: is Jarvis running, and the button that restarts it. */
+  .run { display: flex; align-items: center; gap: 8px; padding: 12px 6px 0 10px; border-top: 1px solid var(--hair);
+    margin-top: 8px; font-size: 12.5px; color: var(--text-2); }
+  .run #live { flex: 1; display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .run #live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
+  .run #live.on::before { background: var(--ok); }
 
   /* --- the page --- */
-  main { overflow-y: auto; padding: 30px 36px 36px; }
-  .page { max-width: 780px; }
-  h1 { font-size: 22px; font-weight: 600; letter-spacing: -.01em; margin: 0 0 18px; }
-  /* The settings sit on one card, rows split by hairlines (like Windows 11's Settings). */
-  #rows { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 0 20px; }
-  .row { display: grid; grid-template-columns: 1fr var(--control-w); gap: 28px; align-items: center;
-    padding: 15px 0; border-bottom: 1px solid var(--line); }
-  .row:last-child { border-bottom: 0; }
+  main { overflow-y: auto; padding: 34px 40px 120px; min-height: 0; }
+  .page { max-width: 760px; margin: 0 auto; }
+  /* Large title: tight tracking as type grows (Apple's size-specific tracking). */
+  h1 { font: 600 26px/1.15 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+    letter-spacing: -.022em; margin: 0 0 20px; }
+  /* Grouped rows on one card, hairlines inset from the left edge (like iOS Settings). */
+  #rows { background: var(--card); border-radius: 14px; overflow: hidden;
+    box-shadow: 0 0 0 1px var(--hair), 0 12px 32px rgba(0, 0, 0, .25); }
+  .row { position: relative; display: grid; grid-template-columns: 1fr var(--control-w); gap: 28px; align-items: center;
+    padding: 13px 18px; min-height: 58px; }
+  .row + .row::before { content: ""; position: absolute; top: 0; left: 18px; right: 0; height: 1px; background: var(--hair); }
   .label { font-weight: 500; }
-  .hint { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
-  .error { color: var(--danger); font-size: 12.5px; margin-top: 4px; }
+  .hint { color: var(--text-2); font-size: 12.5px; margin-top: 1px; }
+  .error { color: var(--danger); font-size: 12.5px; margin-top: 3px; }
   .control { display: flex; gap: 8px; align-items: center; justify-content: flex-end; width: var(--control-w); }
   .control > input, .control > select { flex: 1; min-width: 0; }
 
-  /* --- fields --- */
+  /* --- fields: filled, borderless, a cyan ring only on focus --- */
   input[type=text], input[type=password], input[type=number], select {
-    width: 100%; height: var(--h); background: var(--field); color: var(--text); border: 1px solid var(--rim);
-    border-radius: 8px; padding: 0 11px; font: inherit; outline: none; transition: border-color .12s, box-shadow .12s; }
-  input:hover, select:hover { border-color: var(--rim-hover); }
-  input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
-  /* Placeholders read "Default: ..." and stay clearly dimmer than a typed value,
+    width: 100%; height: var(--h); background: var(--fill); color: var(--text); border: 0;
+    border-radius: 8px; padding: 0 11px; font: inherit; outline: none;
+    box-shadow: inset 0 0 0 1px transparent; transition: background .15s var(--ease), box-shadow .15s var(--ease); }
+  input:hover, select:hover { background: var(--fill-hover); }
+  input:focus, select:focus { background: var(--fill-hover); box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--accent-soft); }
+  /* Placeholders read "Default: ..." and stay dimmer than a typed value,
      so an empty field never looks like a saved one. */
-  input::placeholder { color: var(--faint); font-style: italic; }
-  /* Number fields: no tiny spin arrows; you type the number. */
+  input::placeholder { color: var(--text-3); }
   input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; }
-  /* Our own down-chevron instead of the Windows one (an SVG drawn inline). */
-  select { appearance: none; padding-right: 32px; cursor: pointer;
-    background: var(--field) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%239aa1ac' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 11px center; }
-  select option { background: var(--field); }
+  /* Our own chevron instead of the Windows one (an SVG drawn inline). */
+  select { appearance: none; padding-right: 30px; cursor: pointer;
+    background: var(--fill) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%23a3a6ad' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center; }
+  select:hover { background-color: var(--fill-hover); }
+  select option { background: #1d1e22; }
 
-  /* --- buttons --- */
-  .btn { height: var(--h); background: var(--field); color: var(--text); border: 1px solid var(--rim); border-radius: 8px;
-    padding: 0 14px; font: inherit; cursor: pointer; white-space: nowrap; transition: border-color .12s, background .12s; }
-  .btn:hover { border-color: var(--rim-hover); background: #20252d; }
-  .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
-  .btn.primary:hover { background: #ffbd45; }
-  /* Off means off: a disabled button goes flat grey instead of a muddy accent. */
-  .btn:disabled, .btn.primary:disabled { background: transparent; color: var(--faint); border-color: var(--line);
-    font-weight: 400; cursor: default; }
+  /* --- buttons: rounded pills; the primary one is white, like Skydive's --- */
+  .btn { height: var(--h); background: var(--fill); color: var(--text); border: 0; border-radius: 999px;
+    padding: 0 15px; cursor: pointer; white-space: nowrap; font-weight: 500;
+    transition: background .15s var(--ease), transform .1s var(--ease), opacity .15s; }
+  .btn:hover { background: var(--fill-hover); }
+  .btn:active { transform: scale(.97); }   /* instant press feedback */
+  .btn.primary { background: #f3f4f5; color: #0e0f11; }
+  .btn.primary:hover { background: #fff; }
+  .btn.quiet { background: none; color: var(--text-2); }
+  .btn.quiet:hover { color: var(--text); background: rgba(255, 255, 255, .05); }
+  .btn:disabled { opacity: .35; cursor: default; transform: none; }
   :is(button, .switch input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  /* --- on/off switch --- */
-  .switch { position: relative; width: 42px; height: 24px; flex: none; }
+  /* --- on/off switch (iOS proportions) --- */
+  .switch { position: relative; width: 40px; height: 24px; flex: none; }
   .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
-  .switch span { position: absolute; inset: 0; background: var(--rim); border-radius: 12px; pointer-events: none;
-    transition: background .15s; }
-  .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px;
-    border-radius: 50%; background: var(--muted); transition: transform .18s cubic-bezier(.3, .7, .4, 1), background .15s; }
+  .switch span { position: absolute; inset: 0; background: rgba(255, 255, 255, .14); border-radius: 12px; pointer-events: none;
+    transition: background .2s var(--ease), box-shadow .2s var(--ease); }
+  .switch span::after { content: ""; position: absolute; left: 2px; top: 2px; width: 20px; height: 20px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .35); transition: transform .22s var(--ease), width .12s var(--ease); }
+  .switch input:active + span::after { width: 24px; }   /* the knob stretches while pressed, like iOS */
   .switch input:checked + span { background: var(--accent); }
-  .switch input:checked + span::after { transform: translateX(18px); background: var(--accent-ink); }
+  .switch input:checked + span::after { transform: translateX(16px); }
+  .switch input:checked:active + span::after { transform: translateX(12px); }
   .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  /* --- footer --- */
-  footer { grid-column: 2; display: flex; align-items: center; gap: 10px; padding: 12px 36px;
-    border-top: 1px solid var(--line); background: var(--nav); }
-  #status { flex: 1; display: flex; align-items: center; gap: 8px; color: var(--muted); min-width: 0; }
-  #status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+  /* --- shortcut recorder: the key shows as a keycap; click, then press a key --- */
+  .keycap { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 120px; height: var(--h);
+    padding: 0 14px; border: 0; border-radius: 8px; cursor: pointer; font-weight: 500; letter-spacing: .01em;
+    color: var(--text); background: linear-gradient(#26282d, #1d1f23);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09), inset 0 -2px 0 rgba(0, 0, 0, .35), 0 0 0 1px rgba(255, 255, 255, .06);
+    transition: box-shadow .18s var(--ease), transform .1s var(--ease), color .15s; }
+  .keycap:hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12), inset 0 -2px 0 rgba(0, 0, 0, .35), 0 0 0 1px rgba(255, 255, 255, .12); }
+  .keycap:active { transform: translateY(1px); }
+  .keycap.off { color: var(--text-3); font-weight: 400; }
+  /* "Turn off" next to a key: present but quiet, it is the rare action. */
+  .row .control .btn.quiet { color: var(--text-3); font-weight: 400; padding: 0 10px; }
+  .row .control .btn.quiet:hover { color: var(--text); }
+  /* Listening for a key: the cap glows cyan and breathes. */
+  .keycap.listening { color: var(--accent); background: #10262e;
+    box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-soft); animation: listen 1.4s ease-in-out infinite; }
+  @keyframes listen { 50% { box-shadow: 0 0 0 1px var(--accent), 0 0 0 6px rgba(63, 215, 255, .08); } }
+  .keycap.nope { animation: nope .32s var(--ease); }
+  @keyframes nope { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+
+  /* --- the save bar: floats up only when there is something to save or say --- */
+  #bar { position: fixed; left: calc(232px + (100vw - 232px) / 2); bottom: 22px; z-index: 5;
+    display: flex; align-items: center; gap: 8px; padding: 7px 7px 7px 18px; border-radius: 999px;
+    background: rgba(32, 33, 37, .78); backdrop-filter: blur(22px) saturate(160%);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, .08), inset 0 1px 0 rgba(255, 255, 255, .06), 0 16px 40px rgba(0, 0, 0, .45);
+    transform: translate(-50%, 0) scale(1); opacity: 1; filter: blur(0);
+    transition: transform .32s var(--ease), opacity .22s var(--ease), filter .22s var(--ease); }
+  /* Hidden: sunk, small and blurred, so it materialises rather than just fading. */
+  #bar.hidden { transform: translate(-50%, 14px) scale(.96); opacity: 0; filter: blur(6px); pointer-events: none; }
+  #status { display: flex; align-items: center; gap: 8px; color: var(--text-2); white-space: nowrap; padding-right: 6px; }
+  #status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
   #status:empty::before { display: none; }
   #status.bad { color: var(--danger); }
-  #status.good { color: var(--ok); }
-  #status.live::before { background: var(--ok); }  /* "Jarvis is running": a green light, plain text */
+  #status.bad::before { background: var(--danger); }
+  #status.good { color: var(--text); }
+  #status.good::before { background: var(--ok); }
+  #bar .btn[hidden] { display: none; }
 
-  /* Thin dark scrollbars instead of Windows' grey ones. */
+  /* Thin scrollbars instead of Windows' grey ones. */
   ::-webkit-scrollbar { width: 12px; }
-  ::-webkit-scrollbar-thumb { background: var(--rim); border-radius: 6px; border: 3px solid transparent; background-clip: padding-box; }
-  ::-webkit-scrollbar-thumb:hover { background-color: var(--rim-hover); }
+  ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .12); border-radius: 6px; border: 3px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, .2); }
+
+  /* Reduced motion: no breathing, no sliding; plain cross-fades. */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; }
+    #bar, #bar.hidden { transform: translate(-50%, 0); filter: none; }
+  }
+  /* Reduced transparency: a solid save bar. */
+  @media (prefers-reduced-transparency: reduce) { #bar { background: #202125; backdrop-filter: none; } }
 </style>
 </head>
 <body>
@@ -124,25 +185,26 @@
          at radius 33 come from a dashed circle: 2 x pi x 33 = 207.35 around,
          so each arc is 26.50 long and each gap 8.06. Rotating by -83 degrees
          centres a gap at 12 o'clock. -->
-    <svg viewBox="0 0 100 100" aria-hidden="true">
+    <div class="orb"><svg viewBox="0 0 100 100" aria-hidden="true">
       <circle cx="50" cy="50" r="49.2" fill="#070e14" stroke="#1f5464" stroke-width="1.6"/>
       <circle cx="50" cy="50" r="43" fill="none" stroke="#20687e" stroke-width="2.4"/>
       <circle cx="50" cy="50" r="20.5" fill="none" stroke="#20687e" stroke-width="2.4"/>
       <circle cx="50" cy="50" r="33" fill="none" stroke="#3fd7ff" stroke-width="7"
               stroke-dasharray="26.50 8.06" transform="rotate(-83 50 50)"/>
       <circle cx="50" cy="50" r="11" fill="#3fd7ff"/>
-    </svg>
+    </svg></div>
     <div><b>Jarvis</b><small>Settings</small></div>
   </div>
   <div id="nav"></div>
+  <div class="run"><span id="live"></span><button class="btn quiet" id="restart">Restart</button></div>
 </nav>
 <main><div class="page"><h1 id="title"></h1><div id="rows"></div></div></main>
-<footer>
+<div id="bar" class="hidden">
   <div id="status"></div>
-  <button class="btn" id="discard" disabled>Discard</button>
-  <button class="btn primary" id="save" disabled>Save</button>
-  <button class="btn" id="restart">Restart Jarvis</button>
-</footer>
+  <button class="btn quiet" id="discard">Discard</button>
+  <button class="btn primary" id="save">Save</button>
+  <button class="btn primary" id="restart-now" hidden>Restart Jarvis</button>
+</div>
 
 <script>
 // --- state ------------------------------------------------------------------
@@ -194,11 +256,53 @@ function drawNav() {
   nav.replaceChildren(...items);
 }
 
+// The talk keys are recorded (press the key) instead of picked from a list.
+const KEY_SETTINGS = ["JARVIS_HOTKEY", "JARVIS_TYPE_HOTKEY"];
+// Browser key codes (KeyboardEvent.code) -> the names hotkey.py understands.
+// Only keys you don't type with: a talk key is held down to speak.
+const KEY_NAMES = { AltRight: "right_alt", AltLeft: "left_alt", ControlRight: "right_ctrl",
+  ShiftRight: "right_shift", CapsLock: "caps_lock", ScrollLock: "scroll_lock", Pause: "pause",
+  Insert: "insert", ContextMenu: "menu" };
+for (let n = 1; n <= 24; n++) KEY_NAMES["F" + n] = "f" + n;
+
 // Readable names for key choices: "right_alt" -> "Right Alt", "f13" -> "F13".
-function nice(r, choice) {
-  if (r.env !== "JARVIS_HOTKEY") return choice;
+function keyLabel(choice) {
   if (choice === "menu") return "Menu key";
   return choice.split("_").map(w => w[0].toUpperCase() + w.slice(1)).join(" ");
+}
+function nice(r, choice) {
+  return KEY_SETTINGS.includes(r.env) ? keyLabel(choice) : choice;
+}
+
+// Click the keycap, then press the key you want. Esc cancels; the small
+// "Turn off" button clears it. A key the other talk shortcut already uses,
+// or one hotkey.py can't watch, shakes the cap and says why.
+function keyRecorder(r) {
+  const value = shown(r);
+  const cap = el("button", { className: "keycap" + (value ? "" : " off"), textContent: value ? keyLabel(value) : "Off" });
+  const clear = el("button", { className: "btn quiet", textContent: "Turn off", hidden: !value,
+    onclick: () => { change(r, ""); draw(); } });
+  const refuse = (why) => {
+    status(why, "bad");
+    cap.classList.remove("nope"); void cap.offsetWidth; cap.classList.add("nope");  // restart the shake
+  };
+  cap.onclick = () => {
+    if (cap.classList.contains("listening")) return;
+    cap.classList.add("listening"); cap.textContent = "Press a key\u2026";
+    const done = () => { window.removeEventListener("keydown", onKey, true); cap.classList.remove("listening"); };
+    const onKey = (e) => {
+      e.preventDefault(); e.stopPropagation();   // the key belongs to the recorder, not the page
+      if (e.code === "Escape") { done(); draw(); return; }
+      const name = KEY_NAMES[e.code];
+      if (!name) { refuse("Pick a key you don't type with: Right Alt, Right Ctrl, Caps Lock, F13 and so on."); return; }
+      const other = KEY_SETTINGS.find(env => env !== r.env && shown(setting(env)) === name);
+      if (other) { refuse(`${keyLabel(name)} already starts \u201c${setting(other).label}\u201d.`); return; }
+      done(); change(r, name); draw();
+    };
+    window.addEventListener("keydown", onKey, true);
+    cap.onblur = () => { if (cap.classList.contains("listening")) { done(); draw(); } };  // clicked away: cancel
+  };
+  return el("div", { className: "control" }, clear, cap);
 }
 
 function control(r) {
@@ -207,6 +311,7 @@ function control(r) {
     const box = el("input", { type: "checkbox", checked: value === "true", onchange: e => change(r, e.target.checked ? "true" : "false") });
     return el("label", { className: "switch" }, box, el("span"));
   }
+  if (KEY_SETTINGS.includes(r.env)) return keyRecorder(r);
   if (r.kind === "choice" || r.kind === "mic") {
     const options = r.kind === "mic" ? ["", ...r.choices] : r.choices;
     const select = el("select", { onchange: e => change(r, e.target.value) },
@@ -259,8 +364,8 @@ function appRows() {
     };
     rows.push(loginRow("Start Jarvis when you log in", "The Windows login task \"Jarvis\".", el("label", { className: "switch" }, box, el("span"))));
   }
-  rows.push(loginRow("Pill position", "Put it back above the taskbar (after a restart).",
-    el("button", { className: "btn", textContent: "Reset", onclick: () => api().reset_pill().then(() => { savedSinceRestart = true; status("Pill position reset. Restart Jarvis to apply.", "good"); }) })));
+  rows.push(loginRow("Overlay position", "Put the orb back at the top centre (after a restart).",
+    el("button", { className: "btn", textContent: "Reset", onclick: () => api().reset_pill().then(() => { savedSinceRestart = true; status("Overlay position reset. Restart Jarvis to apply.", "good"); }) })));
   rows.push(loginRow("Files", "What Jarvis heard and did, and its notes and reminders.",
     el("div", { className: "control" },
       el("button", { className: "btn", textContent: "Open log", onclick: () => api().open_log().catch(e => status(String(e), "bad")) }),
@@ -277,20 +382,31 @@ function draw() {
   document.getElementById("rows").replaceChildren(...rows);
 }
 
-// --- footer -------------------------------------------------------------------
+// --- the save bar and the running light ----------------------------------------
+// The bar floats up only when there is something to save, to restart, or to
+// say; otherwise the page is just the settings. A message without pending
+// changes goes away on its own after a few seconds.
+let hideTimer = 0;
 function status(text, kind = "") {
   const s = document.getElementById("status");
   s.textContent = text; s.className = kind;
+  const bar = document.getElementById("bar");
+  bar.classList.toggle("hidden", !text);
+  clearTimeout(hideTimer);
+  if (text && kind === "bad" && Object.keys(changes).length) hideTimer = setTimeout(refreshFooter, 3500);
+  else if (text && !Object.keys(changes).length && !savedSinceRestart) hideTimer = setTimeout(() => status(""), 3500);
 }
 function refreshFooter() {
   const n = Object.keys(changes).length;
-  document.getElementById("save").disabled = n === 0;
-  document.getElementById("discard").disabled = n === 0;
-  const restart = document.getElementById("restart");
-  restart.className = savedSinceRestart && n === 0 ? "btn primary" : "btn";
+  const live = document.getElementById("live");
+  live.textContent = data.running ? "Jarvis is running" : "Jarvis isn't running";
+  live.className = data.running ? "on" : "";
+  document.getElementById("save").hidden = n === 0;
+  document.getElementById("discard").hidden = n === 0;
+  document.getElementById("restart-now").hidden = !(savedSinceRestart && n === 0);
   if (n) status(`${n} unsaved change${n > 1 ? "s" : ""}`);
   else if (savedSinceRestart) status("Saved. Restart Jarvis to apply.", "good");
-  else status(data.running ? "Jarvis is running." : "Jarvis isn't running.", data.running ? "live" : "");
+  else status("");
 }
 
 async function reload() {
@@ -315,14 +431,18 @@ document.getElementById("save").onclick = async () => {
   savedSinceRestart = true;
   await reload();
 };
-document.getElementById("restart").onclick = async () => {
+async function restartJarvis() {
   if (Object.keys(changes).length) { status("Save or discard your changes first.", "bad"); return; }
-  const button = document.getElementById("restart");
-  button.disabled = true;
-  try { status(await api().restart(), "good"); savedSinceRestart = false; }
+  const buttons = [document.getElementById("restart"), document.getElementById("restart-now")];
+  buttons.forEach(b => b.disabled = true);
+  savedSinceRestart = false;
+  document.getElementById("restart-now").hidden = true;
+  try { status(await api().restart(), "good"); }
   catch (e) { status(String(e), "bad"); }
-  finally { button.disabled = false; setTimeout(reload, 4000); }
-};
+  finally { buttons.forEach(b => b.disabled = false); setTimeout(reload, 4000); }
+}
+document.getElementById("restart").onclick = restartJarvis;
+document.getElementById("restart-now").onclick = restartJarvis;
 
 window.addEventListener("pywebviewready", () => reload().catch(e => status("Couldn't read the settings: " + e, "bad")));
 </script>
