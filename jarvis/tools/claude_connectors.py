@@ -46,23 +46,28 @@ _DRIVE = "mcp__claude_ai_Google_Drive__"
 
 _ALLOWED = [
     *(_GMAIL + t for t in ["search_threads", "get_thread", "get_message", "list_labels",
-                           "list_drafts", "get_draft", "create_draft", "update_draft"]),
+                           "list_drafts", "get_draft", "create_draft", "update_draft",
+                           # labels only tag mail and can be taken off again: harmless
+                           "create_label", "label_message", "label_thread", "unlabel_message",
+                           "unlabel_thread"]),
     *(_CAL + t for t in ["list_calendars", "list_events", "search_events", "get_event",
                          "suggest_time", "create_event"]),
-    *(_DRIVE + t for t in ["search_files", "list_recent_files", "get_file_metadata", "read_file_content"]),
+    *(_DRIVE + t for t in ["search_files", "list_recent_files", "get_file_metadata", "read_file_content",
+                           # making a new file or a copy changes nothing that exists
+                           "create_file", "copy_file"]),
 ]
 _BLOCKED = [
     *(_GMAIL + t for t in ["send_message", "reply", "forward", "trash_message", "trash_thread",
                            "delete_draft", "delete_label"]),
     *(_CAL + t for t in ["delete_event", "respond_to_event", "update_event"]),
-    *(_DRIVE + t for t in ["share_file", "trash_file", "update_file", "create_file", "copy_file"]),
+    *(_DRIVE + t for t in ["share_file", "trash_file", "update_file"]),
 ]
 
 _INSTRUCTIONS = (
     "You are the account helper for Jarvis, a personal voice assistant. Use the Gmail, Google Calendar and "
     "Google Drive tools to answer. Your answer is read aloud: under 60 words, plain sentences, no markdown, "
-    "no lists, no URLs or IDs. Use calendarId 'primary' unless told otherwise. You may create Gmail drafts and "
-    "calendar events, but never send, reply, forward, delete or share anything, and never add attendees. "
+    "no lists, no URLs or IDs. Use calendarId 'primary' unless told otherwise. You may create Gmail drafts, labels and "
+    "calendar events, label emails, and create or copy Drive files, but never send, reply, forward, delete or share anything, and never add attendees. "
     "If a tool is refused, say what you could not do."
 )
 

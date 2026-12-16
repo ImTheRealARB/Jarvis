@@ -112,3 +112,41 @@ def test_play_youtube_takes_the_first_real_video_and_opens_its_watch_page(monkey
     assert desktop.play_youtube("i wonder") == "Playing on YouTube: I Wonder & more"
     assert opened == ["https://www.youtube.com/watch?v=9qkSf5WyEUc"]
     assert desktop.play_youtube("x").startswith(brain._QUICK_TOOLS["play_youtube"][0])
+
+
+def _fake_excalidraw(monkeypatch, titles):
+    """Run draw_in_excalidraw with no real keys, browser or clipboard; return what it did."""
+    from types import SimpleNamespace
+
+    from jarvis.tools import basic, desktop
+
+    done = []
+    monkeypatch.setattr(basic, "copy_to_clipboard", lambda text: done.append(("copy", text)))
+    monkeypatch.setattr(desktop, "open_website", lambda url: done.append(("open", url)))
+    monkeypatch.setattr(desktop, "_send_keys", lambda *vks: done.append(("keys", vks)))
+    monkeypatch.setattr(desktop, "_user32", SimpleNamespace(SendInput=lambda n, *_: (done.append(("type", n)), n)[1]))
+    monkeypatch.setattr(desktop.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(desktop, "_front_window_title", lambda: titles.pop(0) if len(titles) > 1 else titles[0])
+    return desktop, done
+
+
+def test_excalidraw_diagram_goes_in_through_the_mermaid_import(monkeypatch):
+    desktop, done = _fake_excalidraw(monkeypatch, ["Excalidraw Whiteboard - Brave"])
+    result = desktop.draw_in_excalidraw("flowchart TD\n A --> B")
+    ctrl = desktop._VK_CONTROL
+    assert done[0] == ("copy", "flowchart TD\n A --> B")
+    assert done[1] == ("open", "https://excalidraw.com")
+    assert [d[1] for d in done if d[0] == "keys"] == [
+        (ctrl, desktop._VK_SLASH), (ctrl, desktop._VK_A), (ctrl, desktop._VK_V), (ctrl, desktop._VK_RETURN)]
+    assert ("type", 7 * 2 + 2) in done  # "mermaid" (down+up per letter) then Enter
+    assert result.startswith("Inserted the diagram in Excalidraw")
+
+
+def test_excalidraw_stops_if_you_switch_windows(monkeypatch):
+    # Excalidraw is in front at first, then you click into Word: no more keys.
+    desktop, done = _fake_excalidraw(monkeypatch, ["Excalidraw - Brave", "Report.docx - Word"])
+    import pytest
+
+    with pytest.raises(RuntimeError, match="no longer in front"):
+        desktop.draw_in_excalidraw("flowchart TD\n A --> B")
+    assert [d for d in done if d[0] == "keys"] == [("keys", (desktop._VK_CONTROL, desktop._VK_SLASH))]

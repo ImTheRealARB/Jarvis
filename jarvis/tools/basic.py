@@ -80,9 +80,8 @@ TOOLS = [
     (
         tool(
             "copy_to_clipboard",
-            "Put text on the clipboard so the user can paste it. For a diagram or sketch (\"draw how X works in "
-            "Excalidraw\"), write a Mermaid flowchart (graph TD ...) and copy it: Excalidraw turns it into a drawing "
-            "via More tools > Mermaid to Excalidraw.",
+            "Put text on the clipboard so the user can paste it. For an Excalidraw diagram use draw_in_excalidraw "
+            "instead, which inserts it for the user.",
             {"text": {"type": "string", "description": "The exact text to copy"}},
             ["text"],
         ),

@@ -551,6 +551,65 @@ def press_keys(keys: str) -> str:
     return f"Pressed {keys} in '{_front_window_title()}'."
 
 
+# --- Draw a diagram in Excalidraw ---------------------------------------------
+# Jarvis can't draw shapes with the mouse well, but Excalidraw turns Mermaid
+# text (a small language for flowcharts) into a real drawing. Before, Jarvis
+# copied the Mermaid and asked you to paste it. These are the keys a person
+# would press, found by trying them on excalidraw.com (2026-12-16):
+#   Ctrl+/       opens the command palette (a search box over every command)
+#   "mermaid" + Enter    opens "Mermaid to Excalidraw", with its editor focused
+#   Ctrl+A, Ctrl+V       replaces the sample chart with ours (a paste, not
+#                        typing, so the editor can't auto-indent our lines)
+#   Ctrl+Enter   presses Insert: the drawing lands on the canvas
+# Opening the dialog through the menus instead would need clicks found by
+# looking at the screen (2-4 s each); keys take well under a second.
+_VK_CONTROL, _VK_SLASH, _VK_A, _VK_V = 0x11, 0xBF, 0x41, 0x56  # 0xBF is the "/" key
+
+
+def _send_keys(*vks: int) -> None:
+    """Press one shortcut: all keys down in order, then up in reverse."""
+    events = _build_combo_events(list(vks))
+    array = (_INPUT * len(events))(*events)
+    if _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT)) != len(events):
+        raise RuntimeError("Windows refused the key presses.")
+
+
+def _excalidraw_step(pause: float) -> None:
+    """Wait `pause` seconds, then make sure it is still safe to press keys.
+    If you pressed Stop, or switched to another window, the next keys would
+    land somewhere they shouldn't: stop instead of typing into your work."""
+    time.sleep(pause)
+    if stop.requested():
+        raise RuntimeError("Stopped before the diagram was inserted.")
+    title = _front_window_title()
+    if "excalidraw" not in title.lower():
+        raise RuntimeError(f"Excalidraw is no longer in front ('{title}'), so the diagram was not inserted.")
+
+
+def draw_in_excalidraw(mermaid: str) -> str:
+    """Open Excalidraw and insert a Mermaid diagram onto its canvas."""
+    from jarvis.tools.basic import copy_to_clipboard  # here, so desktop.py loads without it
+
+    copy_to_clipboard(mermaid)
+    open_website("https://excalidraw.com")
+    # The window title shows "excalidraw" as soon as the tab opens, a moment
+    # before the page's scripts listen for keys; 1.5 s covers that on this laptop.
+    _excalidraw_step(1.5)
+    _send_keys(_VK_CONTROL, _VK_SLASH)
+    _excalidraw_step(0.4)
+    events = _build_type_events("mermaid") + _build_combo_events([_VK_RETURN])
+    array = (_INPUT * len(events))(*events)
+    if _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT)) != len(events):
+        raise RuntimeError("Windows refused the key presses.")
+    _excalidraw_step(0.8)  # the dialog opens and focuses its editor
+    _send_keys(_VK_CONTROL, _VK_A)
+    _send_keys(_VK_CONTROL, _VK_V)
+    _excalidraw_step(0.8)  # the preview draws; Insert uses it
+    _send_keys(_VK_CONTROL, _VK_RETURN)
+    return ("Inserted the diagram in Excalidraw through its Mermaid import (the Mermaid is also on the "
+            "clipboard). Not yet checked on screen.")
+
+
 TOOLS = [
     (
         tool(
@@ -626,6 +685,19 @@ TOOLS = [
             ["query"],
         ),
         play_youtube,
+    ),
+    (
+        tool(
+            "draw_in_excalidraw",
+            "Draw a diagram in Excalidraw: opens excalidraw.com and inserts the given Mermaid flowchart "
+            "onto the canvas by itself. Use for any 'sketch / draw / diagram this in Excalidraw' request, "
+            "instead of open_website + copy_to_clipboard.",
+            {"mermaid": {"type": "string",
+                         "description": "A Mermaid flowchart, e.g. 'flowchart TD\\n  A[Voice] --> B[Whisper]'. "
+                                        "Short labels; use <br/> for line breaks inside a box."}},
+            ["mermaid"],
+        ),
+        draw_in_excalidraw,
     ),
     (
         tool(
