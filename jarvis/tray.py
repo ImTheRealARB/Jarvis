@@ -54,6 +54,7 @@ _STATE_ICONS = {
     "listening": _make_icon(style.YOU),       # white: it is your turn to talk
     "thinking": _make_icon(style.ACCENT_DIM),
     "speaking": _make_icon(style.ACCENT),
+    "replying": _make_icon(style.ACCENT),     # a text reply: Jarvis answering, like speaking
     "stopped": _make_icon(style.GREY),
     "error": _make_icon(style.RED),
     "paused": _make_icon(style.GREY, core=False),  # hollow, so it differs from a brief "stopped"
@@ -66,6 +67,9 @@ _STATUS_LINES = {
     "listening": "Jarvis is listening",
     "thinking": "Jarvis is thinking",
     "speaking": "Jarvis is speaking",
+    # Set by audio.TextReply while a text answer is shown (spoken replies off).
+    # Without it the menu said "ready" while the button beside it said "Stop".
+    "replying": "Jarvis is replying",
     "stopped": "Jarvis stopped",
     "error": "Jarvis hit an error (see Open Log)",
 }
@@ -96,7 +100,11 @@ def _open_sheets() -> None:
 
 
 def _watch_state(icon: pystray.Icon) -> None:
-    """Update the tray icon colour when Jarvis's state or mic-pause changes."""
+    """
+    Update the tray icon colour when Jarvis's state or mic-pause changes.
+    Runs until the icon is hidden, so it must start only once the icon is
+    visible: see _show_and_watch.
+    """
     last_key = None
     while icon.visible:
         paused = bool(_get_paused()) if _get_paused else False
@@ -111,6 +119,22 @@ def _watch_state(icon: pystray.Icon) -> None:
             icon.update_menu()
             last_key = key
         time.sleep(0.4)
+
+
+def _show_and_watch(icon: pystray.Icon) -> None:
+    """
+    pystray's "setup" callback: it runs (in a thread pystray starts) once
+    the icon's Windows message loop is up.
+
+    Why not simply start _watch_state next to icon.run(), as before
+    2026-12-17: icon.visible only becomes True inside run(), a moment later.
+    The watcher usually checked it first, saw False, and quit at once, so
+    the icon stayed cyan and the menu labels never changed (AUDIT-2026-12-17
+    H2). pystray's documented pattern is this callback, and a custom setup
+    must make the icon visible itself.
+    """
+    icon.visible = True
+    _watch_state(icon)
 
 
 def _run() -> None:
@@ -145,8 +169,7 @@ def _run() -> None:
         pystray.MenuItem("Quit Jarvis", lambda: stop.quit_jarvis()),
     )
     icon = pystray.Icon("jarvis", _STATE_ICONS["idle"], "Jarvis (click to talk or stop)", menu)
-    threading.Thread(target=_watch_state, args=(icon,), daemon=True, name="tray-watch").start()
-    icon.run()
+    icon.run(setup=_show_and_watch)  # blocks: this is the tray thread's message loop
 
 
 def start() -> None:

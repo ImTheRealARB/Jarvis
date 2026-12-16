@@ -17,7 +17,19 @@ from dotenv import load_dotenv
 
 # Load .env from the project root (the folder above this one).
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-load_dotenv(PROJECT_ROOT / ".env")
+# JARVIS_ENV_FILE (set in the environment, never inside .env itself, since it
+# decides which file is read) picks a different settings file:
+#   not set        -> the project's .env (normal use)
+#   a path         -> only that file
+#   "" (empty)     -> no file at all: only real environment variables count.
+# Why: tests/test_audit_fixes.py::test_h4 removes the API key to check that a
+# missing setting is reported, but this line then reloaded the key from the
+# real .env, and a second, live Jarvis (hotkeys and mic) ran until the test's
+# 60 s timeout (AUDIT-2026-12-17 H5). Settings files never override variables
+# that are already set (load_dotenv's default), as before.
+_env_file = os.getenv("JARVIS_ENV_FILE", str(PROJECT_ROOT / ".env"))
+if _env_file:
+    load_dotenv(_env_file)
 
 
 def _required(name: str) -> str:

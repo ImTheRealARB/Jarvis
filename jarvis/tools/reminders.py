@@ -41,12 +41,44 @@ def _load() -> list[dict]:
     """Return cached reminders list (reloading only on first read or if _FILE changed)."""
     global _items, _cached_path
     if _items is None or _cached_path != _FILE:
-        if _FILE.exists():
-            _items = json.loads(_FILE.read_text(encoding="utf-8"))
-        else:
-            _items = []
+        _items = _read_file() if _FILE.exists() else []
         _cached_path = _FILE
     return _items
+
+
+def _read_file() -> list[dict]:
+    """
+    The reminders saved in _FILE. A damaged file (half-written, edited by
+    hand, not a list of reminders) is renamed to reminders.damaged-<time>.json,
+    you get a Windows notification saying so, and Jarvis carries on with an
+    empty list.
+
+    Why not just raise: this runs on the 1-second clock thread, and before
+    2026-12-17 the error killed that thread for good, so no timer, alarm or
+    reminder ever fired again until a restart, with only a log line to show
+    for it (AUDIT-2026-12-17 H3). Why not quietly start empty: the next save
+    would overwrite the file and lose your reminders. Renaming keeps every
+    byte for you to check or restore.
+    """
+    try:
+        items = json.loads(_FILE.read_text(encoding="utf-8"))
+        # Check every field the clock uses, so a wrong shape fails HERE, once,
+        # and not as a crash inside the clock loop later.
+        for i in items:
+            missing = {"id", "kind", "message", "done", "due"} - set(i)
+            if missing:
+                raise KeyError(f"a reminder has no {', '.join(sorted(missing))}")
+            _parse_local(i["due"])  # a date it can't read raises ValueError
+        return items
+    # ValueError: not JSON, not UTF-8 text, or a bad date. KeyError/TypeError:
+    # JSON, but not a list of reminders (e.g. a dict or a number).
+    except (ValueError, KeyError, TypeError) as e:
+        kept = _FILE.with_name(f"reminders.damaged-{datetime.now():%Y%m%d-%H%M%S}.json")
+        os.replace(_FILE, kept)
+        message = f"Saved reminders could not be read ({e}). The file was kept as {kept.name}."
+        print(f"[reminders] {message}")
+        Notification(app_id="Jarvis", title="Jarvis reminders", msg=message).show()
+        return []
 
 
 def _save(items: list[dict]) -> None:
@@ -152,7 +184,14 @@ def _fire(item: dict, missed: bool) -> None:
     Notification(app_id="Jarvis", title=f"Jarvis {kind}", msg=text).show()
     if not missed:
         audio.play(audio.ALARM_SOUND if kind == "alarm" else audio.LISTEN_CHIME)
-    audio.speak(text)
+    # Said out loud only when spoken replies are on (Settings > Voice). The
+    # toast and the sound above need no voice model. Before 2026-12-17 this
+    # always spoke: without the Kokoro files it failed before the second
+    # alarm ring, and with them it loaded the voice onto the GPU (~400 MB,
+    # ~1.6 s holding Python's lock while the hotkey hook needs it) even
+    # though you had turned voice replies off (AUDIT-2026-12-17 H3).
+    if config.VOICE_REPLIES:
+        audio.speak(text)
     if kind == "alarm" and not missed and not stop.requested():
         audio.play(audio.ALARM_SOUND)
 
@@ -176,8 +215,16 @@ def _loop() -> None:
                 print(f"[reminders] failed to announce {item}: {e}")
             finally:
                 # A Stop pressed during this announcement ends this announcement
-                # only; the next reminder must still make a sound.
-                stop.clear()
+                # only; the next reminder must still make a sound. But if a
+                # conversation is running (the overlay is not idle), the Stop
+                # may be yours for THAT answer: clearing it here would let the
+                # answer carry on. The conversation clears it itself when it
+                # ends (listener.converse's finally), so leave it to that
+                # (AUDIT-2026-12-17 H3).
+                from jarvis.voice import indicator  # here, like audio in _fire
+
+                if indicator.get_state() == "idle":
+                    stop.clear()
         first_pass = False
         time.sleep(1)
 
@@ -214,7 +261,7 @@ TOOLS = [
     (
         tool(
             "set_reminder",
-            "Remind the user about something at a time (spoken + Windows notification).",
+            "Remind the user about something at a time (Windows notification and chime).",
             {
                 "message": {"type": "string", "description": "What to remind them, e.g. 'call Mom'"},
                 "time_iso": {"type": "string", "description": "Local time, ISO format, e.g. 2026-12-09T18:30"},

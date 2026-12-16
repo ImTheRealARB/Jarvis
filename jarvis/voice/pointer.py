@@ -57,6 +57,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from jarvis import stop
 from jarvis.voice import marks, style
+from jarvis.voice.glitches import GlitchLog
 
 # The reticle is cyan: everything Jarvis does on screen is the accent (style.py).
 ACCENT = style.ACCENT
@@ -325,6 +326,7 @@ _ULW_ALPHA = 2
 _SWP_NOACTIVATE_NOMOVE_NOSIZE = 0x0010 | 0x0002 | 0x0001
 _HWND_TOPMOST = wintypes.HWND(-1)
 _SW_HIDE, _SW_SHOWNOACTIVATE = 0, 4
+_ERROR_CLASS_ALREADY_EXISTS = 1410
 
 
 def _monitor_at(x: int, y: int) -> tuple[tuple[int, int, int, int], float]:
@@ -362,7 +364,14 @@ def _register_class() -> wintypes.HINSTANCE:
     cls = _WNDCLASSEXW(cbSize=ctypes.sizeof(_WNDCLASSEXW), lpfnWndProc=_PROC, hInstance=instance,
                        lpszClassName="JarvisPointer")
     if not _user32.RegisterClassExW(ctypes.byref(cls)):
-        raise _error()
+        error = ctypes.get_last_error()
+        # A class belongs to the whole program, not to the thread that
+        # registered it. When the pointer thread is started again after a
+        # crash (see _ensure_thread), the class from the first run is still
+        # there and still usable, so "already exists" is fine. Any other
+        # refusal is a real error.
+        if error != _ERROR_CLASS_ALREADY_EXISTS:
+            raise ctypes.WinError(error)
     return instance
 
 
@@ -436,6 +445,10 @@ def _pump_messages() -> None:
 _commands: queue.Queue = queue.Queue()
 _thread: threading.Thread | None = None
 _start_lock = threading.Lock()
+# Windows refuses drawing calls now and then (screen locked, UAC prompt,
+# sleep/resume, a monitor plugged in or out). Each refusal skips one command
+# or one frame; this logs it once a minute at most (see glitches.py).
+_glitches = GlitchLog("pointer")
 
 
 def _run() -> None:
@@ -477,96 +490,125 @@ def _run() -> None:
 
         now = time.monotonic()
         for command in commands:
-            if command[0] == "point":
-                _, x, y, label, done = command
-                landed.set()  # a flight still in the air is replaced: free whoever waits on it
-                landed = done
-                monitor, scale = _monitor_at(x, y)
-                probe, _ = render(label, scale)
-                flip_x, flip_y = label_side((x, y), probe.size, monitor)
-                image, tip = render(label, scale, flip_x, flip_y)
-                if not visible:  # appear at your mouse, then fly from there
-                    mouse = wintypes.POINT()
-                    _user32.GetCursorPos(ctypes.byref(mouse))
-                    position, alpha, shown_at = (float(mouse.x), float(mouse.y)), 0.0, now
-                window.set_picture(image, tip, position, alpha)
-                if not visible:
-                    window.show()
-                    visible = True
-                flight = (position, (float(x), float(y)), now, flight_seconds(position, (x, y)))
-                fade_at = None
-            elif command[0] == "release":
-                if visible and fade_at is None:
-                    # Linger, then fade (unless still flying: then linger after landing).
-                    land = flight[2] + flight[3] if flight else now
-                    fade_at = max(now, land) + LINGER_SECONDS
-            elif command[0] == "marks":
-                _, token, mark_list = command
-                # Each mark is drawn at the scale of the monitor it is on.
-                places = [_monitor_at(*mark.centre) for mark in mark_list]
-                image, origin = marks.render(mark_list, places)
-                marks_origin = (float(origin[0]), float(origin[1]))
-                if not marks_visible:
-                    marks_shown_at = now
-                # New marks replace old ones at once; fade in only if none were showing.
-                start_alpha = 1.0 if marks_visible else 0.0
-                marks_window.set_picture(image, (0, 0), marks_origin, start_alpha)
-                marks_painted_alpha = start_alpha
-                marks_window.show()
-                if visible:
-                    window.show()  # keep the cursor above the marks
-                marks_visible, marks_token, marks_fade_at = True, token, None
-            elif command[0] == "unmark":
-                if command[1] == marks_token and marks_visible and marks_fade_at is None:
-                    marks_fade_at = now
-            elif command[0] == "hide":
-                window.hide()
-                visible, flight, fade_at, alpha = False, None, None, 0.0
-                landed.set()
-                marks_window.hide()
-                marks_visible, marks_fade_at = False, None
-
-        marks_animating = False
-        if marks_visible:
-            marks_alpha, marks_animating, gone = fade_level(now, marks_shown_at, marks_fade_at)
-            if gone:
-                marks_window.hide()
-                marks_visible, marks_fade_at, marks_animating = False, None, False
-            elif marks_alpha != marks_painted_alpha:
-                # Repaint only when the fade level changed: the marks window can
-                # be large, and a still picture needs no repainting.
-                marks_window.move(marks_origin, marks_alpha)
-                marks_painted_alpha = marks_alpha
-
-        if visible:
-            if flight is not None:
-                start, end, began, seconds = flight
-                t = (now - began) / seconds
-                position = curve(start, end, ease(t))
-                if t >= 1:
-                    position, flight = end, None
-                    landed.set()
-            alpha = min(1.0, (now - shown_at) / FADE_IN_SECONDS)
-            if fade_at is not None and now >= fade_at:
-                alpha = min(alpha, 1 - (now - fade_at) / FADE_OUT_SECONDS)
-                if alpha <= 0:
+            # One try per command: if Windows refuses one (an OSError from a
+            # drawing call), only that command is skipped. Before 2026-12-17
+            # the error escaped this loop and killed the pointer thread, and
+            # with it the cursor and the marks until Jarvis restarted
+            # (AUDIT-2026-12-17 H4). Other errors are real bugs and still
+            # end the thread loudly (the traceback goes to the log).
+            try:
+                if command[0] == "point":
+                    _, x, y, label, done = command
+                    landed.set()  # a flight still in the air is replaced: free whoever waits on it
+                    landed = done
+                    monitor, scale = _monitor_at(x, y)
+                    probe, _ = render(label, scale)
+                    flip_x, flip_y = label_side((x, y), probe.size, monitor)
+                    image, tip = render(label, scale, flip_x, flip_y)
+                    if not visible:  # appear at your mouse, then fly from there
+                        mouse = wintypes.POINT()
+                        _user32.GetCursorPos(ctypes.byref(mouse))
+                        position, alpha, shown_at = (float(mouse.x), float(mouse.y)), 0.0, now
+                    window.set_picture(image, tip, position, alpha)
+                    if not visible:
+                        window.show()
+                        visible = True
+                    flight = (position, (float(x), float(y)), now, flight_seconds(position, (x, y)))
+                    fade_at = None
+                elif command[0] == "release":
+                    if visible and fade_at is None:
+                        # Linger, then fade (unless still flying: then linger after landing).
+                        land = flight[2] + flight[3] if flight else now
+                        fade_at = max(now, land) + LINGER_SECONDS
+                elif command[0] == "marks":
+                    _, token, mark_list = command
+                    # Each mark is drawn at the scale of the monitor it is on.
+                    places = [_monitor_at(*mark.centre) for mark in mark_list]
+                    image, origin = marks.render(mark_list, places)
+                    marks_origin = (float(origin[0]), float(origin[1]))
+                    if not marks_visible:
+                        marks_shown_at = now
+                    # New marks replace old ones at once; fade in only if none were showing.
+                    start_alpha = 1.0 if marks_visible else 0.0
+                    marks_window.set_picture(image, (0, 0), marks_origin, start_alpha)
+                    marks_painted_alpha = start_alpha
+                    marks_window.show()
+                    if visible:
+                        window.show()  # keep the cursor above the marks
+                    marks_visible, marks_token, marks_fade_at = True, token, None
+                elif command[0] == "unmark":
+                    if command[1] == marks_token and marks_visible and marks_fade_at is None:
+                        marks_fade_at = now
+                elif command[0] == "hide":
                     window.hide()
-                    visible, fade_at, alpha = False, None, 0.0
+                    visible, flight, fade_at, alpha = False, None, None, 0.0
+                    landed.set()
+                    marks_window.hide()
+                    marks_visible, marks_fade_at = False, None
+            except OSError as e:
+                _glitches.report(f"{command[0]} skipped", e)
+                # A click waits for the cursor to land (clicking.py); don't
+                # leave it waiting for its full timeout on a point that failed.
+                landed.set()
+
+        # One try per frame, for the same reason: a refused frame is skipped
+        # and the next one (a frame or a quarter second later) tries again.
+        try:
+            marks_animating = False
+            if marks_visible:
+                marks_alpha, marks_animating, gone = fade_level(now, marks_shown_at, marks_fade_at)
+                if gone:
+                    marks_window.hide()
+                    marks_visible, marks_fade_at, marks_animating = False, None, False
+                elif marks_alpha != marks_painted_alpha:
+                    # Repaint only when the fade level changed: the marks window can
+                    # be large, and a still picture needs no repainting.
+                    marks_window.move(marks_origin, marks_alpha)
+                    marks_painted_alpha = marks_alpha
+
             if visible:
-                window.move(position, alpha)
+                if flight is not None:
+                    start, end, began, seconds = flight
+                    t = (now - began) / seconds
+                    position = curve(start, end, ease(t))
+                    if t >= 1:
+                        position, flight = end, None
+                        landed.set()
+                alpha = min(1.0, (now - shown_at) / FADE_IN_SECONDS)
+                if fade_at is not None and now >= fade_at:
+                    alpha = min(alpha, 1 - (now - fade_at) / FADE_OUT_SECONDS)
+                    if alpha <= 0:
+                        window.hide()
+                        visible, fade_at, alpha = False, None, 0.0
+                if visible:
+                    window.move(position, alpha)
+        except OSError as e:
+            _glitches.report("frame skipped", e)
+            landed.set()  # the cursor can't be seen landing anyway: don't hold up a click
         _pump_messages()
 
 
 def _ensure_thread() -> None:
-    """Start the pointer thread on first use (making its windows takes a few milliseconds)."""
+    """
+    Start the pointer thread on first use (making its windows takes a few
+    milliseconds), and again if it died.
+
+    Windows' drawing refusals no longer kill the thread (see _run), so it
+    dies only on a real bug, whose traceback is already in the log. Before
+    2026-12-17 a dead thread made every later point and click fail with
+    "restart Jarvis"; now the next point starts a fresh thread (its windows
+    die with the old thread, so it makes new ones) and says so in the log.
+    """
     global _thread
     with _start_lock:
+        if _thread is not None and _thread.is_alive():
+            return
         if _thread is None:
-            _thread = threading.Thread(target=_run, daemon=True, name="pointer")
-            _thread.start()
-            stop.on_stop(hide)  # pressing stop removes the cursor and the marks at once
-        elif not _thread.is_alive():
-            raise RuntimeError("the pointer window crashed earlier (its error is in the log); restart Jarvis")
+            stop.on_stop(hide)  # pressing stop removes the cursor and the marks at once (registered once)
+        else:
+            print("[pointer] the pointer thread had died (its error is earlier in the log); starting it again")
+        _thread = threading.Thread(target=_run, daemon=True, name="pointer")
+        _thread.start()
 
 
 def point(x: int, y: int, label: str) -> threading.Event:

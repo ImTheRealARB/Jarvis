@@ -369,7 +369,12 @@ class Listener:
         for i, d in enumerate(sd.query_devices()):
             if config.MIC_DEVICE.lower() in d["name"].lower() and d["max_input_channels"] > 0:
                 return i
-        raise SystemExit(f"No microphone matching JARVIS_MIC_DEVICE='{config.MIC_DEVICE}'.")
+        # RuntimeError, not SystemExit: SystemExit is not an Exception, so the
+        # recovery code in _run_on_demand / _run_with_wake_word (which catches
+        # RuntimeError, re-scans the devices and tries again) never saw it, and
+        # unplugging the named mic ended Jarvis (AUDIT-2026-12-17 M11). Now it
+        # is logged, you hear the error chime, and plugging it back in works.
+        raise RuntimeError(f"No microphone matching JARVIS_MIC_DEVICE='{config.MIC_DEVICE}'.")
 
     def _mic_stream(self) -> sd.InputStream:
         """The microphone as a stream that feeds self.frames (use it in a `with`)."""

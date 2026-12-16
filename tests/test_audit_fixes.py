@@ -144,17 +144,23 @@ def test_h5_whisper_downloads_once_when_not_cached(monkeypatch):
 def test_h4_missing_setting_lands_in_the_log(tmp_path):
     # Run a copy of main.py from a temp folder, so its log goes to tmp/data.
     # The single-instance lock is faked out: the real Jarvis may be running.
+    # --no-voice: even if this test ever broke, the copy could not open the
+    # microphone or install keyboard hooks (AUDIT-2026-12-17 H5).
     (tmp_path / "main.py").write_text((ROOT / "main.py").read_text(encoding="utf-8"), encoding="utf-8")
     runner = (
         "import ctypes, runpy, sys\n"
         "k = ctypes.windll.kernel32\n"
         "k.CreateMutexW = lambda *a: 1\n"
         "k.GetLastError = lambda: 0\n"
-        f"sys.argv = [{str(tmp_path / 'main.py')!r}]\n"
+        f"sys.argv = [{str(tmp_path / 'main.py')!r}, '--no-voice']\n"
         f"runpy.run_path({str(tmp_path / 'main.py')!r}, run_name='__main__')\n"
     )
     env = {k: v for k, v in os.environ.items() if k not in ("OPENCODE_GO_API_KEY", "JARVIS_OWNER_NAME")}
     env["PYTHONPATH"] = str(ROOT)
+    # Read no settings file at all. Without this, config.py loaded the
+    # project's real .env (in the main checkout), put the removed keys back,
+    # and a second, live Jarvis ran until the 60 s timeout (AUDIT-2026-12-17 H5).
+    env["JARVIS_ENV_FILE"] = ""
     done = subprocess.run([sys.executable, "-c", runner], env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode != 0
     log = (tmp_path / "data" / "jarvis.log").read_text(encoding="utf-8")

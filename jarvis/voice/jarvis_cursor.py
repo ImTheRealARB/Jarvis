@@ -151,17 +151,45 @@ def claim() -> None:
             return
         if _master is None:
             _master = _make_cursor(_u32.GetSystemMetrics(_SM_CXCURSOR) or 32)
-        for which in (_OCR_NORMAL, _OCR_IBEAM, _OCR_HAND):
-            # Keep a copy of your pointer first: LoadCursor gives the one in use now.
-            mine = _u32.CopyIcon(_u32.LoadCursorW(None, ctypes.c_void_p(which)))
-            if not mine:
-                raise ctypes.WinError(ctypes.get_last_error())
-            _saved[which] = mine
-            # SetSystemCursor takes ownership of (and later destroys) the
-            # handle it is given, so each pointer gets its own copy of ours.
-            if not _u32.SetSystemCursor(_u32.CopyIcon(_master), which):
-                raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            for which in (_OCR_NORMAL, _OCR_IBEAM, _OCR_HAND):
+                # Keep a copy of your pointer first: LoadCursor gives the one in use now.
+                mine = _u32.CopyIcon(_u32.LoadCursorW(None, ctypes.c_void_p(which)))
+                if not mine:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                _saved[which] = mine
+                # SetSystemCursor takes ownership of (and later destroys) the
+                # handle it is given, so each pointer gets its own copy of ours.
+                if not _u32.SetSystemCursor(_u32.CopyIcon(_master), which):
+                    raise ctypes.WinError(ctypes.get_last_error())
+        except OSError:
+            # Half done: say the arrow is already cyan but the I-beam failed.
+            # _claimed is still False, so release() would do nothing and the
+            # arrow would stay cyan until a restart (AUDIT-2026-12-17 M9).
+            # Put back what was swapped, then report the error as before.
+            _restore_saved()
+            raise
         _claimed = True
+
+
+def _restore_saved() -> None:
+    """
+    Put back every pointer in _saved, then forget them. Caller holds _lock.
+
+    Every pointer is tried even if one fails: before 2026-12-17 the first
+    failure stopped the loop and left the others cyan (AUDIT-2026-12-17 M9).
+    If any fails, the full scheme reload (reset_after_crash, ~1.7 s in the
+    background) puts the real pointers back from the registry. Without that,
+    the next claim() would save the stuck cyan pointer as "yours".
+    """
+    failed = []
+    for which, mine in _saved.items():
+        if not _u32.SetSystemCursor(mine, which):  # takes ownership of our saved copy
+            failed.append(f"{which}: {ctypes.WinError(ctypes.get_last_error())}")
+    _saved.clear()
+    if failed:
+        print(f"[cursor] could not put back pointer(s) {'; '.join(failed)}; reloading the pointer scheme")
+        reset_after_crash()
 
 
 def release() -> None:
@@ -170,10 +198,10 @@ def release() -> None:
     with _lock:
         if not _claimed:
             return
-        for which, mine in _saved.items():
-            if not _u32.SetSystemCursor(mine, which):  # takes ownership of our saved copy
-                raise ctypes.WinError(ctypes.get_last_error())
-        _saved.clear()
+        # No exception from here: release() runs inside brain.ask's finally,
+        # where a raise would replace the answer with an error over a pointer
+        # colour. A failure is logged and repaired by _restore_saved instead.
+        _restore_saved()
         _claimed = False
 
 

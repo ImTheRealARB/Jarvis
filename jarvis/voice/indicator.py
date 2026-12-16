@@ -52,8 +52,12 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from jarvis import stop
+from jarvis.voice.glitches import GlitchLog
 
 TAU = 2 * math.pi
+# Drawing refused by Windows skips a frame; this logs that at most once a
+# minute instead of 60 times a second (see glitches.py and tick() in _run).
+_glitches = GlitchLog("hud")
 
 # --- shared state written by voice/brain threads, read by the overlay thread ---
 _state_lock = threading.Lock()
@@ -1302,7 +1306,8 @@ def _run(show_hud: bool, show_idle_orb: bool) -> None:
     root.bind("<ButtonPress-1>", on_press)
     root.bind("<ButtonRelease-1>", on_release)
 
-    def tick() -> None:
+    def draw() -> int:
+        """Work out and draw one frame; returns how many ms to wait before the next."""
         nonlocal last, card_now, card_old, fade, centre, look_vec, last_grab, last_frame_key, was_busy
         now = time.monotonic()
         dt, last = min(now - last, 0.1), now
@@ -1410,9 +1415,28 @@ def _run(show_hud: bool, show_idle_orb: bool) -> None:
             last_frame_key = frame_key
         shown["look"] = look
         if animating:
-            root.after(max(1, int(1000 / _FPS - (time.monotonic() - now) * 1000)), tick)
-        else:
-            root.after(50, tick)  # at rest: nothing moves, so nothing is drawn; just check for news
+            return max(1, int(1000 / _FPS - (time.monotonic() - now) * 1000))
+        return 50  # at rest: nothing moves, so nothing is drawn; just check for news
+
+    def tick() -> None:
+        """
+        One frame, then book the next one, whatever happened in between.
+
+        Windows refuses the drawing calls now and then (UpdateLayeredWindow,
+        or BitBlt for the glass) while the screen is locked, during a UAC
+        prompt, sleep/resume or a display change: they raise OSError. Before
+        2026-12-17 that error left tick() before it booked the next frame,
+        so the overlay froze for good until Jarvis restarted
+        (AUDIT-2026-12-17 H4). Now that frame is skipped and the next one,
+        50 ms later, tries again. Other errors are real bugs: they still
+        stop the overlay loudly (tkinter prints the traceback to the log).
+        """
+        try:
+            delay = draw()
+        except OSError as e:
+            _glitches.report("frame skipped", e)
+            delay = 50
+        root.after(delay, tick)
 
     tick()
     root.mainloop()
