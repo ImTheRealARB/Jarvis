@@ -1,7 +1,7 @@
 """
 main.py: starts everything. This is what runs at login.
 
-  python main.py            voice (hotkey, pill, optional wake word) + reminders clock
+  python main.py            voice (hotkey, orb, optional wake word) + reminders clock
   python main.py --server   also the web API (server.py) on 127.0.0.1:8000
   python main.py --no-voice reminders (+ server) only, no microphone
 

@@ -1,5 +1,5 @@
 """
-launch.py: open the settings window from inside Jarvis (pill gear, tray
+launch.py: open the settings window from inside Jarvis (the overlay's gear, tray
 menu, or the open_settings voice tool).
 
 The window is a separate process (see __main__.py for why). If one is

@@ -112,7 +112,7 @@ pip install --no-deps kokoro-onnx==0.6.1
 <summary><b>Known limitations</b></summary>
 
 - Windows only: app control, volume, the HUD and single-instance locking use Win32 APIs.
-- The system prompt in `jarvis/brain.py` and a few tool descriptions address the author by name and assume Brave. Edit them to make Jarvis yours.
+- The prompts assume Brave is your browser. If it is not, edit the system prompt in `jarvis/brain.py` and `_BROWSER_PROGRAM` in `jarvis/tools/desktop.py`. Your name comes from `JARVIS_OWNER_NAME`.
 - Conversations are kept in memory and forgotten on restart (Obsidian memory persists).
 - Screenshots ("what's on my screen?") and memory notes are sent to your model provider. Pointing sends the names of the front window's buttons and tabs, and a screenshot only when those don't match.
 - `server.py` and `alexa_skill/` are an unused Alexa relay, kept for reference.

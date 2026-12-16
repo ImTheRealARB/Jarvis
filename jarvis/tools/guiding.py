@@ -26,9 +26,7 @@ mouse_clicks() for why a hook and not a timer.
 """
 
 import ctypes
-import json
 import queue
-import re
 import threading
 import time
 import uuid
@@ -64,11 +62,10 @@ class Step:
 
 def parse_step(reply: str, count: int) -> Step:
     """The planner's JSON reply as a Step. Raises on anything malformed (no silent guessing)."""
-    found = re.search(r"\{.*\}", reply or "", re.S)
-    if found is None:
+    data = llm.json_with(reply, "say")
+    if data is None:
         raise RuntimeError(f"the guide model didn't answer with JSON: {reply!r}")
-    data = json.loads(found.group())
-    say = str(data.get("say") or "").strip()
+    say = str(data["say"] or "").strip()
     if not say:
         raise RuntimeError(f"the guide model gave no line to say: {reply!r}")
     progress = str(data.get("progress") or "")

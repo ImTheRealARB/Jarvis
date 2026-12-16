@@ -2,7 +2,7 @@
 web.py: read_webpage(url) downloads one page and returns its readable text,
 so the model can answer from the page itself (~0.5 s, plain HTTP, no browser).
 
-Searching is in browse.py (Google in Ankith's own browser via OpenCode Browse).
+Searching is in browse.py (Google in the owner's own browser via OpenCode Browse).
 """
 
 import re

@@ -27,7 +27,7 @@ $Pythonw = Join-Path (Split-Path $Python) "pythonw.exe"
 if (-not (Test-Path $Pythonw)) { throw "pythonw.exe not found next to $Python" }
 
 $Action = New-ScheduledTaskAction -Execute $Pythonw -Argument "main.py" -WorkingDirectory $Project
-# Start 20 s after login, so Wi-Fi, Bluetooth (the Echo) and audio are up.
+# Start 20 s after login, so Wi-Fi, Bluetooth and audio are up.
 $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $Trigger.Delay = "PT20S"
 $Settings = New-ScheduledTaskSettingsSet `

@@ -11,6 +11,7 @@ what Jarvis asked them to do.
 import ctypes
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -1424,3 +1425,215 @@ def test_l1_a_finished_job_gives_its_process_back(monkeypatch, jobs, ending):
     assert _wait_until(lambda: not jobs.mod._jobs[1].get("process")), "the ended process is kept for ever"
     child = jobs.children[0]
     assert child.returncode is not None and child.stdout.closed and child.stderr.closed
+
+
+# ============================ Batch 5 ======================================
+# Small clean-ups: M10, and the parts of L2 and L3 that were real problems.
+
+# --- M10: our function signatures must not leak into other code ------------
+def test_m10_importing_jarvis_leaves_the_shared_windows_libraries_alone():
+    """
+    ctypes.windll.user32 is ONE object shared by every library in the
+    program. Setting argtypes on it changes how pystray or pywebview may
+    call Windows too. Checked in a fresh Python so other tests can't interfere.
+    """
+    code = (
+        "import ctypes\n"
+        "from jarvis.tools import desktop, laptop, screen\n"
+        "from jarvis.voice import indicator\n"
+        "u = ctypes.windll.user32\n"
+        "names = ['SendInput', 'GetForegroundWindow', 'GetWindowTextW', 'SetForegroundWindow', 'EnumWindows',\n"
+        "         'SetThreadDpiAwarenessContext', 'MonitorFromWindow', 'keybd_event']\n"
+        "print('CHANGED', [n for n in names if getattr(u, n).argtypes is not None])\n"
+    )
+    env = os.environ | {"JARVIS_ENV_FILE": "", "OPENCODE_GO_API_KEY": "test", "JARVIS_OWNER_NAME": "Test"}
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "CHANGED []" in done.stdout
+
+
+def test_m10_no_module_keeps_a_shared_handle():
+    # The overlay sets its signatures inside _run(), which needs a real window,
+    # so this one reads the source: user32/kernel32 may not be stored under a
+    # name (that name is what argtypes then get set on).
+    shared = re.compile(r"=\s*ctypes\.windll\.(user32|kernel32)\s*(#.*)?$", re.M)
+    guilty = [p.name for p in (ROOT / "jarvis").rglob("*.py")
+              if ".claude" not in p.relative_to(ROOT).parts and shared.search(p.read_text(encoding="utf-8"))]
+    assert guilty == []
+
+
+# --- L2: gpu.py can be asked by two threads at once at startup --------------
+def test_l2_cuda_folders_are_added_once_even_by_two_threads(monkeypatch, tmp_path):
+    from jarvis import gpu
+
+    (tmp_path / "cublas" / "bin").mkdir(parents=True)
+    monkeypatch.setitem(sys.modules, "nvidia", types.SimpleNamespace(__path__=[str(tmp_path)]))
+    monkeypatch.setenv("PATH", os.environ["PATH"])  # put back afterwards
+    monkeypatch.setattr(gpu, "_done", False)
+    added: list = []
+
+    def slow_add(folder):
+        time.sleep(0.05)  # long enough for the second thread to get in
+        added.append(folder)
+
+    monkeypatch.setattr(gpu.os, "add_dll_directory", slow_add)
+    threads = [threading.Thread(target=gpu.add_cuda_dlls) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(added) == 1
+
+
+# --- L2: a model that chats around its JSON must still be understood --------
+@pytest.mark.parametrize("reply", [
+    'The toolbar {File, Edit} is at the top. {"x": 12, "y": 34}',
+    '{"x": 12, "y": 34} I used the grid {100 px}.',
+    '{"note": "top bar"} {"x": 12, "y": 34}',
+])
+def test_l2_coordinates_are_found_among_other_braces(reply):
+    from jarvis.tools import pointing
+
+    assert pointing.parse_point(reply) == (12, 34)
+
+
+def test_l2_guide_step_is_found_among_other_braces():
+    from jarvis.tools import guiding
+
+    step = guiding.parse_step('Menu {File} is open. {"say": "Click Save.", "control": 2} {done}', 3)
+    assert (step.say, step.control) == ("Click Save.", 2)
+
+
+def test_l2_json_without_coordinates_is_an_error_not_a_not_visible():
+    from jarvis.tools import pointing
+
+    with pytest.raises(RuntimeError):
+        pointing.parse_point('{"error": "image too small"}')
+
+
+# --- L2: marking several things reads the window once -----------------------
+def _fake_window():
+    from jarvis.tools import uia
+
+    return uia.Window("Editor", (0, 0, 100, 100), [])
+
+
+def test_l2_mark_screen_reads_the_window_once(monkeypatch):
+    from jarvis.tools import marking, pointing
+
+    reads: list = []
+    monkeypatch.setattr(pointing.uia, "read_front_window", lambda: reads.append(1) or _fake_window())
+    monkeypatch.setattr(pointing, "find_by_sight", lambda target: (5, 5))
+    monkeypatch.setattr(marking.pointer, "show_marks", lambda marks: 1)
+    monkeypatch.setattr(marking, "_fade_later", lambda token: None)
+    marking.mark_screen([{"target": t, "kind": "highlight"} for t in ("Save", "Open", "Print")])
+    assert len(reads) == 1
+
+
+def test_l2_no_screenshot_search_after_stop(monkeypatch):
+    from jarvis import stop
+    from jarvis.tools import pointing
+
+    looked: list = []
+    monkeypatch.setattr(pointing.uia, "read_front_window", _fake_window)
+    monkeypatch.setattr(pointing, "find_by_sight", lambda target: looked.append(target))
+    monkeypatch.setattr(stop, "requested", lambda: True)
+    assert pointing.find("Save") is None
+    assert looked == []
+
+
+# --- L2: after Stop, a window that appears late must not jump to the front --
+@pytest.fixture
+def late_window(monkeypatch):
+    """Stop is pressed while Jarvis waits for a window; then the window appears."""
+    from jarvis import stop
+    from jarvis.tools import desktop
+
+    stopped = threading.Event()
+    fronted: list = []
+
+    def find_window(*args, **kwargs):
+        if stopped.is_set():
+            return 4242  # the window turns up only after the Stop
+        stopped.set()
+        return None
+
+    monkeypatch.setattr(stop, "requested", stopped.is_set)
+    monkeypatch.setattr(desktop, "_find_window", find_window)
+    monkeypatch.setattr(desktop, "_bring_to_front", fronted.append)
+    monkeypatch.setattr(desktop, "front_window_title", lambda: "x")
+    monkeypatch.setattr(desktop, "_front_window_title", lambda: "x")
+    return fronted
+
+
+def test_l2_open_website_gives_up_after_stop(monkeypatch, late_window):
+    from jarvis.tools import desktop
+
+    scrolled: list = []
+    monkeypatch.setattr(desktop.webbrowser, "open", lambda url: True)
+    monkeypatch.setattr(desktop, "autoscroll", lambda **k: scrolled.append(k) or "")
+    desktop.open_website("https://example.com", keep_scrolling=True)
+    assert (late_window, scrolled) == ([], [])
+
+
+def test_l2_open_app_gives_up_after_stop(monkeypatch, late_window):
+    from jarvis.tools import desktop
+
+    monkeypatch.setattr(desktop, "start_loading_apps", lambda: None)
+    monkeypatch.setattr(desktop, "_apps", {"spotify": "id"})
+    ready = threading.Event()
+    ready.set()
+    monkeypatch.setattr(desktop, "_apps_ready", ready)
+    monkeypatch.setattr(desktop, "_visible_windows", set)
+    monkeypatch.setattr(desktop.os, "startfile", lambda path: None)
+    # Old code would go on to ask Windows which window is in front: answer "ours".
+    monkeypatch.setattr(desktop, "_user32", types.SimpleNamespace(GetForegroundWindow=lambda: 4242))
+    desktop.open_app("spotify")
+    assert late_window == []
+
+
+def test_l2_spreadsheet_window_gives_up_after_stop(monkeypatch, late_window):
+    from jarvis.tools import spreadsheet
+
+    monkeypatch.setattr(spreadsheet.subprocess, "Popen", lambda *a, **k: None)
+    spreadsheet._open_in_gridcraft(Path("Budget.xlsx"))
+    assert late_window == []
+
+
+# --- L2: Restart must wait for the Jarvis it just killed --------------------
+def test_l2_restart_waits_for_the_killed_processes(monkeypatch):
+    from jarvis.settings import __main__ as settings
+
+    class Proc:
+        def __init__(self):
+            self.killed = False
+
+        def children(self, recursive=False):
+            return []
+
+        def kill(self):
+            self.killed = True
+
+    old = Proc()
+    # A killed process can drop out of a fresh search while it is still closing.
+    monkeypatch.setattr(settings, "_jarvis_processes", lambda: [] if old.killed else [old])
+    monkeypatch.setattr(settings, "_task_state", lambda: "Ready")
+    monkeypatch.setattr(settings.subprocess, "run", lambda *a, **k: None)
+    waited: list = []
+    monkeypatch.setattr(settings.psutil, "wait_procs", lambda procs, timeout: waited.extend(procs) or ([], []))
+    settings.Api().restart()
+    assert waited == [old]
+
+
+# --- L3: the code is public, so it must not name its owner ------------------
+def test_l3_no_owner_name_in_the_code():
+    files = [p for folder in ("jarvis", "tests") for p in (ROOT / folder).rglob("*.py")
+             if ".claude" not in p.relative_to(ROOT).parts]
+    name = "Ank" + "ith"  # split, so this file doesn't find itself
+    assert [p.name for p in files if name in p.read_text(encoding="utf-8")] == []
+
+
+def test_l3_ready_line_names_the_orb():
+    source = (ROOT / "jarvis" / "voice" / "listener.py").read_text(encoding="utf-8")
+    assert "click the orb to talk" in source
+    assert "pill's mic" not in source

@@ -43,11 +43,15 @@ def _find(name: str) -> str:
 
 _DESKTOP_EXE = _find("agent-desktop")
 _BROWSER_PROGRAM = "brave.exe"
+_STOPPED_WAITING = "Stopped by the user while waiting for the window."
 _MAX_OUTPUT_CHARS = 6000
 
 # --- 64-bit Win32 signatures -------------------------------------------------
-_user32 = ctypes.windll.user32
-_kernel32 = ctypes.windll.kernel32
+# Our own handles, not the shared ctypes.windll ones (CLAUDE.md "ctypes rule"):
+# a signature set on ctypes.windll.user32 changes that function for every
+# library in the program, so ours could break pystray's or pywebview's calls.
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
 _kernel32.GetCurrentThreadId.argtypes = []
 _kernel32.GetCurrentThreadId.restype = ctypes.c_uint32
@@ -181,7 +185,7 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10) ->
     # web apps), fall back to the topmost visible Brave window (up to 2 s more).
     deadline = time.monotonic() + 4.0
     hwnd = None
-    while time.monotonic() < deadline:
+    while time.monotonic() < deadline and not stop.requested():
         hwnd = _find_window(site, program=_BROWSER_PROGRAM) if site else None
         if hwnd:
             break
@@ -189,12 +193,16 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10) ->
 
     if hwnd is None:
         fallback_deadline = time.monotonic() + 2.0
-        while time.monotonic() < fallback_deadline:
+        while time.monotonic() < fallback_deadline and not stop.requested():
             hwnd = _find_window("", program=_BROWSER_PROGRAM)
             if hwnd:
                 break
             time.sleep(0.05)
 
+    # After Stop this function is still running in its own thread, but nobody
+    # waits for it: it must not pull a window in front of what you do next.
+    if stop.requested():
+        return _STOPPED_WAITING
     if hwnd is None:
         raise RuntimeError(f"Opened {url}, but no Brave window appeared within 6 s.")
 
@@ -498,6 +506,8 @@ def open_app(name: str) -> str:
     deadline = time.monotonic() + 6.0
     while time.monotonic() < deadline:
         hwnd = _find_window(word, prefer_new=before)
+        if stop.requested():  # checked after the search, right before taking the front
+            return _STOPPED_WAITING
         if hwnd:
             _bring_to_front(hwnd)
             if _user32.GetForegroundWindow() == hwnd:

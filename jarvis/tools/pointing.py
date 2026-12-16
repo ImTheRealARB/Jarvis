@@ -21,7 +21,6 @@ and code here are written for Jarvis.
 
 import base64
 import io
-import json
 import re
 import time
 import uuid
@@ -30,8 +29,7 @@ from dataclasses import dataclass
 from _ctypes import COMError
 from PIL import Image, ImageDraw, ImageFont, ImageGrab
 
-from jarvis import config
-from jarvis import llm
+from jarvis import config, llm, stop
 from jarvis.tools import uia
 from jarvis.tools.schema import tool
 from jarvis.tools.screen import front_monitor_box
@@ -59,11 +57,10 @@ def parse_choice(reply: str, count: int) -> int | None:
 
 def parse_point(reply: str) -> tuple[float, float] | None:
     """(x, y) from the image model's JSON reply, or None when it says it isn't visible."""
-    found = re.search(r"\{.*\}", reply or "", re.S)
-    if found is None:
+    data = llm.json_with(reply, "x")
+    if data is None:
         raise RuntimeError(f"the image model didn't answer with coordinates: {reply!r}")
-    data = json.loads(found.group())
-    x, y = data.get("x"), data.get("y")
+    x, y = data["x"], data.get("y")
     if x is None and y is None:
         return None
     if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
@@ -171,21 +168,31 @@ class Found:
     control: uia.Control | None  # None when found by sight (no control to act on)
 
 
-def find(target: str) -> Found | None:
-    """Where `target` is on screen: the control list first, then the screenshot. None = not there."""
+def read_window() -> uia.Window | None:
+    """The front window's control list, or None when that window can't be read."""
     try:
-        window = uia.read_front_window()
+        return uia.read_front_window()
     except (COMError, OSError, RuntimeError, TimeoutError) as e:
         # Expected for some windows (admin apps refuse UIA): say so, then look instead.
         print(f"[point] couldn't read the window's controls ({e}); looking at the screen instead")
-        window = None
+        return None
 
+
+def find(target: str) -> Found | None:
+    """Where `target` is on screen: the control list first, then the screenshot. None = not there."""
+    return find_in(read_window(), target)
+
+
+def find_in(window: uia.Window | None, target: str) -> Found | None:
+    """find(), with the control list already read (mark_screen reads it once for all its targets)."""
     control = _pick(target, window) if window and window.controls else None
     if control is not None:
         x, y = control.centre
         where_text = uia.where((x, y), window.box)
         return Found(x, y, short_label(control.name),
                      f"'{control.name}' ({control.kind}), {where_text} of '{window.title}'", control)
+    if stop.requested():  # nobody is waiting for the answer any more: skip the screenshot and its model call
+        return None
     spot = find_by_sight(target)
     if spot is None:
         return None

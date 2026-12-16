@@ -123,7 +123,8 @@ class Api:
         if _task_state() is None:
             raise RuntimeError(f"No '{TASK}' login task found. Start Jarvis by hand with: python main.py")
         me = os.getpid()
-        for proc in _jarvis_processes():
+        old = _jarvis_processes()
+        for proc in old:
             # Same rules as the tray's Quit (stop.quit_jarvis): kill helpers
             # like Claude Code and Browse with their children, but spare
             # GridCraft and browser windows, and this settings window (Jarvis
@@ -137,7 +138,9 @@ class Api:
                 except psutil.Error:  # already gone
                     pass
             proc.kill()
-        psutil.wait_procs(_jarvis_processes(), timeout=5)
+        # Wait for the ones we killed. Searching again could miss one that is
+        # still closing, and the new Jarvis would see it and refuse to start.
+        psutil.wait_procs(old, timeout=5)
         subprocess.run(["schtasks", "/Run", "/TN", TASK], check=True, capture_output=True, creationflags=_NO_WINDOW)
         return "Jarvis is restarting. It's ready in about 30 seconds."
 

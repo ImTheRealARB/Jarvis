@@ -10,7 +10,7 @@ look_at_screen(question):
   3. returns that model's answer as plain text so brain.py stays text-only.
 
 Screenshots are taken only when the model asks or when you press the
-hotkey / click the pill (never on a timer), and they are not saved to disk.
+hotkey / click the orb (never on a timer), and they are not saved to disk.
 
 The screenshot at the press: when you start talking, capture_at_press()
 grabs the screen (about 50 ms) and keeps it in memory. That is the screen
@@ -42,7 +42,7 @@ _SESSION = str(uuid.uuid4())
 # readable; bigger images cost more and take longer.
 _MAX_SIDE = 1920
 
-_user32 = ctypes.windll.user32
+_user32 = ctypes.WinDLL("user32", use_last_error=True)  # own copy: see CLAUDE.md, "ctypes rule"
 # 64-bit Windows handle & pointer signatures so ctypes never chops handles in half.
 _user32.GetForegroundWindow.restype = ctypes.c_void_p
 _user32.GetForegroundWindow.argtypes = []
@@ -84,8 +84,8 @@ class _MONITORINFO(ctypes.Structure):
 def front_monitor_box() -> tuple[int, int, int, int]:
     """
     (left, top, right, bottom) of the monitor showing the window in front,
-    in real pixels. Why: Ankith has two monitors side by side (3840 x 1083
-    together). Shrinking both into one 1920-wide image halved the text size
+    in real pixels. Why: with two monitors side by side (3840 x 1083
+    together), shrinking both into one 1920-wide image halved the text size
     and the vision model misread it; one monitor at full size reads cleanly.
     """
     previous = _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # -4 = per-monitor aware v2

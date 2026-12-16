@@ -6,7 +6,7 @@ while Jarvis answers and fade when you click anywhere, or after 8 seconds.
 
 How it works:
   1. Each target ("the Insert tab") is found the same way point_at finds
-     one (pointing.find: the control list first, else a screenshot). All
+     one (pointing.find_in: the control list first, else a screenshot). All
      targets are looked for at the same time, in parallel threads, so three
      marks take about as long as one (~1-2 s, mostly the model's reply).
   2. A control from the list has a known box, so it gets a box. A spot
@@ -112,9 +112,10 @@ def _fade_later(token: int) -> None:
 def mark_screen(marks: list) -> str:
     specs = parse_marks(marks)
     started = time.monotonic()
+    window = pointing.read_window()  # once for all targets: it is the same window
     # Look for every target at once: each search is mostly waiting for a model's reply.
     with ThreadPoolExecutor(max_workers=len(specs), thread_name_prefix="mark-find") as pool:
-        found = list(pool.map(pointing.find, [target for _, target, _ in specs]))
+        found = list(pool.map(lambda target: pointing.find_in(window, target), [target for _, target, _ in specs]))
     mark_list, marked, missing = build_marks(specs, found)
     seconds = time.monotonic() - started
     if not mark_list:

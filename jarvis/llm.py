@@ -208,3 +208,29 @@ def preconnect() -> None:
             print(f"[llm] preconnect failed (the request will connect itself): {error}")
 
     threading.Thread(target=run, daemon=True, name="llm-preconnect").start()
+
+
+def json_with(reply: str, key: str) -> dict | None:
+    """
+    The first JSON object in a model's reply that has `key`, or None.
+
+    Models sometimes chat around their JSON ("The {File} menu is open.
+    {"x": 12, "y": 34}"). The old pattern, "from the first { to the last }",
+    swallowed the chat too and then failed to parse. Here each { is tried in
+    turn: raw_decode reads one complete JSON value from that spot and ignores
+    whatever follows it.
+    """
+    reply = reply or ""
+    start = reply.find("{")
+    while start != -1:
+        try:
+            found, _ = _JSON.raw_decode(reply, start)
+            if key in found:
+                return found
+        except json.JSONDecodeError:
+            pass  # this { was not the start of JSON; try the next one
+        start = reply.find("{", start + 1)
+    return None
+
+
+_JSON = json.JSONDecoder()

@@ -24,9 +24,12 @@ PRELOAD = ("comtypes", "pycaw.pycaw", "screen_brightness_control")
 _MEDIA_KEYS = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2}
 _KEYUP = 0x0002
 
-_user32 = ctypes.windll.user32
+_user32 = ctypes.WinDLL("user32", use_last_error=True)  # own copy: see CLAUDE.md, "ctypes rule"
 _user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
 _user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+# media() used to rely on desktop.py having set this on the shared handle.
+_user32.keybd_event.argtypes = [ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint32, ctypes.c_size_t]
+_user32.keybd_event.restype = None
 
 
 def _endpoint():

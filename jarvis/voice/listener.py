@@ -1,10 +1,10 @@
 """
-listener.py: Jarvis's ears. Push-to-talk, the pill, and the optional wake word.
+listener.py: Jarvis's ears. Push-to-talk, the orb, and the optional wake word.
 
 Three ways to start Jarvis (each can be switched off in .env):
   - HOTKEY (hotkey.py): hold the key, talk, let go. Double-tap = hands-free
     until you tap again. A tap while Jarvis is busy = Stop.
-  - PILL / TRAY: click the mic on the pill (or the tray icon): a chime, then
+  - ORB / TRAY: click the orb (or the tray icon): a chime, then
     Jarvis listens until you stop talking.
   - WAKE WORD (JARVIS_WAKE_WORD=true): say "Jarvis, ...". The mic then stays
     open all the time. With it off, the mic is only open while Jarvis is in
@@ -317,8 +317,8 @@ class Listener:
             openwakeword.utils.download_models(["hey_jarvis"])  # no-op once downloaded
             self.wake = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
         self.vad = _load_vad_class()()
-        # What the hotkey and the pill ask for: "start", "send", "cancel",
-        # "lock" (from hotkey.py) and "click" (pill / tray icon).
+        # What the hotkey and the orb ask for: "start", "send", "cancel",
+        # "lock" (from hotkey.py) and "click" (orb / tray icon).
         self.events: queue.Queue = queue.Queue()
         # True while Jarvis thinks or talks: then the hotkey and a click mean Stop.
         self._busy = False
@@ -415,13 +415,13 @@ class Listener:
                 raise RuntimeError("microphone stream stalled (no audio for 5 s)")
             return None
 
-    # --- the hotkey, the pill and the tray icon ----------------------------
+    # --- the hotkey, the orb and the tray icon ----------------------------
     def is_busy(self) -> bool:
         """True while Jarvis is thinking or talking (hotkey.py asks this)."""
         return self._busy
 
     def request_talk(self) -> None:
-        """The pill's mic or the tray icon was clicked: Stop if busy, else listen."""
+        """The orb or the tray icon was clicked: Stop if busy, else listen."""
         if self._busy:
             stop.stop_everything()
         elif indicator.get_state() == "idle":
@@ -430,7 +430,7 @@ class Listener:
 
     def request_typed(self, text: str) -> None:
         """
-        Enter was pressed in the pill's text box. The box only shows while
+        Enter was pressed in the orb's text box. The box only shows while
         Jarvis is idle, so this normally starts a request at once; if a voice
         request began in the meantime, the text is dropped (and logged) rather
         than answered out of turn.
@@ -448,7 +448,7 @@ class Listener:
         indicator.request_typing()
 
     def _next_event(self) -> str | None:
-        """The next hotkey/pill event, or None if there is none right now."""
+        """The next hotkey/orb event, or None if there is none right now."""
         try:
             return self.events.get_nowait()
         except queue.Empty:
@@ -731,8 +731,8 @@ class Listener:
                   same breath as the name ("Jarvis, what's the time"); None
                   means you only said the name, so we chime and listen.
           "start" the talk key went down: record until it's let go.
-          "click" the pill's mic or the tray icon: chime, then listen.
-          "typed" the pill's text box: `text` is what you typed. One answer,
+          "click" the orb or the tray icon: chime, then listen.
+          "typed" the orb's text box: `text` is what you typed. One answer,
                   no listening for a voice follow-up, and silent (shown on the
                   HUD only) when JARVIS_QUIET_WHEN_TYPED is on.
         """
@@ -845,13 +845,13 @@ class Listener:
 
     def _run_on_demand(self) -> None:
         """
-        No wake word: the mic stays CLOSED until the hotkey or the pill asks
+        No wake word: the mic stays CLOSED until the hotkey or the orb asks
         for it, and closes again when the conversation ends.
         """
-        print("[voice] ready. Hold the hotkey or click the pill's mic to talk.")
+        print("[voice] ready. Hold the hotkey or click the orb to talk.")
         while True:
             event = self.events.get()
-            if isinstance(event, tuple):  # ("typed", text) from the pill's text box
+            if isinstance(event, tuple):  # ("typed", text) from the orb's text box
                 self._converse_typed(event[1])
                 continue
             if event not in ("start", "click"):
@@ -892,12 +892,12 @@ class Listener:
             audio.play(audio.ERROR_CHIME, interruptible=False)
 
     def _run_with_wake_word(self) -> None:
-        """The mic is open all the time and listens for "Jarvis" (and the hotkey/pill)."""
+        """The mic is open all the time and listens for "Jarvis" (and the hotkey/orb)."""
         while True:
             try:
                 with self._mic_stream():
                     self._last_frame_at = time.monotonic()
-                    print("[voice] listening. Say 'Jarvis' or 'Hey Jarvis', or use the hotkey/pill.")
+                    print("[voice] listening. Say 'Jarvis' or 'Hey Jarvis', or use the hotkey/orb.")
                     burst, before, in_speech, silent_for, heard_hey = [], [], False, 0.0, False
                     while True:
                         if _paused.is_set():

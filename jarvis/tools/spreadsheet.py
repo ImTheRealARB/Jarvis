@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from jarvis import config
+from jarvis import config, stop
 from jarvis.tools import desktop
 from jarvis.tools.schema import tool
 
@@ -97,6 +97,8 @@ def _open_in_gridcraft(path: Path) -> str:
     deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline:
         hwnd = desktop._find_window(stem)
+        if stop.requested():  # you pressed Stop: don't pull the window in front of you
+            return "The file is saved, but the user stopped before its window opened."
         if hwnd:
             desktop._bring_to_front(hwnd)
             return "It's open in GridCraft."

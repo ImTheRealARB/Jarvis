@@ -194,7 +194,8 @@ def test_marks_still_fade_when_the_mouse_hook_cannot_start(monkeypatch):
 def test_mark_screen_shows_found_marks_and_reports_missing_ones(monkeypatch):
     spots = {"Save": _control_found("Save", (10, 10, 40, 40)), "Ghost": None}
     shown = []
-    monkeypatch.setattr(marking.pointing, "find", spots.get)
+    monkeypatch.setattr(marking.pointing, "read_window", lambda: None)
+    monkeypatch.setattr(marking.pointing, "find_in", lambda window, target: spots[target])
     monkeypatch.setattr(marking.pointer, "show_marks", lambda m: shown.append(m) or 11)
     monkeypatch.setattr(marking, "_fade_later", lambda token: None)
     reply = marking.mark_screen([{"target": "Save", "kind": "highlight"}, {"target": "Ghost", "kind": "arrow"}])

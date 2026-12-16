@@ -996,6 +996,19 @@ _u32.UpdateLayeredWindow.argtypes = [
 ]
 _u32.UpdateLayeredWindow.restype = wintypes.BOOL
 _u32.GetForegroundWindow.restype = wintypes.HWND
+_u32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+_u32.GetAncestor.restype = ctypes.c_void_p
+_u32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+_u32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
+_u32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+_u32.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+_u32.SetWindowDisplayAffinity.restype = ctypes.c_bool
+_u32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+_u32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+_u32.keybd_event.argtypes = [ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint32, ctypes.c_size_t]
+_u32.keybd_event.restype = None
 _u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
 _u32.MonitorFromWindow.restype = wintypes.HANDLE
 _u32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
@@ -1093,18 +1106,6 @@ def _save_orb_pos(x: int, y: int) -> None:
 def _run(show_hud: bool, show_idle_orb: bool) -> None:
     import tkinter as tk
 
-    user32 = ctypes.windll.user32
-    user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
-    user32.GetAncestor.restype = ctypes.c_void_p
-    user32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-    user32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
-    user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-    user32.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-    user32.SetWindowDisplayAffinity.restype = ctypes.c_bool
-    user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
-    user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
-                                    ctypes.c_int, ctypes.c_int, ctypes.c_uint]
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except (AttributeError, OSError):
@@ -1132,15 +1133,15 @@ def _run(show_hud: bool, show_idle_orb: bool) -> None:
     root.update_idletasks()
 
     # Non-activating (never steals focus), not in Alt+Tab, hidden from screenshots.
-    hwnd = user32.GetAncestor(ctypes.c_void_p(root.winfo_id()), 2) or ctypes.c_void_p(root.winfo_id())
+    hwnd = _u32.GetAncestor(ctypes.c_void_p(root.winfo_id()), 2) or ctypes.c_void_p(root.winfo_id())
     GWL_EXSTYLE = -20
     WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_LAYERED = 0x80, 0x08000000, 0x00080000
-    exstyle = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+    exstyle = _u32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
     # Per-pixel transparency refuses a window whose transparency was set the
     # simple way ("-alpha" above). Switching the layered style off and on resets that.
-    user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle & ~WS_EX_LAYERED)
-    user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle | WS_EX_LAYERED)
-    user32.SetWindowDisplayAffinity(hwnd, 0x00000011)  # WDA_EXCLUDEFROMCAPTURE
+    _u32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle & ~WS_EX_LAYERED)
+    _u32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle | WS_EX_LAYERED)
+    _u32.SetWindowDisplayAffinity(hwnd, 0x00000011)  # WDA_EXCLUDEFROMCAPTURE
     surface = _LayeredSurface(hwnd)
     blank = np.zeros((_CH, _CW, 4), np.uint8)
     surface.show(blank, wx, wy)
@@ -1157,13 +1158,13 @@ def _run(show_hud: bool, show_idle_orb: bool) -> None:
     entry.pack()
     keys_win.withdraw()
     keys_win.update_idletasks()
-    keys_hwnd = user32.GetAncestor(ctypes.c_void_p(keys_win.winfo_id()), 2) or ctypes.c_void_p(keys_win.winfo_id())
-    user32.SetWindowDisplayAffinity(keys_hwnd, 0x00000011)
+    keys_hwnd = _u32.GetAncestor(ctypes.c_void_p(keys_win.winfo_id()), 2) or ctypes.c_void_p(keys_win.winfo_id())
+    _u32.SetWindowDisplayAffinity(keys_hwnd, 0x00000011)
     typing: dict = {"open": False, "previous": None}
 
     def open_typing() -> None:
         # The overlay never takes focus, so the window in front is still yours; remember it.
-        typing["previous"] = user32.GetForegroundWindow()
+        typing["previous"] = _u32.GetForegroundWindow()
         keys_win.geometry(f"1x1+{centre[0]}+{centre[1]}")
         keys_win.deiconify()
         # Windows lets a program take the keyboard only if it got the last
@@ -1171,8 +1172,8 @@ def _run(show_hud: bool, show_idle_orb: bool) -> None:
         # did NOT (a keyboard hook only watches keys). Sending one key that
         # means nothing (0xE8, the same "mask key" hotkey.py uses against
         # Alt's menu bar) makes us the last input, so the box gets the keys.
-        user32.keybd_event(0xE8, 0, 0, 0)
-        user32.keybd_event(0xE8, 0, 2, 0)  # 2 = key up
+        _u32.keybd_event(0xE8, 0, 0, 0)
+        _u32.keybd_event(0xE8, 0, 2, 0)  # 2 = key up
         keys_win.focus_force()
         entry.focus_set()
         typing["open"] = True
@@ -1186,7 +1187,7 @@ def _run(show_hud: bool, show_idle_orb: bool) -> None:
         # Hand the keyboard back to the window you were in, so "type my email
         # here" acts on it and your next keys land there.
         if give_back and typing["previous"]:
-            user32.SetForegroundWindow(typing["previous"])
+            _u32.SetForegroundWindow(typing["previous"])
 
     def send_typing(_event=None) -> None:
         text = entry.get().strip()
@@ -1323,7 +1324,7 @@ def _run(show_hud: bool, show_idle_orb: bool) -> None:
             close_typing()  # a voice request started: typing gives way
             if not custom:
                 centre = default_centre()  # follow you to the monitor you're on
-            user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010)  # back on top
+            _u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010)  # back on top
         was_busy = busy
 
         # What to show.

@@ -1,6 +1,6 @@
 """
 browse.py: web search and browser use through OpenCode Browse, which drives
-Ankith's REAL browser (his tabs, extensions and logins).
+the owner's REAL browser (their tabs, extensions and logins).
 
 Why Browse:
 - Searching from Python got blocked (2026-12-08): DuckDuckGo bot check,
