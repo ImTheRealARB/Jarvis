@@ -311,6 +311,78 @@ def test_m6_browse_retries_a_failed_connection(monkeypatch):
     assert len(attempts) == 2
 
 
+# --- Stop ends a browser script, not just the waiting for it -----------------
+def _browse_with_fake_session(monkeypatch):
+    """The real queue and Stop code, talking to a stand-in for the Browse server."""
+    import asyncio
+
+    from jarvis.tools import browse
+
+    started, notices = [], []
+
+    class Session:
+        _request_id = 7
+
+        async def call_tool(self, _name, args):
+            started.append(args["code"])
+            if args["code"] == "forever":
+                await asyncio.sleep(60)
+            return MagicMock(isError=False, content=[MagicMock(text="done")])
+
+        async def send_notification(self, notice):
+            notices.append(notice.root.params.requestId)
+
+    async def serve():
+        browse._requests = asyncio.Queue()
+        while True:
+            code, timeout_ms, reply = await browse._requests.get()
+            if not reply.cancelled():
+                await browse._call(Session(), code, timeout_ms, reply)
+
+    async def start():
+        task = asyncio.create_task(serve())
+        await asyncio.sleep(0)  # let it make its queue
+        return task
+
+    task = asyncio.run_coroutine_threadsafe(start(), browse._loop).result(5)
+    monkeypatch.setattr(browse, "_connect", lambda: None)
+    return browse, started, notices, lambda: browse._loop.call_soon_threadsafe(task.cancel)
+
+
+def test_stop_cancels_the_running_browser_script_and_the_next_one_works(monkeypatch):
+    from jarvis import stop
+
+    browse, started, notices, close = _browse_with_fake_session(monkeypatch)
+    stop.clear()
+    threading.Timer(0.2, stop.stop_everything).start()
+    try:
+        begun = time.monotonic()
+        with pytest.raises(RuntimeError, match="Stopped by the user"):
+            browse._execute("forever")
+        assert time.monotonic() - begun < 1
+        stop.clear()  # a new request
+        assert browse._execute("next") == "done"
+        assert notices == [7]  # Browse was told which script to end
+        assert started == ["forever", "next"]
+    finally:
+        stop.clear()
+        close()
+
+
+def test_a_script_is_not_started_after_stop(monkeypatch):
+    from jarvis import stop
+
+    browse, started, _, close = _browse_with_fake_session(monkeypatch)
+    stop.stop_everything()  # pressed while Jarvis was still connecting to the browser
+    try:
+        with pytest.raises(RuntimeError, match="Stopped by the user"):
+            browse._execute("too late")
+        assert started == []
+    finally:
+        stop.clear()
+        close()
+
+
 # --- M9: Claude connector errors say why -------------------------------------
 def test_m9_connector_error_includes_its_error_output(tmp_path):
     from jarvis.tools import claude_connectors

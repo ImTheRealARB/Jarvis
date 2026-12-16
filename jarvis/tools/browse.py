@@ -19,7 +19,7 @@ import json
 import threading
 from pathlib import Path
 
-
+from jarvis import stop
 from jarvis.tools.schema import tool
 
 _BROWSE_EXE = Path.home() / ".local" / "bin" / "browse.exe"
@@ -32,6 +32,57 @@ _requests: asyncio.Queue | None = None
 _server_task: asyncio.Task | None = None
 _connect_lock: asyncio.Lock | None = None
 _JS_ERR_PREFIX = "__BROWSE_JS_ERROR__:"
+# Scripts we are waiting on (queued or running). Stop cancels them all.
+_pending: set[concurrent.futures.Future] = set()
+
+
+async def _call(session, code: str, timeout_ms: int, reply: concurrent.futures.Future) -> None:
+    """
+    Run one script and put its result in `reply`. If `reply` is cancelled
+    first (you pressed Stop), tell Browse to end the script.
+
+    Why a message: giving up on our side only stops the WAITING. On
+    2026-12-16 a 2048 script stayed alive for 42 s after Stop. MCP has a
+    "cancelled" notice for this; measured the same day, Browse runs nothing
+    more after it (dropping the connection let the script go on for 2 s).
+    The script's tab stays open, so you keep what was on it; Browse closes
+    unused tabs by itself.
+    """
+    from mcp import types
+
+    settled = asyncio.Event()
+    reply.add_done_callback(lambda _f: _loop.call_soon_threadsafe(settled.set))
+    # The notice names the request by its number. The library has no public
+    # way to ask for it; this is the number its next request will use.
+    request_id = session._request_id
+    call = asyncio.create_task(session.call_tool("execute", {"code": code, "timeoutMs": timeout_ms}))
+    stopped = asyncio.create_task(settled.wait())
+    try:
+        await asyncio.wait({call, stopped}, return_when=asyncio.FIRST_COMPLETED)
+        if reply.cancelled():
+            await session.send_notification(types.ClientNotification(types.CancelledNotification(
+                method="notifications/cancelled",
+                params=types.CancelledNotificationParams(requestId=request_id, reason="the user pressed Stop"))))
+            print("[browse] script cancelled")
+            return
+        reply.set_result(await call)
+    finally:
+        call.cancel()  # does nothing if it already finished
+        stopped.cancel()
+
+
+def _cancel_scripts() -> None:
+    """Stop was pressed: cancel every script. Done on the Browse thread, the
+    only one that fills in replies, so the two can't collide."""
+
+    def cancel() -> None:
+        for reply in list(_pending):
+            reply.cancel()
+
+    _loop.call_soon_threadsafe(cancel)
+
+
+stop.on_stop(_cancel_scripts)
 
 
 async def _serve(ready: asyncio.Future) -> None:
@@ -53,10 +104,13 @@ async def _serve(ready: asyncio.Future) -> None:
                 ready.set_result(True)
                 while True:
                     code, timeout_ms, reply = await _requests.get()
+                    if reply.cancelled():
+                        continue  # stopped while it waited its turn: never start it
                     try:
-                        reply.set_result(await session.call_tool("execute", {"code": code, "timeoutMs": timeout_ms}))
+                        await _call(session, code, timeout_ms, reply)
                     except Exception as e:
-                        reply.set_exception(e)
+                        if not reply.done():
+                            reply.set_exception(e)
                         if _requests.empty():
                             raise  # transport likely died; exit so _ensure_connected reconnects
         except Exception as e:
@@ -99,8 +153,14 @@ def _connect() -> None:
 
 def _run_once(code: str, timeout_s: float) -> str:
     reply: concurrent.futures.Future = concurrent.futures.Future()
-    _loop.call_soon_threadsafe(_requests.put_nowait, (code, int(timeout_s * 1000), reply))
-    result = reply.result(timeout=timeout_s + 15)
+    _pending.add(reply)  # before the check below, so a Stop can't slip in between
+    try:
+        if stop.requested():  # pressed while we were still connecting
+            raise concurrent.futures.CancelledError
+        _loop.call_soon_threadsafe(_requests.put_nowait, (code, int(timeout_s * 1000), reply))
+        result = reply.result(timeout=timeout_s + 15)
+    finally:
+        _pending.discard(reply)
     text = "\n".join(getattr(part, "text", "") for part in result.content)
     if result.isError:
         raise RuntimeError(f"Browse: {text[:600]}")
@@ -127,6 +187,8 @@ def _execute(code: str, timeout_s: float = 45) -> str:
         _connect()
     try:
         return _run_once(code, timeout_s)
+    except concurrent.futures.CancelledError:
+        raise RuntimeError("Stopped by the user; the script may have run part way.") from None
     except RuntimeError:
         raise  # real JS or Browse tool error: report straight to the model
     except Exception as e:  # timeout or the connection died mid-script
@@ -226,6 +288,7 @@ TOOLS = [
             "The script itself runs OUTSIDE the page: `document` and `window` exist only inside a "
             "`page.evaluate(() => ...)` callback, and values passed into it must be plain JSON (no functions). "
             "Never send, post, delete, buy or submit without the user's yes. "
+            "It opens its own tab: never call open_website for the same page first. "
             "To just show him a page, use open_website instead.",
             {"code": {"type": "string", "description": "The script body (it runs inside an async function)"}},
             ["code"],
