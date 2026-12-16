@@ -114,6 +114,19 @@ def test_play_youtube_takes_the_first_real_video_and_opens_its_watch_page(monkey
     assert desktop.play_youtube("x").startswith(brain._QUICK_TOOLS["play_youtube"][0])
 
 
+def test_play_youtube_finds_a_title_far_after_the_video_id():
+    # Real pages (2026-12-16) put ~430 characters of thumbnail data between
+    # the videoId and the title for some searches ("carnatic violin"); the
+    # old 400-character limit then found no video at all.
+    from jarvis.tools import desktop
+
+    thumbnails = '"thumbnail":{"thumbnails":[' + ",".join(['{"url":"https://i.ytimg.com/vi/x/hq.jpg"}'] * 12) + "]},"
+    page = '"videoRenderer":{"videoId":"cjkyjCDvTWY",' + thumbnails + '"title":{"runs":[{"text":"Kunnakudi"}]}}'
+    assert len(thumbnails) > 450
+    match = desktop._YT_RESULT.search(page)
+    assert match is not None and match.groups() == ("cjkyjCDvTWY", "Kunnakudi")
+
+
 def _fake_excalidraw(monkeypatch, titles):
     """Run draw_in_excalidraw with no real keys, browser or clipboard; return what it did."""
     from types import SimpleNamespace

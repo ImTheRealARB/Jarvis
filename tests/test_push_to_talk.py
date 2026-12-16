@@ -31,6 +31,14 @@ def fake_listener():
     lis._last_frame_at = time.monotonic()
     lis.recorded = None
     lis.vad = FakeVad()
+    lis.woken = 0  # GPU wake-up passes (whisper.warm) run on this fake model
+
+    class FakeWhisper:  # only what whisper.warm() calls
+        def transcribe(self, samples, **_):
+            lis.woken += 1
+            return [], None
+
+    lis.whisper = FakeWhisper()
 
     def transcribe(chunks, **_):
         lis.recorded = len(chunks)
@@ -154,3 +162,40 @@ def test_speech_in_the_tail_after_release_forces_a_fresh_pass():
     live.heard(chunks, True, start_pass=False)
     text, reused = live.final(chunks)
     assert not reused and calls == [14, 17]
+
+
+# --- waking the GPU when the key goes down (_LiveTranscript.wake_gpu) ---
+def test_pressing_the_key_wakes_the_gpu_once():
+    lis = fake_listener()
+    feed(lis, 10, ["send"])
+    assert lis._record_held() == "hello"
+    assert lis.woken == 1
+
+
+def test_the_wake_pass_holds_back_live_passes_and_is_never_your_words():
+    live, shown, calls = live_with_log()
+    release = threading.Event()
+    live.wake_gpu(lambda: release.wait(5))  # a wake-up pass that is still running
+    chunks = []
+    for chunk in [SPEECH] * 10 + [SILENCE] * 6:
+        chunks.append(chunk)
+        live.heard(chunks, bool(np.any(chunk)))
+    assert calls == []  # one pass at a time: the live pass that fell due waited
+    release.set()
+    live._thread.join()
+    assert live.result == (None, 0)  # the wake-up pass left no transcript behind
+    live.heard(chunks, False)  # the next chunk starts the pass that was waiting
+    live._thread.join()
+    assert calls == [16] and shown == ["heard 16"]
+
+
+def test_a_failed_wake_pass_does_not_stop_the_transcript(capsys):
+    live, _, _ = live_with_log()
+
+    def broken():
+        raise RuntimeError("CUDA out of memory")
+
+    live.wake_gpu(broken)
+    text, reused = live.final([SPEECH] * 3)
+    assert (text, reused) == ("heard 3", False)
+    assert "GPU wake-up pass failed" in capsys.readouterr().out

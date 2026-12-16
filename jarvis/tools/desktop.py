@@ -203,8 +203,13 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10) ->
 # The page embeds its results as JSON; each normal result is a
 # "videoRenderer" with an 11-character videoId and its title. Ads and Shorts
 # use other renderer names, so this pattern skips them.
+# Between the videoId and its title sit the thumbnail URLs. That gap was
+# 380-450 characters on 2026-12-16 and varies by search ("carnatic violin"
+# ~430), so the old limit of 400 found no video for some searches. 1500
+# leaves room for longer thumbnail lists; the lazy .*? still stops at the
+# FIRST title after the videoId, which is that video's own.
 _YT_RESULT = re.compile(
-    r'"videoRenderer":\{"videoId":"([\w-]{11})".{0,400}?"title":\{"runs":\[\{"text":"(.*?)"')
+    r'"videoRenderer":\{"videoId":"([\w-]{11})".{0,1500}?"title":\{"runs":\[\{"text":"(.*?)"')
 _YT_HEADERS = {
     # A normal browser's headers, so YouTube serves its usual results page.
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

@@ -206,6 +206,31 @@ class _LiveTranscript:
             self._thread = threading.Thread(target=self._pass, args=(snapshot,), daemon=True, name="live-transcript")
             self._thread.start()
 
+    def wake_gpu(self, warm) -> None:
+        """
+        Run `warm` (one tiny Whisper pass on silence) in the background, now.
+
+        Called the moment the talk key goes down. After ~12 s idle the GPU
+        drops to its power-saving clocks and the first real pass takes about
+        twice as long (0.40 s vs 0.19 s for a 2 s command, measured
+        2026-12-16). This pass makes the GPU speed back up while you talk.
+
+        It runs as a pass of this class (self._thread), so the rule above
+        still holds: one pass at a time. A live pass that falls due while it
+        runs simply starts on the next chunk, and final() waits for it.
+        It never sets self.result, so it can't be mistaken for your words.
+        """
+        def run() -> None:
+            try:
+                warm()
+            except Exception as e:
+                # Only a speed-up: if Whisper is really broken, the real pass
+                # on release raises and says so. Logged, not hidden.
+                print(f"[voice] GPU wake-up pass failed: {e!r}")
+
+        self._thread = threading.Thread(target=run, daemon=True, name="whisper-wake")
+        self._thread.start()
+
     def _pass(self, snapshot: list) -> None:
         try:
             text = self._transcribe(snapshot)
@@ -482,6 +507,7 @@ class Listener:
                 break
         self.vad.reset_states()
         live = _LiveTranscript(self._transcribe, indicator.set_caption)
+        live.wake_gpu(lambda: whisper.warm(self.whisper))  # GPU back to full speed while you talk
         locked, started = False, time.monotonic()
         released_at = None
         while True:

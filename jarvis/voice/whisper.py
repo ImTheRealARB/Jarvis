@@ -53,13 +53,18 @@ def load():
         return WhisperModel(config.WHISPER_MODEL, device=config.WHISPER_DEVICE, compute_type=compute)
 
 
-def _warm(model) -> None:
+def warm(model) -> None:
     """
-    Transcribe one second of silence once. The FIRST transcription after a
-    load sets up the GPU's code paths and took 0.44-0.63 s against 0.13 s
-    for every later one (measured 2026-12-16, small.en on cuda), so without
-    this your first command after each start paid it. Here it is paid in the
-    background, during the start.
+    Transcribe one second of silence. Used twice:
+      - Once after a load. The FIRST transcription after a load sets up the
+        GPU's code paths and took 0.44-0.63 s against 0.13 s for every later
+        one (measured 2026-12-16, small.en on cuda), so without this your
+        first command after each start paid it. Here it is paid in the
+        background, during the start.
+      - Each time you press the talk key (listener._LiveTranscript.wake_gpu).
+        After ~12 s idle the GPU drops to its power-saving clock speed and a
+        2 s command took 0.40 s (median of 6) instead of 0.19 s; this pass
+        brings the clocks back up while you are still talking.
     """
     import numpy as np
 
@@ -72,7 +77,7 @@ def _run() -> None:
         started = time.monotonic()
         model = load()
         loaded_at = time.monotonic()
-        _warm(model)
+        warm(model)
         print(f"[timing] Whisper loaded in {loaded_at - started:.1f}s, warmed in {time.monotonic() - loaded_at:.1f}s")
         _loaded["model"] = model
     except BaseException as error:  # handed to get(), which raises it where it is needed
