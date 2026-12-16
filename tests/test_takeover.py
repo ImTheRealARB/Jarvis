@@ -22,7 +22,7 @@ def test_input_sent_by_a_program_never_counts():
 
 
 def test_only_tools_that_drive_mouse_and_keyboard_arm_it():
-    assert {"click", "type_text", "press_keys", "desktop", "draw_in_excalidraw"} == set(takeover.ACTING_TOOLS)
+    assert {"click", "type_text", "press_keys", "draw_in_excalidraw"} == set(takeover.ACTING_TOOLS)
 
 
 def test_stop_reason_is_kept_until_the_next_request():

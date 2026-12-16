@@ -32,7 +32,7 @@ import re
 import time
 from ctypes import wintypes
 
-from jarvis import config
+from jarvis import approval, config
 from jarvis.tools import pointing, uia
 from jarvis.tools.schema import tool
 from jarvis.tools.screen import front_window_title
@@ -42,7 +42,7 @@ from jarvis.voice import pointer
 # could do something hard to undo. Matched as whole words.
 RISKY = re.compile(
     r"\b(send|buy|pay|purchase|order|checkout|check out|delete|remove|erase|discard|post|submit|publish|"
-    r"transfer|uninstall|sign out|log out)\b",
+    r"transfer|uninstall|sign out|log out|overwrite|replace|confirm|approve)\b",
     re.I,
 )
 
@@ -146,7 +146,7 @@ def show_at_focus(label: str) -> None:
 
 
 # --- the tool ----------------------------------------------------------------------
-def click(target: str, confirmed: bool = False) -> str:
+def click(target: str) -> str:
     started = time.monotonic()
     found = pointing.find(target)
     if found is None:
@@ -154,12 +154,12 @@ def click(target: str, confirmed: bool = False) -> str:
     name = found.control.name if found.control else ""
 
     risky = needs_yes(name, target)
-    if risky and not confirmed:
+    # Only YOUR yes counts, and only for the control the question named. There
+    # used to be a confirmed=true argument, but the model filled that in, so a
+    # web page could talk it into approving its own click (AUDIT-2026-12-17 H1).
+    if risky and not approval.covers(name or target):
         pointer.point(found.x, found.y, found.label)  # show what would be clicked while asking
-        return (
-            f"Not clicked: {found.description} could {risky} something. Ask the user to confirm this exact "
-            "click; only after they say yes, call click again with confirmed=true."
-        )
+        return approval.request(f'Shall I click "{name or target}" ({found.description})?')
 
     if config.CURSOR_SHOW_ACTIONS:
         pointer.point(found.x, found.y, found.label).wait(1.0)  # you see where, then it clicks
@@ -179,13 +179,9 @@ TOOLS = [
             "Click a button, tab, link, menu item or check box in the app in front, by its name or what "
             "it does: 'Save', 'the Insert tab', 'Reply', 'Remember me'. About 2-3 s; prefer it over "
             "desktop clicks. It finds the control itself, so don't look at the screen first. Clicks that "
-            "would send, buy, pay, delete, post or submit are refused until the user says yes.",
+            "would send, buy, pay, delete, post or submit ask the user for a yes by themselves.",
             {
                 "target": {"type": "string", "description": "What to click, in plain words"},
-                "confirmed": {
-                    "type": "boolean",
-                    "description": "true only after the user said yes to this exact risky click",
-                },
             },
             ["target"],
         ),

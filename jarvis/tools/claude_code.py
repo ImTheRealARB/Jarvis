@@ -10,7 +10,6 @@ from pathlib import Path
 
 import psutil
 
-from jarvis import stop
 from jarvis.tools.schema import tool
 
 _EXE = shutil.which("claude")
@@ -45,7 +44,7 @@ def _run_job(job_id: int) -> None:
     with _lock:
         job["process"] = process
         already_stopped = job["status"] == "stopped"
-    if already_stopped:
+    if already_stopped:  # between "start" and the process being up; communicate() below then ends at once
         _kill_tree(process.pid)
     try:
         stdout, stderr = process.communicate(task, timeout=_TIMEOUT_SECONDS)
@@ -56,9 +55,11 @@ def _run_job(job_id: int) -> None:
                 job["result"] = output[-3000:]
     except subprocess.TimeoutExpired:
         _kill_tree(process.pid)
+        process.communicate()  # collects the killed process and closes its pipes
         with _lock:
             job["status"], job["result"] = "failed", "Timed out after 30 minutes."
     with _lock:
+        job["process"] = None  # ended: nothing left to stop
         final_status = job["status"]
     print(f"[jarvis] Claude Code job {job_id} {final_status}")
 
@@ -98,14 +99,22 @@ def claude_code_stop(job_id: int | None = None) -> str:
     return f"Stopped job {target_id}. Files it already changed stay changed."
 
 
-def _stop_all() -> None:
-    with _lock:
-        running_ids = [jid for jid, job in _jobs.items() if job["status"] == "running"]
-    for job_id in running_ids:
-        claude_code_stop(job_id)
+# Stop (the key, the tray, saying "stop") does NOT end these jobs: it cuts off
+# what Jarvis is doing now, and a job may be 20 minutes into its work. Say "stop
+# the Claude Code job" for that. Quitting Jarvis ends them (stop.quit_jarvis).
 
 
-stop.on_stop(_stop_all)
+def _refused(target: Path) -> bool:
+    """
+    True unless `target` is Documents or a normal folder inside it. A job edits
+    files without asking, and the model picks the folder, so places like .ssh
+    are out of reach (AUDIT-2026-12-17 H1). resolve() first works out ".." and
+    links, so neither can be used to get out.
+    """
+    home, target = _DEFAULT_FOLDER.resolve(), target.resolve()
+    if not target.is_relative_to(home):
+        return True
+    return any(part.startswith(".") for part in target.relative_to(home).parts)
 
 
 def claude_code_start(task: str, folder: str | None = None, model: str = "haiku") -> str:
@@ -114,6 +123,8 @@ def claude_code_start(task: str, folder: str | None = None, model: str = "haiku"
     target = Path(folder).expanduser() if folder else _DEFAULT_FOLDER
     if not target.is_dir():
         return f"Folder not found: {target}"
+    if _refused(target):
+        return f"Not started: Claude Code jobs only work inside {_DEFAULT_FOLDER}, and not in hidden folders."
     with _lock:
         job_id = len(_jobs) + 1
         _jobs[job_id] = {
@@ -148,7 +159,7 @@ TOOLS = [
                 "task": {"type": "string", "description": "Full instructions for Claude Code"},
                 "folder": {
                     "type": "string",
-                    "description": "Absolute folder path to work in; default Documents",
+                    "description": "Absolute path of a folder inside Documents; default Documents",
                 },
                 "model": {
                     "type": "string",

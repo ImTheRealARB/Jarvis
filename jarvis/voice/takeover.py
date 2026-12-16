@@ -32,7 +32,7 @@ from jarvis import stop
 MOVE_PX = 30  # how far (real pixels) the mouse must travel from where it was to count as you
 # The tools that drive your mouse and keyboard; brain.py arms the watch after each.
 # draw_in_excalidraw counts too: it presses Ctrl+/, types and pastes by itself.
-ACTING_TOOLS = frozenset({"click", "type_text", "press_keys", "desktop", "draw_in_excalidraw"})
+ACTING_TOOLS = frozenset({"click", "type_text", "press_keys", "draw_in_excalidraw"})
 
 
 class Rule:

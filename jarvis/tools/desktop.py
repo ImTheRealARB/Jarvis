@@ -8,8 +8,10 @@ Fast native Win32 paths (tens of milliseconds):
   - open_website(url, keep_scrolling, seconds): Brave + foreground + autoscroll
   - play_youtube(query): first YouTube result opened playing, no screenshot
 
-General UI automation fallback:
-  - desktop(args): agent-desktop CLI with stop-pollable Popen tree kill.
+  - new_calendar_event(...): Google Calendar with the event filled in; you press Save
+
+Reading an app's controls:
+  - desktop(args): agent-desktop CLI, reading commands only, with stop-pollable Popen tree kill.
 """
 
 import ctypes
@@ -21,11 +23,12 @@ import subprocess
 import threading
 import time
 import webbrowser
-from urllib.parse import urlparse
+from datetime import date, datetime, timedelta
+from urllib.parse import urlencode, urlparse
 
 import psutil
 
-from jarvis import stop
+from jarvis import config, stop
 from jarvis.tools import clicking
 from jarvis.tools.schema import tool
 from jarvis.tools.screen import front_window_title
@@ -131,8 +134,18 @@ def _run(exe: str, args: list[str], timeout_s: float = 90.0) -> str:
     return output[:_MAX_OUTPUT_CHARS]
 
 
+# agent-desktop can also click, type and close apps. Those commands went round
+# the yes that click() asks for (AUDIT-2026-12-17 H1), and click, type_text and
+# press_keys are faster anyway, so only the reading ones are let through. A list
+# of what IS allowed, so a command added in a later version stays blocked.
+_READING = frozenset({"snapshot", "find", "get", "is", "list-windows", "list-displays", "list-apps", "list-surfaces"})
+
+
 def desktop(args: list[str]) -> str:
-    """Run one agent-desktop command, e.g. ['snapshot', '--app', 'Spotify', '-i', '--compact']."""
+    """Run one reading command of agent-desktop, e.g. ['snapshot', '--app', 'Spotify', '-i', '--compact']."""
+    if not args or args[0] not in _READING:
+        return (f"Not run: desktop only reads ({', '.join(sorted(_READING))}, and that word must come first). "
+                "To act, use click, type_text, press_keys or open_app.")
     return _run(_DESKTOP_EXE, args)
 
 
@@ -193,6 +206,31 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10) ->
     title = front_window_title()
     scroll_token = site if (site and site in title.lower()) else "brave"
     return f"Opened {url} in front. " + autoscroll(window=scroll_token, seconds=seconds)
+
+
+# --- A calendar event, filled in for you ---------------------------------------
+def new_calendar_event(title: str, start: str, end: str | None = None, location: str | None = None,
+                       details: str | None = None) -> str:
+    """
+    Open Google Calendar's "new event" page with everything filled in.
+
+    You press Save. Jarvis used to create events through the Claude helper,
+    which also reads your email: a malicious mail could have made it invite
+    strangers in your name (AUDIT-2026-12-17 H1). This also takes a second
+    or two instead of 25-45 s.
+    """
+    if "T" in start:  # a time: "2026-12-20T15:00"
+        begins = datetime.fromisoformat(start)
+        ends = datetime.fromisoformat(end) if end else begins + timedelta(hours=1)
+        dates = f"{begins:%Y%m%dT%H%M%S}/{ends:%Y%m%dT%H%M%S}"
+    else:  # whole days: Google wants the day AFTER the last one as the end
+        first = date.fromisoformat(start)
+        last = date.fromisoformat(end) if end else first
+        dates = f"{first:%Y%m%d}/{last + timedelta(days=1):%Y%m%d}"
+    fields = {"action": "TEMPLATE", "text": title, "dates": dates, "ctz": config.TIMEZONE,
+              "location": location, "details": details}
+    open_website("https://calendar.google.com/calendar/render?" + urlencode({k: v for k, v in fields.items() if v}))
+    return "The event is filled in. Press Save to add it."
 
 
 # --- Play on YouTube in one step ----------------------------------------------
@@ -685,16 +723,25 @@ TOOLS = [
     ),
     (
         tool(
+            "new_calendar_event",
+            "Open Google Calendar with a new event filled in; the user presses Save. Give the user's local time.",
+            {
+                "title": {"type": "string"},
+                "start": {"type": "string", "description": "'2026-12-20T15:00', or '2026-12-20' for a whole day"},
+                "end": {"type": "string", "description": "Same form as start; default one hour (or that day)"},
+                "location": {"type": "string"},
+                "details": {"type": "string"},
+            },
+            ["title", "start"],
+        ),
+        new_calendar_event,
+    ),
+    (
+        tool(
             "desktop",
-            "Operate Windows apps with the agent-desktop CLI, for clicking buttons and reading what is on "
-            "screen (to open an app, type, press shortcuts or click one named control, use open_app / type_text / "
-            "press_keys / click instead: much faster). "
-            "Pass the arguments as a list. "
-            "Workflow: ['list-apps'] or ['launch','AppName','--activate']; then "
-            "['snapshot','--app','AppName','-i','--compact'] to see elements and their refs "
-            "(like @s1:e5); then ['click','@s1:e5'], ['type','@s1:e5','text'], or "
-            "['press','ctrl+s']; snapshot again to verify. Refs go stale after the UI changes. "
-            "Never close apps or delete things unless the user clearly asked.",
+            "Read the controls and text of a Windows app with the agent-desktop CLI. It can't click or type: "
+            "use click / type_text / press_keys / open_app for that. Pass the arguments as a list: "
+            "['list-apps'], or ['snapshot','--app','AppName','-i','--compact'] to see an app's elements.",
             {"args": {"type": "array", "items": {"type": "string"}}},
             ["args"],
         ),

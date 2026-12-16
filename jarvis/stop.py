@@ -11,7 +11,7 @@ How "stop" reaches everything:
   - `requested()` is a flag (a threading.Event) that the brain checks while
     the model is writing and while a tool runs, so it gives up within ~0.1 s.
   - Modules that run things in the background (the voice, autoscroll,
-    Claude Code jobs) hand us their own stop function with `on_stop(fn)`.
+    browser scripts) hand us their own stop function with `on_stop(fn)`.
     This module imports none of them, so there are no circular imports:
     they import us, never the other way round.
 """
@@ -54,7 +54,8 @@ def reason() -> str:
 
 def stop_everything(why: str = "") -> None:
     """
-    Halt the current answer, the voice, autoscroll and Claude Code jobs.
+    Halt the current answer, the voice, autoscroll and browser scripts.
+    Background Claude Code jobs go on (see tools/claude_code.py).
     why: said on the HUD and in the log when it wasn't a plain stop press,
     e.g. "you took over (mouse moved)" from takeover.py.
     """

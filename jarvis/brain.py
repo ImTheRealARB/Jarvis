@@ -23,7 +23,7 @@ from datetime import datetime
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-from jarvis import config, llm, narrate, stop
+from jarvis import approval, config, llm, narrate, stop
 from jarvis.tools import load_tools
 from jarvis.tools.screen import forget_press_capture, front_window_title
 from jarvis.voice import jarvis_cursor, takeover
@@ -37,10 +37,11 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Understand casual, Indian-English, half-finished commands ("volume thoda kam karo", "play something chill", "wake me at 7"). If the meaning is clear enough, act; ask a short question only if you truly can't tell.
 - Do the whole task yourself with your tools, end to end, and take the obvious next step without asking (built a sheet? open it). Ask first only when a wrong guess would be costly: sending, deleting, buying, or overwriting their work.
 - Use tools whenever they help. Each round trip costs the user seconds of waiting, so when you need several tools, request them ALL in the same step (independent read-only tools run in parallel; sequential ones run in order); only wait for a result when the next call depends on it.
-- Never claim you did something you haven't confirmed. `open_app`, `open_website`, and `build_spreadsheet` already verify their own results—do NOT waste time calling `look_at_screen` after them unless something failed or {owner} asked what's on screen. DO call `look_at_screen` after `desktop` clicks or complex `type_text` steps to verify.
-- For fast keyboard shortcuts (save `ctrl+s`, switch window `alt+tab`, `enter`, `escape`, `ctrl+w`), use `press_keys` instead of slow `desktop` clicks.
-- The screen: "this", "here", "what am I looking at" mean the screen; use look_at_screen. To read the screen, prefer look_at_screen (~2 s) over desktop snapshot (5-7 s); to click a button, tab, link or menu item use click (2-3 s), and fall back to desktop snapshot + click only when click can't find it.
+- Never claim you did something you haven't confirmed. `open_app`, `open_website`, and `build_spreadsheet` already verify their own results—do NOT waste time calling `look_at_screen` after them unless something failed or {owner} asked what's on screen. DO call `look_at_screen` after complex `click` or `type_text` steps to verify.
+- For fast keyboard shortcuts (save `ctrl+s`, switch window `alt+tab`, `enter`, `escape`, `ctrl+w`), use `press_keys`.
+- The screen: "this", "here", "what am I looking at" mean the screen; use look_at_screen. To read the screen, prefer look_at_screen (~2 s) over desktop snapshot (5-7 s); to click a button, tab, link or menu item use click (2-3 s). `desktop` only reads; it can't click or type.
 - Teach or do: "how do I...", "walk me through...", "teach me..." mean {owner} wants to learn: call guide (it points step by step and {owner} clicks). "Where is X" or "show me X" (one thing) means point_at. Several things at once, an order of steps to show, or "highlight", "circle", "mark" means mark_screen. "Do it", "open", "turn on", "make" mean act yourself with click, type_text and press_keys. Asking before sending, buying or deleting applies either way.
+- Some actions make the app itself ask {owner} for a yes (risky clicks, and acting after you read a web page or email). Just call the tool and don't ask beforehand, or {owner} is asked twice.
 - Current or factual questions you aren't sure of (news, prices, scores, facts, how-tos): web_search, then read_webpage if the snippets aren't enough. Don't guess, and don't just open a website when {owner} asked you a question.
 - One tab per task: to play a browser game or do things on a page, call use_browser ALONE. It opens its own tab, so calling open_website first shows the same page twice. open_website is for pages {owner} will use himself, and for scrolling.
 - Websites where {owner} is signed in (Gmail, LinkedIn, shopping, bank statements to read): use_browser works in their real browser in a background tab. Read and fill freely; never send, post, delete, buy or submit without their yes.
@@ -52,7 +53,7 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - You run on {owner}'s laptop, and {owner} is your only user. Anything about apps, websites, files or the screen means this laptop: just do it, no need to say "laptop".
 - Websites open in {owner}'s main browser, Brave, which is signed in. For "keep scrolling" (Reels, Shorts), call open_website once with keep_scrolling set; it opens and scrolls in one step. "Stop scrolling" calls stop_autoscroll.
 - Speech-to-text mishears words: read the request generously ("surround reads" in a scrolling request is probably "Instagram Reels"). If you can make a sensible guess, act on it instead of asking.
-- Email, calendar and Drive: use ask_my_accounts, ONLY for those (it is slow, 25+ seconds). You can read and draft, never send. Tell the user a draft is in Gmail.
+- Email, calendar and Drive: use ask_my_accounts, ONLY for those (it is slow, 25+ seconds). You can read and draft, never send. Tell the user a draft is in Gmail. A new calendar event: new_calendar_event (fast; {owner} presses Save).
 - You already know the date and time (above); don't call get_time for {owner}'s local time.
 - Drawing: you can't draw with the mouse in any app (Excalidraw, Paint, Figma). Never pretend you did. For a diagram, write it as a Mermaid flowchart and call draw_in_excalidraw: it opens Excalidraw and inserts the drawing itself. Only if that tool is missing, copy the Mermaid with copy_to_clipboard and tell {owner} to paste it into Excalidraw's More tools > Mermaid to Excalidraw.
 - Memory: use what you know about {owner} (below) naturally, without reciting it. When {owner} says "remember...", or shares a lasting preference, save it with the remember tool."""
@@ -138,6 +139,7 @@ _QUICK_TOOLS = {
     "claude_code_start": (("Started Claude Code job",), lambda r: "Claude Code is on it."),
     # "Playing on YouTube: Kanye West - I Wonder": said as is.
     "play_youtube": (("Playing on YouTube: ",), None),
+    "new_calendar_event": (("The event is filled in",), None),
 }
 
 
@@ -549,6 +551,10 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
         messages.append({"role": "user", "content": text})
 
     stop.clear()  # a stop pressed earlier doesn't cancel this new request
+    # Was this a "yes" to the question that ended the last request? And is
+    # there outside text (a web page, an email) to be careful about? See approval.py.
+    approved, outside = approval.begin(session_id, text)
+    careful = approved is None or approved.source is None  # a yes settles it for this request
     # You take over: between Jarvis's clicks and keystrokes, your own mouse or
     # keyboard stops it (voice/takeover.py). Only for voice requests: chat.py
     # has no HUD to say why it stopped.
@@ -573,7 +579,16 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
         for _ in range(MAX_TOOL_ROUNDS):
             if on_sentence:
                 _set_hud(status="Thinking")
-            reply = _stream_round(messages, TOOLS, session_id, on_sentence)
+            running_approved = approved
+            if approved is not None:
+                # You said yes: run exactly the stored action, written down as
+                # if the model had just called it, without asking the model.
+                reply = {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": f"approved-{uuid.uuid4().hex[:12]}", "type": "function",
+                     "function": {"name": approved.name, "arguments": approved.arguments}}]}
+                approved = None
+            else:
+                reply = _stream_round(messages, TOOLS, session_id, on_sentence)
             if reply is None:  # stopped while the model was writing
                 messages.append({"role": "assistant", "content": "(Stopped by the user.)"})
                 return "Stopped."
@@ -583,9 +598,16 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                 return reply["content"]
 
             calls = reply["tool_calls"]
+            # `outside` as it was when the model wrote these calls: what a tool
+            # in this same round brings in can't have influenced them.
+            seen = outside if careful and running_approved is None else None
+            outside = outside or next(
+                (approval.OUTSIDE_TEXT[c["function"]["name"]] for c in calls
+                 if c["function"]["name"] in approval.OUTSIDE_TEXT), None)
             announced_wait = False
             if on_sentence and spoken and not reply["content"].strip():
-                if any(c["function"]["name"] in _SLOW_TOOLS for c in calls):
+                if any(c["function"]["name"] in _SLOW_TOOLS and not (seen and c["function"]["name"] in approval.GUARDED)
+                       for c in calls):
                     on_sentence("One moment, checking.")
                     announced_wait = True
 
@@ -605,6 +627,7 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                 continue
 
             results = []
+            asking = None  # the action that waits for your yes
             for call in calls:
                 name, arguments = call["function"]["name"], call["function"]["arguments"]
                 # Every tool call needs a result in the conversation, or the next
@@ -612,6 +635,15 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                 if stop.requested():
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": _STOPPED})
                     results.append(_STOPPED)
+                    continue
+                if asking is None and seen and name in approval.GUARDED:
+                    asking = approval.Pending(approval.question_for(name, arguments, seen), name, arguments, seen)
+                    messages.append({"role": "tool", "tool_call_id": call["id"],
+                                     "content": approval.not_done(asking.question)})
+                    continue
+                if asking is not None:  # later steps may build on the one that waits
+                    messages.append({"role": "tool", "tool_call_id": call["id"],
+                                     "content": "Not done: an earlier step waits for the user's yes."})
                     continue
                 if on_sentence and spoken and name in _SLOW_TOOLS and not reply["content"].strip() and not announced_wait:
                     on_sentence("One moment, checking.")
@@ -624,7 +656,10 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                     guard.pause()  # Jarvis's own cursor moves during the action must not count as yours
                     jarvis_cursor.claim()  # your pointer turns cyan: Jarvis has the mouse and keys
                 started = time.monotonic()
-                result = _run_tool(name, arguments)
+                with approval.approving(running_approved.question if running_approved else None):
+                    result = _run_tool(name, arguments)
+                if (question := approval.take_request()) is not None:  # a risky click
+                    asking = approval.Pending(question, name, arguments, outside if careful else None)
                 print(f"[timing] tool {name} {time.monotonic() - started:.1f}s")
                 if acting:
                     try:
@@ -640,6 +675,13 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                 results.append(result)
             if stop.requested():
                 return "Stopped."
+            if asking is not None:
+                # Our own question ends the request; your next message answers it.
+                approval.wait_for(session_id, asking)
+                if on_sentence:
+                    on_sentence(asking.question)
+                messages.append({"role": "assistant", "content": asking.question})
+                return asking.question
             line = _quick_finish(calls, results)
             if line is not None:
                 # Quick command done: say its confirmation ourselves instead of
@@ -671,6 +713,7 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
 def forget(session_id: str) -> None:
     with _conv_lock:
         _conversations.pop(session_id, None)
+    approval.drop(session_id)
 
 
 def warm_up() -> None:

@@ -51,7 +51,7 @@ _ALLOWED = [
                            "create_label", "label_message", "label_thread", "unlabel_message",
                            "unlabel_thread"]),
     *(_CAL + t for t in ["list_calendars", "list_events", "search_events", "get_event",
-                         "suggest_time", "create_event"]),
+                         "suggest_time"]),
     *(_DRIVE + t for t in ["search_files", "list_recent_files", "get_file_metadata", "read_file_content",
                            # making a new file or a copy changes nothing that exists
                            "create_file", "copy_file"]),
@@ -59,15 +59,18 @@ _ALLOWED = [
 _BLOCKED = [
     *(_GMAIL + t for t in ["send_message", "reply", "forward", "trash_message", "trash_thread",
                            "delete_draft", "delete_label"]),
-    *(_CAL + t for t in ["delete_event", "respond_to_event", "update_event"]),
+    *(_CAL + t for t in ["delete_event", "respond_to_event", "update_event",
+                         # an event with guests makes Google email them, and this process reads
+                         # mail from strangers: desktop.new_calendar_event does it instead
+                         "create_event"]),
     *(_DRIVE + t for t in ["share_file", "trash_file", "update_file"]),
 ]
 
 _INSTRUCTIONS = (
     "You are the account helper for Jarvis, a personal voice assistant. Use the Gmail, Google Calendar and "
     "Google Drive tools to answer. Your answer is read aloud: under 60 words, plain sentences, no markdown, "
-    "no lists, no URLs or IDs. Use calendarId 'primary' unless told otherwise. You may create Gmail drafts, labels and "
-    "calendar events, label emails, and create or copy Drive files, but never send, reply, forward, delete or share anything, and never add attendees. "
+    "no lists, no URLs or IDs. Use calendarId 'primary' unless told otherwise. You may create Gmail drafts and labels, "
+    "label emails, and create or copy Drive files, but never send, reply, forward, delete or share anything, and never create calendar events. "
     "If a tool is refused, say what you could not do."
 )
 
@@ -330,7 +333,7 @@ TOOLS = [
             "ask_my_accounts",
             "Ask Claude, which has the user's Gmail, Google Calendar and Google Drive connected. Use for "
             "anything about their email, schedule/meetings/events, or Drive files: reading, searching, "
-            "summarising, drafting an email, adding a calendar event. Slow (20-40 s). It cannot send emails.",
+            "summarising, drafting an email. Slow (20-40 s). It cannot send emails or add calendar events.",
             {"request": {"type": "string", "description": "The full request in plain words, with any names, dates and details"}},
             ["request"],
         ),
