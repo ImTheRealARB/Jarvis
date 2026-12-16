@@ -49,10 +49,10 @@ import uuid
 from pathlib import Path
 
 import numpy as np
-import requests
 import sounddevice as sd
+import urllib3
 
-from jarvis import brain, config, llm, stop
+from jarvis import brain, config, llm, net, stop
 from jarvis.tools import laptop, screen
 from jarvis.voice import audio, hotkey, indicator, pointer, whisper
 
@@ -582,9 +582,12 @@ class Listener:
 
     # --- one conversation ------------------------------------------------
     def _wake_webhook(self) -> None:
+        # Through the shared pool (jarvis/net.py), not `requests`, which loaded
+        # ~77 modules at startup just for this call (AUDIT-2026-12-17 M5).
+        # An error status (404, 500) is now logged too; requests ignored it.
         try:
-            requests.get(config.WAKE_WEBHOOK, timeout=5)
-        except requests.RequestException as e:
+            net.get(config.WAKE_WEBHOOK, timeout=5)
+        except (urllib3.exceptions.HTTPError, net.HTTPStatusError) as e:
             print(f"[voice] wake webhook failed: {e}")
 
     def _answer(self, text: str, speaker) -> str:

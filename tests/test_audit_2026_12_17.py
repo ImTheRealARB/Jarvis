@@ -534,3 +534,254 @@ def test_m11_missing_named_mic_raises_runtime_error(monkeypatch):
     # it and unplugging the mic ended Jarvis. RuntimeError is caught and retried.
     with pytest.raises(RuntimeError, match="Blue Yeti"):
         lis._mic_device()
+
+
+# ============================ Batch 2 ======================================
+import ast  # noqa: E402
+import http.server  # noqa: E402
+import json  # noqa: E402
+import socketserver  # noqa: E402
+import time  # noqa: E402
+
+
+class _Server:
+    """
+    A tiny local HTTP server on 127.0.0.1 (no internet). `routes` maps a path
+    to (status, headers, body); `connections` counts TCP connections, so a
+    test can tell whether a connection was reused.
+    """
+
+    def __init__(self, routes: dict) -> None:
+        server = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"  # keep-alive, like real sites
+
+            def setup(self):
+                server.connections += 1
+                super().setup()
+
+            def do_GET(self):
+                server.paths.append(self.path)
+                path = self.path.split("?")[0]
+                status, headers, body = routes.get(path, (404, {}, b"not here"))
+                self.send_response(status)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.connections, self.paths = 0, []
+        self.httpd = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        self.httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+_PAGE = (
+    '..."videoRenderer":{"videoId":"dQw4w9WgXcQ","thumbnail":{"thumbnails":[]},'
+    '"title":{"runs":[{"text":"Rick \\"Astley\\" - Never Gonna Give You Up"}]}...'
+).encode()
+
+
+# --- M1: play_youtube follows YouTube's own redirects and reads quoted titles --
+def test_m1_title_with_escaped_quotes_is_read_whole():
+    from jarvis.tools import desktop
+
+    match = desktop._YT_RESULT.search(_PAGE.decode())
+    # Old pattern stopped at the first \" and json.loads then crashed ("Unterminated string").
+    assert json.loads(f'"{match.group(2)}"') == 'Rick "Astley" - Never Gonna Give You Up'
+
+
+@pytest.fixture
+def youtube(monkeypatch):
+    """play_youtube against a local fake YouTube; records what it would open."""
+    from jarvis.tools import desktop
+
+    # Without the setting the old code would search the real YouTube: refuse that here.
+    assert hasattr(desktop, "_YT_SEARCH_URL"), "play_youtube's search URL is not configurable (old code)"
+    opened: list = []
+    monkeypatch.setattr(desktop, "open_website", lambda url, *a, **k: opened.append(url) or "opened")
+    servers: list = []
+
+    def serve(routes):
+        server = _Server(routes)
+        servers.append(server)
+        monkeypatch.setattr(desktop, "_YT_SEARCH_URL", server.url + "/results")
+        return server
+
+    yield types.SimpleNamespace(module=desktop, opened=opened, serve=serve)
+    for s in servers:
+        s.close()
+
+
+def test_m1_redirect_within_results_is_followed(youtube):
+    youtube.serve({
+        # YouTube sometimes answers a rapid repeat search with a 302 to the same page.
+        "/results": (200, {"Content-Type": "text/html; charset=utf-8"}, _PAGE),
+        "/first": (302, {"Location": "/results?search_query=rick&persist=1"}, b""),
+    })
+    youtube.module._YT_SEARCH_URL = youtube.module._YT_SEARCH_URL.replace("/results", "/first")
+    # (the server's /first stands in for /results answering 302 the first time)
+    result = youtube.module.play_youtube("rick")
+    assert youtube.opened == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
+    assert "Rick \"Astley\"" in result
+
+
+def test_m1_redirect_off_the_results_page_fails_loudly(youtube):
+    youtube.serve({
+        "/results": (302, {"Location": "/consent?continue=x"}, b""),
+        "/consent": (200, {"Content-Type": "text/html"}, b"<html>Before you continue</html>"),
+    })
+    with pytest.raises(RuntimeError, match="consent"):
+        youtube.module.play_youtube("rick")
+    assert youtube.opened == []  # never opens a guess
+
+
+# --- M2: nothing slow on the way to "ready" -----------------------------------
+def _child(code: str) -> str:
+    env = {k: v for k, v in os.environ.items()}
+    env.update(OPENCODE_GO_API_KEY="test", JARVIS_OWNER_NAME="Test", JARVIS_ENV_FILE="", PYTHONPATH=str(ROOT))
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True,
+                          timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    return done.stdout.strip().splitlines()[-1]  # the last line: imports may print their own lines first
+
+
+def test_m2_importing_desktop_starts_no_powershell():
+    out = _child(
+        "import subprocess, time\n"
+        "calls = []\n"
+        "subprocess.run = lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0, '', '')\n"
+        "import jarvis.tools.desktop\n"
+        "time.sleep(0.5)\n"
+        "print(len(calls))\n"
+    )
+    assert out == "0", "Get-StartApps (PowerShell, ~2.6 s) ran during the import, competing with the start"
+
+
+def test_m2_app_list_loads_once_on_demand(monkeypatch):
+    from jarvis.tools import desktop
+
+    loads: list = []
+
+    def fake_load():
+        loads.append(1)
+        desktop._apps_ready.set()
+
+    monkeypatch.setattr(desktop, "_load_apps", fake_load)
+    monkeypatch.setattr(desktop, "_apps", {})
+    monkeypatch.setattr(desktop, "_apps_ready", threading.Event())
+    monkeypatch.setattr(desktop, "_apps_started", False)
+    assert "No app called" in desktop.open_app("calculator")  # called before main.py started the load
+    desktop.start_loading_apps()  # main.py's call after "ready": no second PowerShell
+    time.sleep(0.2)
+    assert loads == [1]
+
+
+def test_m2_helpers_after_ready_do_the_slow_startup_jobs():
+    # Every call to the two slow jobs (PowerShell's app list ~2.6 s, the cursor
+    # scheme reload ~1.7 s) must sit inside _start_helpers, which runs after "ready".
+    tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8"))
+    helpers = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_start_helpers")
+    inside = range(helpers.lineno, helpers.end_lineno + 1)
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr in ("start_loading_apps", "reset_after_crash")]
+    assert {c.func.attr for c in calls} == {"start_loading_apps", "reset_after_crash"}
+    assert all(c.lineno in inside for c in calls), "a slow startup job still runs before 'ready'"
+
+
+@pytest.fixture
+def fresh_whisper(monkeypatch):
+    from jarvis.voice import whisper
+
+    monkeypatch.setattr(whisper, "_loaded", {})
+    monkeypatch.setattr(whisper, "_done", threading.Event())
+    monkeypatch.setattr(whisper, "load", lambda: "model")
+    return whisper
+
+
+def test_m2_whisper_is_ready_before_its_warm_up(monkeypatch, fresh_whisper):
+    w = fresh_whisper
+    release = threading.Event()
+    monkeypatch.setattr(w, "warm", lambda model: release.wait(5))
+    threading.Thread(target=w._run, daemon=True).start()
+    try:
+        assert w._done.wait(2), "'ready' waited for the warm-up transcription (0.3-4.2 s)"
+        assert w.get() == "model"
+    finally:
+        release.set()
+
+
+def test_m2_failed_warm_up_is_logged_not_fatal(monkeypatch, fresh_whisper, capsys):
+    w = fresh_whisper
+
+    def broken(model):
+        raise RuntimeError("CUDA busy")
+
+    monkeypatch.setattr(w, "warm", broken)
+    w._run()
+    time.sleep(0.3)  # the warm-up runs in its own thread
+    assert w.get() == "model"
+    assert "CUDA busy" in capsys.readouterr().out
+
+
+# --- M5: one shared connection pool, no `requests` at startup -----------------
+def test_m5_startup_modules_do_not_import_requests():
+    out = _child(
+        "import sys\n"
+        "import jarvis.tools.web, jarvis.tools.info, jarvis.voice.listener\n"
+        "print('requests' in sys.modules)\n"
+    )
+    assert out == "False", "requests (+~77 modules) is still imported at startup"
+
+
+def test_m5_read_webpage_reuses_one_connection_across_threads():
+    from jarvis.tools import web
+
+    page = "<html><head><title>Café</title></head><body><main>" + "naïve text " * 60 + "</main></body></html>"
+    server = _Server({"/page": (200, {"Content-Type": "text/html; charset=utf-8"}, page.encode())})
+    try:
+        results: list = []
+        for _ in range(3):  # brain runs every tool call in a new thread
+            t = threading.Thread(target=lambda: results.append(web.read_webpage(server.url + "/page")))
+            t.start()
+            t.join()
+        assert all(r.startswith("Café\n") and "naïve text" in r for r in results)
+        assert server.connections == 1, f"{server.connections} connections for 3 calls: nothing was reused"
+    finally:
+        server.close()
+
+
+def test_m5_read_webpage_still_refuses_binary_and_errors():
+    from jarvis.tools import web
+
+    server = _Server({"/pdf": (200, {"Content-Type": "application/pdf"}, b"%PDF")})
+    try:
+        assert "not readable web text" in web.read_webpage(server.url + "/pdf")
+        with pytest.raises(RuntimeError, match="404"):
+            web.read_webpage(server.url + "/missing")
+    finally:
+        server.close()
+
+
+def test_m5_market_quote_through_the_shared_pool(monkeypatch):
+    from jarvis.tools import info
+
+    chart = {"chart": {"result": [{"meta": {"regularMarketPrice": 110.0},
+                                   "indicators": {"quote": [{"close": [100.0, 105.0, None, 100.0, 110.0]}]}}]}}
+    server = _Server({"/v8/finance/chart/%5ENSEI": (200, {"Content-Type": "application/json"},
+                                                   json.dumps(chart).encode())})
+    try:
+        monkeypatch.setattr(info, "_YAHOO_URL", server.url + "/v8/finance/chart/")
+        assert info.get_market("nifty") == "nifty (^NSEI): 110.00, up 10.00% today."
+    finally:
+        server.close()

@@ -189,9 +189,18 @@ def _start_helpers() -> None:
     It starts on the first one instead (jarvis/tools/claude_connectors.py).
     """
     if config.ALLOW_DESKTOP:
-        from jarvis.tools import browse
+        from jarvis.tools import browse, desktop
 
         browse.warm_up()  # connect to OpenCode Browse (~4 s), not on the first search
+        # The Start-menu app list for open_app: a PowerShell run of ~2.6 s
+        # that used to start at import time, during the start (AUDIT M2).
+        desktop.start_loading_apps()
+    if config.CURSOR_TINT and not args.no_voice:
+        from jarvis.voice import jarvis_cursor
+
+        # An earlier crash may have left the pointer cyan. Reloading the
+        # pointer scheme costs ~1.7 s, so it waits until Jarvis is ready (AUDIT M2).
+        jarvis_cursor.reset_after_crash()
 
     def preload() -> None:
         # Libraries kept out of the start (see PRELOAD in laptop.py and web.py),
@@ -228,10 +237,6 @@ else:
     # Let the tray menu pause/resume microphone listening without importing
     # listener.py from tray.py (avoids circular imports and GPU init in --no-voice).
     tray.set_pause_toggle(listener_mod.is_paused, listener_mod.set_paused)
-    if config.CURSOR_TINT:
-        from jarvis.voice import jarvis_cursor  # noqa: E402
-
-        jarvis_cursor.reset_after_crash()  # in the background: an earlier crash may have left the pointer cyan
     if config.INDICATOR or config.PILL:
         indicator.start(show_hud=config.INDICATOR, show_pill=config.PILL)  # the orb overlay
     listener = Listener()

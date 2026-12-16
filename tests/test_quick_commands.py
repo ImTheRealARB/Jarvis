@@ -105,9 +105,12 @@ def test_play_youtube_takes_the_first_real_video_and_opens_its_watch_page(monkey
     page = ('"adSlotRenderer":{"videoId":"AAAAAAAAAAA"},'
             '"videoRenderer":{"videoId":"9qkSf5WyEUc","thumbnail":{},"title":{"runs":[{"text":"I Wonder \\u0026 more"}]}},'
             '"videoRenderer":{"videoId":"nu_GPKCN9-c","title":{"runs":[{"text":"Second"}]}}')
-    fake = type("Http", (), {"request": lambda self, *a, **k: type("R", (), {"status": 200, "data": page.encode()})()})()
+    from jarvis import net
+
+    # play_youtube now fetches through jarvis/net.py (AUDIT-2026-12-17 M1/M5).
+    fake_page = net.Page(200, {"Content-Type": "text/html; charset=utf-8"}, page.encode(), [], False)
     opened = []
-    monkeypatch.setattr(desktop, "_yt_http", fake)
+    monkeypatch.setattr(net, "get", lambda *a, **k: fake_page)
     monkeypatch.setattr(desktop, "open_website", opened.append)
     assert desktop.play_youtube("i wonder") == "Playing on YouTube: I Wonder & more"
     assert opened == ["https://www.youtube.com/watch?v=9qkSf5WyEUc"]

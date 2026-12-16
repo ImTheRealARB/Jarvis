@@ -208,29 +208,48 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10) ->
 # ~430), so the old limit of 400 found no video for some searches. 1500
 # leaves room for longer thumbnail lists; the lazy .*? still stops at the
 # FIRST title after the videoId, which is that video's own.
+# The title group is ((?:\\.|[^"\\])*): "an escaped character (\" or \\),
+# or anything that is not a quote or backslash", repeated. The old (.*?)
+# stopped at the first \" inside a title such as  Rick \"Astley\" , and
+# json.loads then crashed with "Unterminated string" (AUDIT-2026-12-17 M1).
 _YT_RESULT = re.compile(
-    r'"videoRenderer":\{"videoId":"([\w-]{11})".{0,1500}?"title":\{"runs":\[\{"text":"(.*?)"')
+    r'"videoRenderer":\{"videoId":"([\w-]{11})".{0,1500}?"title":\{"runs":\[\{"text":"((?:\\.|[^"\\])*)"')
 _YT_HEADERS = {
     # A normal browser's headers, so YouTube serves its usual results page.
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                   "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
     "Accept-Language": "en-US,en;q=0.9",
 }
-_yt_http = None  # one connection pool, made on first use
+# A module setting (not a literal inside the function) so the tests can point
+# it at a local fake YouTube instead of the real site.
+_YT_SEARCH_URL = "https://www.youtube.com/results"
 
 
 def play_youtube(query: str) -> str:
     """Find the first YouTube video for `query` and open it playing in Brave."""
-    global _yt_http
     import urllib3  # already loaded at startup by jarvis/llm.py, so this costs nothing
 
-    if _yt_http is None:
-        _yt_http = urllib3.PoolManager(timeout=urllib3.Timeout(connect=3, read=6), retries=False)
-    response = _yt_http.request("GET", "https://www.youtube.com/results",
-                                fields={"search_query": query}, headers=_YT_HEADERS)
-    if response.status != 200:
-        raise RuntimeError(f"YouTube search answered HTTP {response.status} for '{query}'.")
-    match = _YT_RESULT.search(response.data.decode("utf-8", "replace"))
+    from jarvis import net
+
+    # Redirects: the old pool had retries=False, which in urllib3 ALSO means
+    # "follow no redirects", so YouTube's occasional 302 back to the results
+    # page came back as an error (AUDIT M1). Now up to 3 redirects are followed,
+    # and connect/read/other/status stay 0: no retries on a dead connection, as
+    # before (a voice command should fail fast, not hang). NOT total=False:
+    # urllib3 turns that into redirect=0 too, which was the original bug.
+    # Through the shared pool in jarvis/net.py.
+    no_retries_but_redirects = urllib3.Retry(total=3, connect=0, read=0, other=0, status=0, redirect=3)
+    page = net.get(_YT_SEARCH_URL, fields={"search_query": query}, headers=_YT_HEADERS,
+                   timeout=6, retries=no_retries_but_redirects)
+    # A redirect AWAY from the results page (e.g. Google's cookie-consent page)
+    # has no videos in it: say where it went instead of "found no video".
+    if page.redirects:
+        landed = urlparse(page.redirects[-1])
+        # Must stay on the same site ("" = a relative Location) AND on /results.
+        if landed.path != "/results" or landed.netloc not in ("", urlparse(_YT_SEARCH_URL).netloc):
+            raise RuntimeError(f"YouTube sent the search for '{query}' to {page.redirects[-1]} "
+                               "instead of the results page.")
+    match = _YT_RESULT.search(page.text())
     if match is None:
         # Fail loudly: the page layout changed, so the model should say so, not guess.
         raise RuntimeError(f"Found no video in YouTube's results for '{query}' (page layout may have changed).")
@@ -316,7 +335,23 @@ def _load_apps() -> None:
         _apps_ready.set()
 
 
-threading.Thread(target=_load_apps, daemon=True, name="load-apps").start()
+# The app list used to load the moment this file was imported, so its
+# PowerShell (~2.6 s of CPU) ran during Jarvis's start and slowed it
+# (AUDIT-2026-12-17 M2). Now main.py starts it once Jarvis is ready, and
+# open_app starts it itself if it is asked before that. The lock and flag
+# make sure PowerShell runs only once, whoever asks first.
+_apps_started = False
+_apps_lock = threading.Lock()
+
+
+def start_loading_apps() -> None:
+    """Load the Start-menu app list in the background (only the first call does anything)."""
+    global _apps_started
+    with _apps_lock:
+        if _apps_started:
+            return
+        _apps_started = True
+    threading.Thread(target=_load_apps, daemon=True, name="load-apps").start()
 
 
 def _match_app(name: str) -> str | None:
@@ -410,6 +445,7 @@ def _bring_to_front(hwnd: int) -> None:
 
 def open_app(name: str) -> str:
     """Open an app by name and wait (up to 6 s) until its window is in front."""
+    start_loading_apps()  # usually already done by main.py after "ready"
     _apps_ready.wait(timeout=30)
     match = _match_app(name)
     if match is None:

@@ -6,17 +6,17 @@ All free, no API keys:
 - News: Google News RSS feeds. RSS is a plain XML list of headlines that
   news sites publish for feed readers; Python's built-in XML parser reads it.
 - Markets: Yahoo Finance's chart endpoint, called directly (one request,
-  ~0.2 s). Per-thread requests.Session keeps HTTPS connections warm while
-  remaining thread-safe during parallel morning briefings.
+  ~0.2 s).
+All three go through the shared connection pool in jarvis/net.py: warm
+connections reused across calls and threads (parallel morning briefings
+included), and no `requests` library at startup (AUDIT-2026-12-17 M5).
 """
 
 import threading
 import xml.etree.ElementTree as ET
 from urllib.parse import quote_plus
 
-import requests
-
-from jarvis import config
+from jarvis import config, net
 from jarvis.tools.schema import tool
 
 _WEATHER_WORDS = {
@@ -32,28 +32,10 @@ _MARKET_ALIASES = {
     "gold": "GC=F", "crude": "CL=F", "bitcoin": "BTC-USD", "usd inr": "INR=X", "dollar": "INR=X",
 }
 
-# Thread-local HTTP sessions: fast keep-alive AND thread-safe when brain.py
-# runs get_weather + get_news + get_market concurrently.
-_tls = threading.local()
 _places_lock = threading.Lock()
 _places: dict[str, dict] = {}
-
-
-def _http() -> requests.Session:
-    sess = getattr(_tls, "http", None)
-    if sess is None:
-        sess = requests.Session()
-        _tls.http = sess
-    return sess
-
-
-def _yahoo() -> requests.Session:
-    sess = getattr(_tls, "yahoo", None)
-    if sess is None:
-        sess = requests.Session()
-        sess.headers["User-Agent"] = "Mozilla/5.0"
-        _tls.yahoo = sess
-    return sess
+_YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/"
+_YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0"}  # Yahoo refuses requests without a browser-like name
 
 
 def _locate(place: str) -> dict | None:
@@ -61,11 +43,7 @@ def _locate(place: str) -> dict | None:
     with _places_lock:
         if key in _places:
             return _places[key]
-    resp = _http().get(
-        "https://geocoding-api.open-meteo.com/v1/search", params={"name": place, "count": 1}, timeout=10
-    )
-    resp.raise_for_status()
-    geo = resp.json()
+    geo = net.get("https://geocoding-api.open-meteo.com/v1/search", fields={"name": place, "count": 1}).json()
     if not geo.get("results"):
         return None
     loc = geo["results"][0]
@@ -79,18 +57,15 @@ def get_weather(place: str = "") -> str:
     loc = _locate(place)
     if loc is None:
         return f"I couldn't find a place called {place}."
-    resp = _http().get(
+    data = net.get(
         "https://api.open-meteo.com/v1/forecast",
-        params={
+        fields={
             "latitude": loc["latitude"], "longitude": loc["longitude"], "timezone": "auto",
             "current": "temperature_2m,apparent_temperature,weather_code",
             "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
             "forecast_days": 1,
         },
-        timeout=10,
-    )
-    resp.raise_for_status()
-    data = resp.json()
+    ).json()
     now, day = data["current"], data["daily"]
     words = _WEATHER_WORDS.get(now["weather_code"], "mixed")
     return (
@@ -106,9 +81,8 @@ def get_news(topic: str = "", count: int = 5) -> str:
         f"https://news.google.com/rss/search?q={quote_plus(topic)}&{edition}"
         if topic else f"https://news.google.com/rss?{edition}"
     )
-    resp = _http().get(url, timeout=10)
-    resp.raise_for_status()
-    titles = [t for item in ET.fromstring(resp.text).iter("item") if (t := item.findtext("title"))][:count]
+    # Bytes straight to the XML parser: the feed declares its own encoding.
+    titles = [t for item in ET.fromstring(net.get(url).data).iter("item") if (t := item.findtext("title"))][:count]
     if not titles:
         return f"No news found{' about ' + topic if topic else ''}."
     return " | ".join(titles)
@@ -116,13 +90,9 @@ def get_news(topic: str = "", count: int = 5) -> str:
 
 def get_market(name: str) -> str:
     symbol = _MARKET_ALIASES.get(name.strip().lower(), name.strip().upper())
-    response = _yahoo().get(
-        f"https://query1.finance.yahoo.com/v8/finance/chart/{quote_plus(symbol)}",
-        params={"range": "5d", "interval": "1d"},
-        timeout=10,
-    )
-    response.raise_for_status()
-    chart = response.json().get("chart") or {}
+    chart = net.get(
+        _YAHOO_URL + quote_plus(symbol), fields={"range": "5d", "interval": "1d"}, headers=_YAHOO_HEADERS,
+    ).json().get("chart") or {}
     if chart.get("error"):
         err = chart["error"]
         raise RuntimeError(f"Yahoo Finance error for {symbol}: {err.get('description') or err}")

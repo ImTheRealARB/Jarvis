@@ -393,27 +393,26 @@ def test_reminders_cache_atomic_and_prune(tmp_path):
 
 
 def test_info_and_web_error_handling():
+    from jarvis import net
     from jarvis.tools import info, web
 
-    bad_resp = MagicMock()
-    bad_resp.raise_for_status.side_effect = RuntimeError("HTTP 500")
-    with patch.object(info, "_yahoo", return_value=SimpleNamespace(get=lambda *a, **k: bad_resp)):
+    # Both tools now go through jarvis/net.py (AUDIT-2026-12-17 M5), so the
+    # fakes replace net.get. net.get raises HTTPStatusError for a 4xx/5xx.
+    def http_500(*a, **k):
+        raise net.HTTPStatusError("HTTP 500 from yahoo")
+
+    with patch.object(net, "get", http_500):
         with pytest.raises(RuntimeError, match="HTTP 500"):
             info.get_market("nifty")
 
-    null_resp = MagicMock()
-    null_resp.raise_for_status.return_value = None
-    null_resp.json.return_value = {"chart": {"result": None, "error": None}}
-    with patch.object(info, "_yahoo", return_value=SimpleNamespace(get=lambda *a, **k: null_resp)):
+    null_chart = net.Page(200, {"Content-Type": "application/json"},
+                          b'{"chart": {"result": null, "error": null}}', [], False)
+    with patch.object(net, "get", lambda *a, **k: null_chart):
         with pytest.raises(RuntimeError, match="No market data"):
             info.get_market("BADSYM")
 
-    pdf_resp = MagicMock()
-    pdf_resp.__enter__ = lambda s: s
-    pdf_resp.__exit__ = lambda s, *a: False
-    pdf_resp.raise_for_status.return_value = None
-    pdf_resp.headers = {"Content-Type": "application/pdf"}
-    with patch.object(web, "_session", return_value=SimpleNamespace(get=lambda *a, **k: pdf_resp)):
+    pdf = net.Page(200, {"Content-Type": "application/pdf"}, b"%PDF", [], False)
+    with patch.object(net, "get", lambda *a, **k: pdf):
         out = web.read_webpage("https://example.com/file.pdf")
         assert "not readable web text" in out
 

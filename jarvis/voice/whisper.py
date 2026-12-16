@@ -72,17 +72,37 @@ def warm(model) -> None:
     list(segments)  # transcribe() is lazy: the work happens while reading the result
 
 
+def _warm_in_background(model) -> None:
+    """
+    The first-transcription warm-up, AFTER the model is handed out.
+    It used to run before _done.set(), so "ready" waited 0.3-4.2 s for it
+    (AUDIT-2026-12-17 M2). Now the start doesn't wait; if you speak within
+    those seconds your first command just pays the warm-up itself, which is
+    no worse than before. A failed warm-up (e.g. the GPU is busy) is only
+    logged: the model itself loaded fine, so voice still works.
+    """
+    def run() -> None:
+        started = time.monotonic()
+        try:
+            warm(model)
+            print(f"[timing] Whisper warmed in {time.monotonic() - started:.1f}s (after ready)")
+        except Exception as error:
+            print(f"[voice] Whisper warm-up failed (voice still works): {error!r}")
+
+    threading.Thread(target=run, daemon=True, name="whisper-warm").start()
+
+
 def _run() -> None:
     try:
         started = time.monotonic()
         model = load()
-        loaded_at = time.monotonic()
-        warm(model)
-        print(f"[timing] Whisper loaded in {loaded_at - started:.1f}s, warmed in {time.monotonic() - loaded_at:.1f}s")
+        print(f"[timing] Whisper loaded in {time.monotonic() - started:.1f}s")
         _loaded["model"] = model
     except BaseException as error:  # handed to get(), which raises it where it is needed
         _loaded["error"] = error
-    _done.set()
+    _done.set()  # "ready" no longer waits for the warm-up below
+    if "model" in _loaded:
+        _warm_in_background(_loaded["model"])
 
 
 def start_loading() -> None:

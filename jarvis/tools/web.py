@@ -6,10 +6,8 @@ Searching is in browse.py (Google in Ankith's own browser via OpenCode Browse).
 """
 
 import re
-import threading
 
-import requests
-
+from jarvis import net
 from jarvis.tools.schema import tool
 
 # The HTML parser (BeautifulSoup and its helpers, ~200 ms) is imported in
@@ -22,40 +20,23 @@ _HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36"
     )
 }
-# Per-thread Session so parallel read_webpage calls never share one unsynchronized Session.
-_tls = threading.local()
 _MAX_CHARS = 6000
 _MAX_BYTES = 512 * 1024  # 512 KB download cap prevents huge pages from stalling RAM/CPU
-
-
-def _session() -> requests.Session:
-    sess = getattr(_tls, "session", None)
-    if sess is None:
-        sess = requests.Session()
-        _tls.session = sess
-    return sess
+_READABLE = ("text/", "html", "xml", "json", "xhtml")
 
 
 def read_webpage(url: str) -> str:
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
-    with _session().get(url, headers=_HEADERS, timeout=15, stream=True) as response:
-        response.raise_for_status()
-        ctype = response.headers.get("Content-Type", "").lower()
-        if ctype and not any(t in ctype for t in ("text/", "html", "xml", "json", "xhtml")):
-            return f"Cannot read {url}: content type is '{ctype}' (not readable web text)."
-
-        chunks: list[bytes] = []
-        total = 0
-        for chunk in response.iter_content(chunk_size=16384):
-            if not chunk:
-                continue
-            chunks.append(chunk)
-            total += len(chunk)
-            if total >= _MAX_BYTES:
-                break
-        encoding = response.encoding or "utf-8"
-        raw_html = b"".join(chunks).decode(encoding, errors="replace")
+    # The shared pool (jarvis/net.py): a second page from the same site reuses
+    # the warm connection, even from another thread (AUDIT-2026-12-17 M5).
+    page = net.get(url, headers=_HEADERS, timeout=15, max_bytes=_MAX_BYTES)
+    ctype = page.headers.get("Content-Type", "").lower()
+    if ctype and not any(t in ctype for t in _READABLE):
+        return f"Cannot read {url}: content type is '{ctype}' (not readable web text)."
+    # The site's declared charset, else UTF-8. (requests guessed ISO-8859-1
+    # for text/html without one, which garbled most modern pages' accents.)
+    raw_html = page.text()
 
     from bs4 import BeautifulSoup
 
