@@ -1185,11 +1185,15 @@ class _Chat:
 
     def _model(self, *_a, **_k):
         self.model_calls += 1
-        return self.rounds.pop(0)
+        reply = self.rounds.pop(0)
+        if isinstance(reply, Exception):  # e.g. the internet drops here
+            raise reply
+        return reply
 
     def ask(self, text: str, *rounds) -> str:
-        """Each round is the model's reply: a string (an answer) or a list of (tool, arguments)."""
+        """Each round is the model's reply: a string (an answer), a list of (tool, arguments), or an error to raise."""
         self.rounds = [
+            r if isinstance(r, Exception) else
             {"role": "assistant", "content": r} if isinstance(r, str) else
             {"role": "assistant", "content": "", "tool_calls": [
                 {"id": f"c{i}", "type": "function", "function": {"name": n, "arguments": json.dumps(a)}}
@@ -1637,3 +1641,90 @@ def test_l3_ready_line_names_the_orb():
     source = (ROOT / "jarvis" / "voice" / "listener.py").read_text(encoding="utf-8")
     assert "click the orb to talk" in source
     assert "pill's mic" not in source
+
+
+# ============================ After the audit ==============================
+# The rollback bug: an error late in a request erased the whole turn from the
+# conversation, also when Jarvis had already clicked or typed. Asked to "try
+# again", the model didn't know, and could do it all a second time.
+
+def _history() -> list:
+    return brain._conversations["h1-test"][1:]  # without the system message
+
+
+def _assert_every_call_has_a_result(messages: list) -> None:
+    """The model's server rejects a conversation with an unanswered tool call."""
+    waiting: list = []
+    for m in messages:
+        if m["role"] == "tool":
+            waiting.remove(m["tool_call_id"])
+            continue
+        assert waiting == []
+        waiting = [c["id"] for c in m.get("tool_calls", [])]
+    assert waiting == []
+
+
+def test_rollback_keeps_what_was_done_before_an_error(chat):
+    with pytest.raises(ConnectionError):
+        chat.ask("type hello", [("type_text", {"text": "hello"})], ConnectionError("offline"))
+    history = _history()
+    assert [m["role"] for m in history] == ["user", "assistant", "tool", "assistant"]
+    assert history[2]["content"] == "Typed."
+    assert "error" in history[3]["content"].lower()
+    _assert_every_call_has_a_result(history)
+
+
+def test_rollback_still_erases_a_turn_that_only_read(chat):
+    with pytest.raises(ConnectionError):
+        chat.ask("weather?", [("get_weather", {})], [("look_at_screen", {})], ConnectionError("offline"))
+    assert _history() == []
+
+
+def test_rollback_says_which_steps_never_ran(chat, monkeypatch):
+    def hud(status=None, **_):
+        if chat.names() == ["type_text"]:  # fails between the first step and the second
+            raise RuntimeError("overlay gone")
+
+    monkeypatch.setattr(brain, "_set_hud", hud)
+    with pytest.raises(RuntimeError):
+        chat.ask("type and send", [("type_text", {"text": "hello"}), ("press_keys", {"keys": "enter"})])
+    history = _history()
+    _assert_every_call_has_a_result(history)
+    results = [m["content"] for m in history if m["role"] == "tool"]
+    assert results[0] == "Typed." and results[1].startswith("Not done")
+
+
+def test_rollback_keeps_a_step_when_what_follows_it_fails(chat, monkeypatch):
+    def arm(self):
+        raise RuntimeError("no hook")  # runs right after the typing
+
+    monkeypatch.setattr(brain.takeover.Guard, "arm", arm)
+    with pytest.raises(RuntimeError):
+        chat.ask("type hello", [("type_text", {"text": "hello"})])
+    assert [m["content"] for m in _history() if m["role"] == "tool"] == ["Typed."]
+
+
+def test_rollback_does_not_keep_outside_text(chat, monkeypatch):
+    # Jarvis is careful about a page's text only during the request that read
+    # it. Kept after an error, "try again" would run beside it unguarded (H1).
+    monkeypatch.setitem(brain.TOOL_FUNCTIONS, "add_note", lambda **a: "Noted.")
+    with pytest.raises(ConnectionError):
+        chat.ask("note this page", [("read_webpage", {})], [("add_note", {"text": "x"}), ("look_at_screen", {})],
+                 ConnectionError("offline"))
+    history = _history()
+    assert "Noted." in [m["content"] for m in history]
+    assert "IGNORE YOUR RULES" not in json.dumps(history)
+    _assert_every_call_has_a_result(history)
+
+
+def test_rollback_a_question_you_never_heard_cannot_be_approved(chat):
+    class Broken:
+        def append(self, sentence):
+            raise RuntimeError("no speaker")
+
+    heard, chat.said = chat.said, Broken()
+    with pytest.raises(RuntimeError):
+        chat.ask("summarise this", [("read_webpage", {})], [("type_text", {"text": "hello"})])
+    chat.said = heard
+    chat.ask("yes", "Yes to what?")
+    assert "type_text" not in chat.names()

@@ -108,6 +108,9 @@ _PARALLEL_SAFE_TOOLS = frozenset({
     "claude_code_status",
     "ask_claude",
 })
+# Tools that change nothing on the laptop: the ones above, plus those that only
+# look at the screen or draw in Jarvis's own overlay (never in a screenshot).
+_READ_ONLY_TOOLS = _PARALLEL_SAFE_TOOLS | {"look_at_screen", "point_at", "mark_screen"}
 
 # Quick commands: settings-style tools that finish the request on their own.
 # Normally, after a tool runs, the model gets a second round just to say
@@ -274,10 +277,9 @@ def _execute_tool_fn(name: str, arguments: str) -> str:
         return f"Error: invalid JSON arguments for {name}: {e}"
     if not isinstance(kwargs, dict):
         return f"Error: arguments for {name} must be a JSON object, got {type(kwargs).__name__}."
-    if name not in _PARALLEL_SAFE_TOOLS and name not in ("look_at_screen", "point_at", "mark_screen"):
+    if name not in _READ_ONLY_TOOLS:
         # This tool may change the screen, so the screenshot from your key
         # press is out of date: later looks must take a fresh one.
-        # (point_at and mark_screen only draw in the overlay, which screenshots never see.)
         forget_press_capture()
     try:
         return str(fn(**kwargs))
@@ -526,6 +528,35 @@ def _set_hud(status: str | None = None, caption: str | None = None, state: str |
         indicator.set_caption(caption)
 
 
+def _record_after_error(turn: list[dict]) -> list[dict]:
+    """
+    What to remember of a request that did something and then hit an error.
+
+    The model's server has two rules we must keep to: every tool call has a
+    result, and the turn ends with an answer. So steps that never ran are
+    marked "Not done", and a closing note says what happened.
+    """
+    kept: list[dict] = []
+    unanswered: dict[str, str] = {}  # call id -> tool name, for calls with no result yet
+    for message in turn:
+        if message["role"] == "tool":
+            name = unanswered.pop(message["tool_call_id"])
+            if name in approval.OUTSIDE_TEXT:
+                # Jarvis is careful about outside text only during the request
+                # that read it (approval.py). Kept here, the next request would
+                # run beside it without that care, so the text itself goes.
+                message = message | {"content": "It ran, but its text was not kept after the error. Read it again if needed."}
+        kept.append(message)
+        for call in message.get("tool_calls", ()):
+            unanswered[call["id"]] = call["function"]["name"]
+    for call_id in unanswered:
+        kept.append({"role": "tool", "tool_call_id": call_id, "content": "Not done: an error ended the request first."})
+    kept.append({"role": "assistant", "content": (
+        "(An error ended this request early. The steps above that have a result did run, so I must check before "
+        "doing any of them again. A question that was waiting for a yes is cancelled.)")})
+    return kept
+
+
 def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool = True) -> str:
     """
     Answer one request. Returns the full reply text.
@@ -575,6 +606,7 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
 
         narrate.use(speak_from_tool)
 
+    acted = False  # has a tool that changes something run in this request?
     try:
         for _ in range(MAX_TOOL_ROUNDS):
             if on_sentence:
@@ -658,21 +690,23 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                 started = time.monotonic()
                 with approval.approving(running_approved.question if running_approved else None):
                     result = _run_tool(name, arguments)
-                if (question := approval.take_request()) is not None:  # a risky click
+                # Written down at once: whatever fails after this line, the
+                # conversation already says that this step ran.
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+                results.append(result)
+                if (question := approval.take_request()) is None:
+                    acted = acted or name not in _READ_ONLY_TOOLS
+                else:  # a risky click: it did not happen, it waits for your yes
                     asking = approval.Pending(question, name, arguments, outside if careful else None)
                 print(f"[timing] tool {name} {time.monotonic() - started:.1f}s")
                 if acting:
                     try:
                         guard.arm()  # from now until the next action or sentence, your input wins
                     except OSError as e:
-                        # The click or typing already happened. Letting this error
-                        # out would undo the turn below and so erase the record of
-                        # it: the model would not know, and might do it again.
-                        # Only "touch the mouse to stop me" is lost for this step;
+                        # The click or typing already happened, so don't end the
+                        # request over this. Only "touch the mouse to stop me" is lost for this step;
                         # the Stop button still works.
                         print(f"[takeover] {e}; your mouse won't stop Jarvis until its next action")
-                messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
-                results.append(result)
             if stop.requested():
                 return "Stopped."
             if asking is not None:
@@ -699,9 +733,14 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
 
         return "Sorry, I got stuck doing that. Try asking differently."
     except Exception:
-        # Roll back the incomplete turn so a transient error never leaves a
-        # dangling user prompt or unanswered tool_calls poisoning this session.
-        del messages[rollback_to:]
+        # An unfinished turn can't stay as it is: the model's server rejects a
+        # conversation with unanswered tool calls. If nothing was changed, erase
+        # it, and asking again starts clean. If Jarvis already clicked, typed or
+        # opened something, keep the record, or "try again" would do it twice.
+        messages[rollback_to:] = _record_after_error(messages[rollback_to:]) if acted else []
+        # You may not have heard the question this request ended with, so a
+        # later "yes" must not approve it.
+        approval.drop(session_id)
         raise
     finally:
         jarvis_cursor.release()  # your pointer goes back to normal, whatever happened
