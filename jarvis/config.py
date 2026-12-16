@@ -51,25 +51,37 @@ OPENCODE_GO_BASE_URL = os.getenv("OPENCODE_GO_BASE_URL", "https://opencode.ai/in
 # Re-measured 2026-12-16 (A/B, alternating calls, real prompt + 41 tools):
 #   deepseek-v4.1-flash       first token 1.81 s median, done 2.08 s
 #   deepseek-v4.1-flash-fast  first token 0.71 s median, done 0.75 s
-# The -fast variant is the same model on a faster serving lane: ~1.1 s saved
-# on EVERY round, so a 3-step task saves ~3 s. 120 probe requests (80 of them
-# -fast) moved the 5-hour meter by about 1 point, so it is cheap on the plan.
-# It is not listed in the Go docs yet; if it ever disappears, set
-# JARVIS_MODEL=deepseek-v4.1-flash in .env.
-JARVIS_MODEL = os.getenv("JARVIS_MODEL", "deepseek-v4.1-flash-fast")
-# How hard the model "thinks" before answering. Measured 2026-12-08 on a
-# plain spoken answer: "low" still thinks ~1,100 characters first (first
-# word after ~4.9 s); "none" skips thinking (first word after ~1.0 s).
-# Voice commands are simple, so none. Set low if it starts choosing tools badly.
-REASONING_EFFORT = os.getenv("JARVIS_REASONING_EFFORT", "none")
+# BUT each response reports what it took from the Go allowance
+# (usage.opencode.allowance), and the same timer request cost:
+#   deepseek-v4.1-flash       0.00061
+#   deepseek-v4.1-flash-fast  0.00611   (10x: never use it as the default)
+#   muse-ember-1.1-free       0         (free model on Go)
+# (The 5-hour meter shows whole percents only, which hid the 10x earlier.)
+# Benchmarked 2026-12-16 on 6 real commands x 3 (scratchpad cheap_bench.py):
+#   muse-ember-1.1-free @minimal  18/18 right, first token 1.11 s median, free
+#   deepseek-v4.1-flash @minimal  18/18 right, first token 3.29 s median
+# So Muse Ember is the brain: free AND faster than plain Flash. As a free
+# model it may be rate-limited or withdrawn; then set
+# JARVIS_MODEL=deepseek-v4.1-flash in .env (cheap, slower).
+JARVIS_MODEL = os.getenv("JARVIS_MODEL", "muse-ember-1.1-free")
+# How hard the model "thinks" before answering, sent with EVERY call to Go
+# (brain, control picker, screen reading). "minimal", because it is the
+# lowest level all the models here accept: Muse Ember rejects "none" (400
+# error), and DeepSeek thinks 0 tokens at "minimal" just as at "none".
+# Raise it (low) only if tools start being chosen badly: it adds seconds.
+REASONING_EFFORT = os.getenv("JARVIS_REASONING_EFFORT", "minimal")
 # The model that reads screenshots for look_at_screen (a separate call, so
 # the brain's conversation stays text-only and cheap). Measured 2026-12-08
 # on one full-size 1920x1080 monitor with a known answer (title + clock):
 #   claude-haiku-5-5 1.7-1.9 s, always right; glm-5.3-flash 2.3-3.1 s, right
 #   at full size but misread the clock on smaller images; deepseek-v4.1-flash
-#   5.3 s and misread a word. All on OpenCode Go. Haiku's allowance there is
-#   small ($15/month), but one look is ~1,500 tokens, so thousands of looks fit.
-VISION_MODEL = os.getenv("JARVIS_VISION_MODEL", "claude-haiku-5-5")
+#   5.3 s and misread a word. All on OpenCode Go.
+# Re-measured 2026-12-16 with allowance per look: claude-haiku-5-5 0.0015
+# (about 6x a Flash brain round), 2.2-3.4 s; muse-ember-1.1-free 0 (free),
+# 3.5-3.9 s at "minimal" reasoning, read the clock and video titles right
+# and said so when it couldn't see something. Free wins; set
+# JARVIS_VISION_MODEL=claude-haiku-5-5 if you want ~1 s faster looks.
+VISION_MODEL = os.getenv("JARVIS_VISION_MODEL", "muse-ember-1.1-free")
 
 # --- Server: the shared secret the Alexa skill must send -------------------
 # Without it, anyone who finds your tunnel URL could talk to your Jarvis.

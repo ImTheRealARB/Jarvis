@@ -1,7 +1,7 @@
 """
 claude.py: lets Jarvis hand a hard question to Claude.
 
-DeepSeek stays the everyday brain (fast, covered by your Go plan).
+The Go model (Muse Ember by default) stays the everyday brain (fast, on your Go plan).
 For deep reasoning or careful writing, it can call this tool.
 Needs an Anthropic API key (pay per use, console.anthropic.com):
 a Claude Pro subscription cannot be used here.

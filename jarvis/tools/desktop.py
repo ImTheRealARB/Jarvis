@@ -170,7 +170,7 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10) ->
         hwnd = _find_window(site, program=_BROWSER_PROGRAM) if site else None
         if hwnd:
             break
-        time.sleep(0.15)
+        time.sleep(0.05)  # poll often: the page counts as soon as its window shows
 
     if hwnd is None:
         fallback_deadline = time.monotonic() + 2.0
@@ -178,7 +178,7 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10) ->
             hwnd = _find_window("", program=_BROWSER_PROGRAM)
             if hwnd:
                 break
-            time.sleep(0.15)
+            time.sleep(0.05)
 
     if hwnd is None:
         raise RuntimeError(f"Opened {url}, but no Brave window appeared within 6 s.")

@@ -214,21 +214,26 @@ def test_indicator_preview_renders_all_states_fast(tmp_path):
         assert img.size == (indicator._CW, indicator._CH)
         assert img.mode == "RGBA"
         arr = np.asarray(img)
-        assert arr[-indicator._H1 // 2, indicator._CW // 2, 3] == 255  # opaque capsule middle
+        cx = indicator._CW // 2
+        assert arr[int(indicator._ORB_CY), cx, 3] >= 240  # the orb is near-solid glass
+        # The pill is frosted glass: mostly opaque, never fully (unless text sits on that pixel).
+        pill_mid = int(indicator._PILL_TOP + indicator._H1 / 2)
+        assert arr[pill_mid, cx, 3] >= round(indicator._GLASS * 255) - 2
         assert arr[0, 0, 3] == 0        # see-through outer corner
         img.save(tmp_path / f"hud_{st}.png")
 
-    # Then time steady-state frames, reusing one renderer exactly as _run() does at 40 FPS.
+    # Then time steady-state frames, reusing one renderer exactly as _run() does at 60 FPS.
     renderer, reactor = indicator._Renderer(), indicator.Reactor()
     rings, hot = indicator._PALETTE["speaking"]
     lines = indicator.layout_text("speaking", "Speaking", "Bengaluru is 24 degrees and mostly clear today.", "")
+    look = indicator.settled_look("speaking", lines, renderer=renderer)
     t0 = time.perf_counter()
     for _ in range(60):
         # Everything one tick does: move the reactor, paint it, compose the frame.
-        reactor.advance(1 / 40, 0.6, "speaking")
+        reactor.advance(1 / 60, 0.6, "speaking")
         field = indicator.paint_reactor(reactor, rings, hot, pulse=False)
-        frame = renderer.frame("speaking", field, lines, False)
-        assert frame.size == (indicator._CW, indicator._CH)
+        frame = renderer.frame(field, look)
+        assert frame.shape == (indicator._CH, indicator._CW, 4)
     per_frame_ms = (time.perf_counter() - t0) * 1000 / 60
     # The first dot-scope HUD took about 7.5 ms a frame (AUDIT.md) because it
     # repainted the whole window in numpy. Painting only the reactor must
@@ -267,7 +272,7 @@ def test_hud_text_says_one_thing_per_state():
     # Thinking: what it is doing (accent capitals, a HUD readout) plus a muted
     # timer, then what it heard, muted.
     lines = indicator.layout_text("thinking", "Searching Google", "You: who won?", "1.4s")
-    assert lines[0] == [("SEARCHING GOOGLE", style.ACCENT), ("  1.4s", style.MUTED)]
+    assert lines[0] == [("Searching Google", style.ACCENT), ("  1.4s", style.MUTED)]
     assert lines[1] == [("You: who won?", style.MUTED)]
 
 

@@ -98,6 +98,20 @@ def _mouse_click(x: int, y: int) -> None:
         _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous))
 
 
+def _settle(title_before: str, limit: float = 0.3) -> None:
+    """
+    Wait until the window in front changes title (the click opened or switched
+    something), or `limit` seconds pass, whichever is first. Most windows
+    retitle within 0.3 s; a click that changes nothing still waits the full
+    limit, so this is never slower than the fixed 0.3 s pause it replaced.
+    """
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        time.sleep(0.02)
+        if front_window_title() != title_before:
+            return
+
+
 # --- showing typing and key presses ------------------------------------------------
 def focus_point(box: tuple[int, int, int, int]) -> tuple[int, int]:
     """
@@ -125,7 +139,10 @@ def show_at_focus(label: str) -> None:
         return
     if box[2] - box[0] < 2 or box[3] - box[1] < 2:
         return  # nothing visible has the focus (e.g. the desktop)
-    pointer.point(*focus_point(box), label).wait(1.0)
+    # Not waited on: the keys go in while the cursor flies there. The focus
+    # decides where typing lands, not the cursor picture, so waiting for it to
+    # land only added about 0.34 s to every type_text and press_keys.
+    pointer.point(*focus_point(box), label)
 
 
 # --- the tool ----------------------------------------------------------------------
@@ -150,7 +167,7 @@ def click(target: str, confirmed: bool = False) -> str:
     if how is None:
         _mouse_click(found.x, found.y)
         how = "clicked (with the mouse)"
-    time.sleep(0.3)  # most windows retitle or open within this, so the report below is current
+    _settle(front_window_title())  # so the report below names the window the click led to
     print(f"[click] {target!r} -> {how} {found.description} in {time.monotonic() - started:.1f}s")
     return f"Done: {how} {found.description}. Window in front now: '{front_window_title()}'."
 

@@ -68,7 +68,7 @@ Settings live in `.env`; only the key and your name are required. To change them
 | `OPENCODE_GO_API_KEY` | required | Key for the model provider |
 | `JARVIS_OWNER_NAME` | required | Your first name; Jarvis calls you by it |
 | `OPENCODE_GO_BASE_URL` | OpenCode Go | Any OpenAI-compatible endpoint |
-| `JARVIS_MODEL` | `deepseek-v4.1-flash-fast` | The model that plans and calls tools |
+| `JARVIS_MODEL` | `muse-ember-1.1-free` | The model that plans and calls tools |
 | `JARVIS_TTS_VOICE` | `bm_george` | Kokoro voice (`bm_daniel`, `bf_emma`, ...) |
 | `JARVIS_WHISPER_DEVICE`, `JARVIS_TTS_DEVICE` | `cuda` | `cpu` without an NVIDIA GPU |
 | `JARVIS_MIC_DEVICE` | system default | Part of a microphone's name |

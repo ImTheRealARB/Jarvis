@@ -88,8 +88,10 @@ def test_image_to_screen_on_two_monitors():
 
 
 # --- the cursor's flight -----------------------------------------------------------
-def test_ease_starts_and_ends_still():
-    assert pointer.ease(0) == 0 and pointer.ease(1) == 1 and pointer.ease(0.5) == 0.5
+def test_ease_leaves_fast_and_lands_gently():
+    assert pointer.ease(0) == 0 and pointer.ease(1) == 1
+    assert pointer.ease(0.5) > 0.8  # most of the way there by half time: no hesitation at the start
+    assert 1 - pointer.ease(0.95) < 0.001  # nearly still for the last few frames: a soft landing
     values = [pointer.ease(i / 20) for i in range(21)]
     assert values == sorted(values)  # never goes backwards
 
@@ -105,8 +107,8 @@ def test_curve_starts_and_ends_on_target_and_bows_upward():
 
 
 def test_flight_time_grows_with_distance_but_stays_short():
-    assert pointer.flight_seconds((0, 0), (10, 0)) == pytest.approx(0.251)
-    assert pointer.flight_seconds((0, 0), (3840, 1080)) == 0.45
+    assert pointer.flight_seconds((0, 0), (10, 0)) == pytest.approx(0.1208, abs=1e-4)
+    assert pointer.flight_seconds((0, 0), (3840, 1080)) == 0.25
 
 
 def test_label_flips_near_the_monitor_edges():

@@ -68,14 +68,22 @@ LINGER_SECONDS = 1.0  # stays this long after Jarvis finishes answering
 
 # --- the maths (pure, tested in tests/test_pointing.py) --------------------
 def ease(t: float) -> float:
-    """Ease in and out (cubic): slow start, fast middle, gentle landing. 0 -> 0, 1 -> 1."""
+    """
+    Ease out (cubic): leaves at full speed, slows into a gentle landing. 0 -> 0, 1 -> 1.
+    Not ease-in-out: that spends its first third barely moving, so the cursor
+    seems to hesitate before every action. Starting fast reads as responsive.
+    """
     t = min(1.0, max(0.0, t))
-    return 4 * t * t * t if t < 0.5 else 1 - (-2 * t + 2) ** 3 / 2
+    return 1 - (1 - t) ** 3
 
 
 def flight_seconds(start: tuple[float, float], end: tuple[float, float]) -> float:
-    """0.25 s for a short hop, up to 0.45 s across both monitors, so the eye can follow."""
-    return min(0.45, 0.25 + math.dist(start, end) / 10000)
+    """
+    0.12 s for a short hop, up to 0.25 s across both monitors: still easy to
+    follow, but short enough that a click waiting on it feels immediate.
+    (Was 0.25 to 0.45 s, about 0.15 s more per click; measured 2026-12-16.)
+    """
+    return min(0.25, 0.12 + math.dist(start, end) / 12000)
 
 
 def curve(start: tuple[float, float], end: tuple[float, float], t: float) -> tuple[float, float]:

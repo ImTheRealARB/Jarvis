@@ -141,6 +141,8 @@ def find_by_sight(target: str) -> tuple[int, int] | None:
         # counts against this cap: 100 once left no room for the answer.
         max_tokens=1000,
         extra_headers={"x-opencode-session": _SESSION},
+        # Same reasoning level as the brain, so the thinking stays short.
+        **({"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}),
         messages=[{
             "role": "user",
             "content": [

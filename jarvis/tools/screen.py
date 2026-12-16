@@ -166,9 +166,13 @@ def look_at_screen(question: str, all_monitors: bool = False) -> str:
     started = time.monotonic()
     title = front_window_title()
     image = _screenshot_jpeg(all_monitors)
+    # Same reasoning level as the brain: left unset, Muse Ember thought through
+    # its whole 500-token budget and returned no answer (measured 2026-12-16).
+    extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
     reply = _client.chat.completions.create(
         model=config.VISION_MODEL,
         extra_headers={"x-opencode-session": _SESSION},
+        **extra,
         max_tokens=500,
         messages=[
             {
