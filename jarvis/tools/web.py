@@ -9,9 +9,12 @@ import re
 import threading
 
 import requests
-from bs4 import BeautifulSoup
 
 from jarvis.tools.schema import tool
+
+# The HTML parser (BeautifulSoup and its helpers, ~200 ms) is imported in
+# read_webpage, not at startup; main.py preloads it right after "ready".
+PRELOAD = ("bs4",)
 
 _HEADERS = {
     "User-Agent": (
@@ -53,6 +56,8 @@ def read_webpage(url: str) -> str:
                 break
         encoding = response.encoding or "utf-8"
         raw_html = b"".join(chunks).decode(encoding, errors="replace")
+
+    from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(raw_html, "lxml")
     for junk in soup(["script", "style", "noscript", "nav", "footer", "header", "aside", "form", "svg"]):

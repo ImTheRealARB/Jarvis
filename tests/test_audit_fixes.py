@@ -113,16 +113,19 @@ def test_l9_kill_tree_survives_access_denied(monkeypatch, module):
 
 # --- H5: Whisper loads from the local cache, downloading only if missing ----
 def test_h5_whisper_loads_offline_first(monkeypatch):
-    listener = pytest.importorskip("jarvis.voice.listener")
+    faster_whisper = pytest.importorskip("faster_whisper")
+    from jarvis.voice import whisper
     calls = []
-    monkeypatch.setattr(listener, "WhisperModel", lambda *a, **k: calls.append(k) or "model")
-    assert listener._load_whisper() == "model"
+    monkeypatch.setattr(faster_whisper, "WhisperModel", lambda *a, **k: calls.append(k) or "model")
+    assert whisper.load() == "model"
     assert calls == [calls[0]] and calls[0]["local_files_only"] is True
 
 
 def test_h5_whisper_downloads_once_when_not_cached(monkeypatch):
-    listener = pytest.importorskip("jarvis.voice.listener")
+    faster_whisper = pytest.importorskip("faster_whisper")
     from huggingface_hub.errors import LocalEntryNotFoundError
+
+    from jarvis.voice import whisper
 
     calls = []
 
@@ -132,8 +135,8 @@ def test_h5_whisper_downloads_once_when_not_cached(monkeypatch):
             raise LocalEntryNotFoundError("not cached")
         return "model"
 
-    monkeypatch.setattr(listener, "WhisperModel", fake)
-    assert listener._load_whisper() == "model"
+    monkeypatch.setattr(faster_whisper, "WhisperModel", fake)
+    assert whisper.load() == "model"
     assert [c.get("local_files_only", False) for c in calls] == [True, False]
 
 
@@ -247,15 +250,15 @@ def test_m2_stop_while_waiting_for_the_model(monkeypatch):
         def close(self):
             closed.set()
 
-    def slow_create(**_):
+    def slow_stream(session, **_):
         time.sleep(1.0)  # a server that takes its time to answer
         return SlowStream()
 
-    monkeypatch.setattr(brain._client.chat.completions, "create", slow_create)
+    monkeypatch.setattr(brain.llm, "stream", slow_stream)
     threading.Timer(0.2, stop.stop_everything).start()
     try:
         started = time.monotonic()
-        assert brain._open_stream(model="m", messages=[], stream=True) is None
+        assert brain._open_stream("s", model="m", messages=[]) is None
         assert time.monotonic() - started < 0.6  # gave up at Stop, not at the answer
         assert closed.wait(3), "the abandoned request was never closed"
     finally:
@@ -265,12 +268,12 @@ def test_m2_stop_while_waiting_for_the_model(monkeypatch):
 def test_m2_errors_from_the_model_still_raise(monkeypatch):
     from jarvis import brain
 
-    def fails(**_):
+    def fails(session, **_):
         raise ConnectionError("no internet")
 
-    monkeypatch.setattr(brain._client.chat.completions, "create", fails)
+    monkeypatch.setattr(brain.llm, "stream", fails)
     with pytest.raises(ConnectionError):
-        brain._open_stream(model="m", messages=[], stream=True)
+        brain._open_stream("s", model="m", messages=[])
 
 
 # --- M6: a browser script that timed out is not run a second time -----------

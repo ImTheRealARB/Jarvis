@@ -23,8 +23,7 @@ from datetime import datetime
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-from jarvis import config, narrate, stop
-from jarvis.llm import client as _client
+from jarvis import config, llm, narrate, stop
 from jarvis.tools import load_tools
 from jarvis.tools.screen import forget_press_capture, front_window_title
 from jarvis.voice import jarvis_cursor, takeover
@@ -384,14 +383,14 @@ def _split_sentences(buffer: str) -> tuple[list[str], str]:
     return sentences, buffer[start:]
 
 
-def _open_stream(**request):
+def _open_stream(session: str, **request):
     """
     Send the request and wait for the model to START answering, but give up
     at once if Stop is pressed meanwhile. Returns the stream, or None on Stop.
 
-    Why a thread: create() blocks until the server sends its first bytes
+    Why a thread: llm.stream() blocks until the server sends its first bytes
     (1.4 to 2.3 s normally, minutes on a stalled network, with retries), and
-    a blocked call cannot check the Stop flag. So create() runs in a helper
+    a blocked call cannot check the Stop flag. So the call runs in a helper
     thread while this one checks Stop every 50 ms, the same way tools run.
     A request given up on is closed as soon as it does connect, so it never
     holds a connection open or gets read by anyone.
@@ -402,7 +401,7 @@ def _open_stream(**request):
 
     def connect() -> None:
         try:
-            box["stream"] = _client.chat.completions.create(**request)
+            box["stream"] = llm.stream(session, **request)
         except BaseException as e:  # handed back to the caller below
             box["error"] = e
         connected.set()
@@ -438,13 +437,10 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> 
     extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
     started = time.monotonic()
     stream = _open_stream(
+        session_id,  # same id per conversation = cheaper prompt caching
         model=config.JARVIS_MODEL,
         messages=messages,
         tools=tools,
-        stream=True,
-        # OpenCode Go REJECTS requests without this header (we tested:
-        # "MissingSessionID"). Same id per conversation = cheaper caching.
-        extra_headers={"x-opencode-session": session_id},
         **extra,
     )
     if stream is None:
@@ -461,28 +457,29 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> 
                 # Hang up on the model mid-reply. Returning None (not a half-
                 # written message) keeps the conversation valid for next time.
                 return None
-            if not chunk.choices:
+            if not chunk.get("choices"):
                 continue
-            delta = chunk.choices[0].delta
-            if first_token is None and (delta.content or delta.tool_calls):
+            delta = chunk["choices"][0].get("delta") or {}
+            content, tool_calls = delta.get("content"), delta.get("tool_calls")
+            if first_token is None and (content or tool_calls):
                 first_token = time.monotonic() - started
             # DeepSeek "thinks" first. Its thinking must be sent back with the
             # tool results, or the API complains, so we keep it.
-            reasoning += (delta.model_extra or {}).get("reasoning_content") or ""
+            reasoning += delta.get("reasoning_content") or ""
             # Flush any spoken preamble as soon as the first tool-call chunk arrives
             # so the user hears "On it." while tool arguments are still streaming.
-            if delta.tool_calls and on_sentence and pending.strip():
+            if tool_calls and on_sentence and pending.strip():
                 on_sentence(pending.strip())
                 pending = ""
-            for piece in delta.tool_calls or []:
-                call = calls.setdefault(piece.index, {"id": "", "name": "", "arguments": ""})
-                call["id"] = piece.id or call["id"]
-                if piece.function:
-                    call["name"] += piece.function.name or ""
-                    call["arguments"] += piece.function.arguments or ""
-            if delta.content:
-                text += delta.content
-                pending += delta.content
+            for piece in tool_calls or []:
+                call = calls.setdefault(piece.get("index", 0), {"id": "", "name": "", "arguments": ""})
+                call["id"] = piece.get("id") or call["id"]
+                function = piece.get("function") or {}
+                call["name"] += function.get("name") or ""
+                call["arguments"] += function.get("arguments") or ""
+            if content:
+                text += content
+                pending += content
                 done, pending = _split_sentences(pending)
                 if on_sentence:
                     for sentence in done:
@@ -675,13 +672,13 @@ def warm_up() -> None:
         started = time.monotonic()
         extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
         try:
-            _client.chat.completions.create(
+            llm.complete(
+                "warm-up",
                 model=config.JARVIS_MODEL,
                 # The same reply rules real requests use, so the warmed prompt cache matches.
                 messages=[_system_message(config.VOICE_REPLIES), {"role": "user", "content": "OK"}],
                 tools=TOOLS,
                 max_tokens=4,
-                extra_headers={"x-opencode-session": "warm-up"},
                 **extra,
             )
             print(f"[timing] brain warm-up {time.monotonic() - started:.1f}s")

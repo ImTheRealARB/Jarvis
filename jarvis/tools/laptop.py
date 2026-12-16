@@ -9,13 +9,17 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-import comtypes
 import psutil
-import screen_brightness_control as sbc
 from PIL import ImageGrab
-from pycaw.pycaw import AudioUtilities
 
 from jarvis.tools.schema import tool
+
+# The volume (pycaw, comtypes) and brightness (screen_brightness_control)
+# libraries are imported inside the functions that use them: together they
+# cost ~350 ms of every start for commands you may not give for hours.
+# main.py imports them in the background right after "ready" (PRELOAD), so
+# even the first volume or brightness command doesn't wait for them.
+PRELOAD = ("comtypes", "pycaw.pycaw", "screen_brightness_control")
 
 _MEDIA_KEYS = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2}
 _KEYUP = 0x0002
@@ -26,6 +30,9 @@ _user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
 
 
 def _endpoint():
+    import comtypes
+    from pycaw.pycaw import AudioUtilities
+
     comtypes.CoInitialize()
     speakers = AudioUtilities.GetSpeakers()
     return speakers, speakers.EndpointVolume
@@ -87,6 +94,8 @@ def media(action: str) -> str:
 
 
 def set_brightness(level: int | None = None, change: int | None = None) -> str:
+    import screen_brightness_control as sbc
+
     current = sbc.get_brightness(display=0)[0]
     if level is None and change is not None:
         level = current + change

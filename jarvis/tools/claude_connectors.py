@@ -2,9 +2,23 @@
 claude_connectors.py: Jarvis asks Claude Code to use your connectors
 (Gmail, Google Calendar, Google Drive) and reads the answer back.
 
-Keeps ONE warm hidden Claude Code process running in stream-json mode,
-restarts after 15 requests, kills its process tree cleanly on Stop/timeout,
-and restarts once automatically if stdin hits a broken pipe.
+Keeps ONE hidden Claude Code process in stream-json mode, started on the
+first account question and closed after 10 idle minutes; restarts after 15
+requests, kills its process tree cleanly on Stop/timeout, and restarts once
+automatically if stdin hits a broken pipe.
+
+Why it is kept SLIM (measured 2026-12-16): a plain `claude -p` loads every
+tool server and plugin the owner has installed for his own coding: 41
+servers, 771 tool descriptions, 11 processes and 2.5 GB of memory (one
+trading server alone held 1.4 GB). The model reads all 771 tool
+descriptions on every request, so the "ready" warm-up alone cost $0.63 of
+his Claude plan, and each real question about as much. With only the three
+Google connectors: 55 tools, 3 processes, 600 MB, and $0.016 a question.
+Claude Code cannot be told "only these servers" for claude.ai connectors
+(allow-lists drop them too), so the others are DENIED by name. Their names
+are learned: each session reports which servers it loaded, and any that
+are not Gmail, Calendar or Drive go into data/claude_skip.json, so they
+are skipped from the next start on (see _learn_skips).
 """
 
 import json
@@ -54,6 +68,45 @@ _INSTRUCTIONS = (
 
 _TIMEOUT_SECONDS = 120
 _RESTART_AFTER = 15
+# The hidden process holds ~600 MB while it waits. Account questions come a
+# few times a day, so it is closed after this long without one and started
+# again (~4-20 s, inside a tool that already takes 20-40 s) when needed.
+_IDLE_CLOSE_SECONDS = 600
+
+# The only tool servers the hidden Claude Code needs (see the module doc).
+_WANTED_SERVERS = {"claude.ai Gmail", "claude.ai Google Calendar", "claude.ai Google Drive"}
+_SKIP_FILE = config.DATA_DIR / "claude_skip.json"
+
+
+def _skipped_servers() -> list[str]:
+    """Server names learned earlier that the hidden process must not load."""
+    try:
+        return json.loads(_SKIP_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+
+
+def _slim_settings() -> str:
+    """Extra Claude Code settings for the hidden process: no hooks, no other servers."""
+    return json.dumps({
+        "disableAllHooks": True,  # the owner's coding hooks have no business here
+        "deniedMcpServers": [{"serverName": name} for name in _skipped_servers()],
+    })
+
+
+def _learn_skips(loaded: list[str]) -> bool:
+    """
+    Add any loaded server Jarvis does not need to data/claude_skip.json.
+    Returns True when something new was added (the session should restart).
+    """
+    known = set(_skipped_servers())
+    extra = sorted(set(loaded) - _WANTED_SERVERS - known)
+    if not extra:
+        return False
+    _SKIP_FILE.write_text(json.dumps(sorted(known | set(extra)), indent=1), encoding="utf-8")
+    print(f"[claude] the hidden Claude Code loaded {len(extra)} tool servers Jarvis doesn't use; "
+          f"skipping them from the next start: {', '.join(extra)}")
+    return True
 
 
 def _kill_tree(pid: int) -> None:
@@ -98,6 +151,7 @@ class _ClaudeSession:
         self._requests = 0
         self._errlog = None  # the open data/claude.log while a process runs
         self._err_start = 0
+        self._idle_timer: threading.Timer | None = None
 
     def _start(self) -> None:
         env = dict(os.environ)
@@ -115,6 +169,7 @@ class _ClaudeSession:
                 "--disallowedTools", ",".join(_BLOCKED),
                 "--append-system-prompt", _INSTRUCTIONS,
                 "--no-session-persistence",
+                "--settings", _slim_settings(),
             ],
             cwd=config.DATA_DIR,
             env=env,
@@ -155,61 +210,74 @@ class _ClaudeSession:
             self._process.stdin.write(payload)
             self._process.stdin.flush()
 
+    def _close_if_idle(self) -> None:
+        """Called by the idle timer: close the process unless a request is running."""
+        if self._lock.acquire(blocking=False):
+            try:
+                if self._process is not None:
+                    print(f"[claude] connector session closed after {_IDLE_CLOSE_SECONDS // 60} idle minutes")
+                    self._stop()
+            finally:
+                self._lock.release()
+
     def ask(self, text: str) -> str:
         with self._lock:
-            if self._process is None or self._process.poll() is not None or self._requests >= _RESTART_AFTER:
-                self._stop()
-                self._start()
-            self._requests += 1
-            now = datetime.now(ZoneInfo(config.TIMEZONE)).strftime("%A %d %B %Y, %I:%M %p")
-            message = {"type": "user", "message": {"role": "user", "content": f"(Now: {now}, {config.TIMEZONE}.) {text}"}}
-            self._send(json.dumps(message) + "\n")
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+            try:
+                return self._ask(text)
+            finally:
+                self._idle_timer = threading.Timer(_IDLE_CLOSE_SECONDS, self._close_if_idle)
+                self._idle_timer.daemon = True
+                self._idle_timer.start()
 
-            deadline = time.monotonic() + _TIMEOUT_SECONDS
-            while True:
-                if stop.requested():
-                    # Kill the hung request immediately so _lock is freed and stale
-                    # output never leaks into the next question.
-                    self._stop()
-                    return "Stopped by the user."
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    self._stop()
-                    raise TimeoutError(f"Claude Code gave no answer in {_TIMEOUT_SECONDS} s")
-                try:
-                    event = self._events.get(timeout=min(0.2, remaining))
-                except queue.Empty:
-                    continue
-                if event is None:
-                    self._stop()
-                    why = _tail(_ERR_LOG, self._err_start)
-                    raise RuntimeError(
-                        "the Claude Code process ended unexpectedly"
-                        + (f": {why}" if why else " (no error output; see data/claude.log)")
-                    )
-                if event.get("type") == "assistant":
-                    for part in event["message"].get("content", []):
-                        if part.get("type") == "tool_use":
-                            print(f"[claude] connector tool: {part['name']}")
-                if event.get("type") == "result":
-                    if event.get("is_error"):
-                        raise RuntimeError(f"Claude Code error: {event.get('result')}")
-                    return event.get("result") or ""
+    def _ask(self, text: str) -> str:
+        # The caller (ask) holds self._lock.
+        if self._process is None or self._process.poll() is not None or self._requests >= _RESTART_AFTER:
+            self._stop()
+            self._start()
+        self._requests += 1
+        now = datetime.now(ZoneInfo(config.TIMEZONE)).strftime("%A %d %B %Y, %I:%M %p")
+        message = {"type": "user", "message": {"role": "user", "content": f"(Now: {now}, {config.TIMEZONE}.) {text}"}}
+        self._send(json.dumps(message) + "\n")
+
+        deadline = time.monotonic() + _TIMEOUT_SECONDS
+        while True:
+            if stop.requested():
+                # Kill the hung request immediately so _lock is freed and stale
+                # output never leaks into the next question.
+                self._stop()
+                return "Stopped by the user."
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._stop()
+                raise TimeoutError(f"Claude Code gave no answer in {_TIMEOUT_SECONDS} s")
+            try:
+                event = self._events.get(timeout=min(0.2, remaining))
+            except queue.Empty:
+                continue
+            if event is None:
+                self._stop()
+                why = _tail(_ERR_LOG, self._err_start)
+                raise RuntimeError(
+                    "the Claude Code process ended unexpectedly"
+                    + (f": {why}" if why else " (no error output; see data/claude.log)")
+                )
+            if event.get("type") == "system" and event.get("subtype") == "init":
+                loaded = [server["name"] for server in event.get("mcp_servers", [])]
+                if _learn_skips(loaded):
+                    self._requests = _RESTART_AFTER  # restart slim before the next question
+            if event.get("type") == "assistant":
+                for part in event["message"].get("content", []):
+                    if part.get("type") == "tool_use":
+                        print(f"[claude] connector tool: {part['name']}")
+            if event.get("type") == "result":
+                if event.get("is_error"):
+                    raise RuntimeError(f"Claude Code error: {event.get('result')}")
+                return event.get("result") or ""
 
 
 _session = _ClaudeSession()
-
-
-def warm_up() -> None:
-    """Start the process in the background at launch, so the first real request skips boot."""
-
-    def run():
-        try:
-            _session.ask("Reply with just: ready")
-        except Exception as e:
-            print(f"[claude] warm-up failed: {e}")
-
-    threading.Thread(target=run, daemon=True, name="claude-warmup").start()
 
 
 def ask_my_accounts(request: str) -> str:

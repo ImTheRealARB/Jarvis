@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from _ctypes import COMError
 
 from jarvis import config, narrate, stop
-from jarvis.llm import client as _client
+from jarvis import llm
 from jarvis.tools import pointing, uia
 from jarvis.tools.schema import tool
 from jarvis.voice import pointer
@@ -274,14 +274,14 @@ def _plan(goal: str, history: list[str], window: uia.Window | None) -> Step:
         "or coordinates. If they clicked somewhere else, give the right next step from the screen as it is now."
     )
     extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
-    reply = _client.chat.completions.create(
+    reply = llm.complete(
+        _SESSION,
         model=config.JARVIS_MODEL,
         max_tokens=600,  # room for any thinking before the short JSON
         messages=[{"role": "user", "content": prompt}],
-        extra_headers={"x-opencode-session": _SESSION},
         **extra,
     )
-    return parse_step(reply.choices[0].message.content or "", count)
+    return parse_step(reply, count)
 
 
 def _locate(step: Step, window: uia.Window | None) -> Target | None:

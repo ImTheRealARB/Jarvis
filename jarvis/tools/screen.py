@@ -32,7 +32,7 @@ import uuid
 from PIL import Image, ImageGrab
 
 from jarvis import config
-from jarvis.llm import client as _client
+from jarvis import llm
 from jarvis.tools.schema import tool
 
 # OpenCode Go rejects requests without a session header; one id per run is fine.
@@ -169,9 +169,9 @@ def look_at_screen(question: str, all_monitors: bool = False) -> str:
     # Same reasoning level as the brain: left unset, Muse Ember thought through
     # its whole 500-token budget and returned no answer (measured 2026-12-16).
     extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
-    reply = _client.chat.completions.create(
+    answer = llm.complete(
+        _SESSION,
         model=config.VISION_MODEL,
-        extra_headers={"x-opencode-session": _SESSION},
         **extra,
         max_tokens=500,
         messages=[
@@ -192,7 +192,7 @@ def look_at_screen(question: str, all_monitors: bool = False) -> str:
             }
         ],
     )
-    answer = (reply.choices[0].message.content or "").strip()
+    answer = answer.strip()
     if not answer:  # fail loudly: an empty answer must not read as "nothing there"
         raise RuntimeError(f"the vision model ({config.VISION_MODEL}) returned no answer")
     print(f"[timing] look_at_screen {time.monotonic() - started:.1f}s")

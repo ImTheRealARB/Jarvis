@@ -74,7 +74,7 @@ Settings live in `.env`; only the key and your name are required. To change them
 | `OPENCODE_GO_API_KEY` | required | Key for the model provider |
 | `JARVIS_OWNER_NAME` | required | Your first name; Jarvis calls you by it |
 | `OPENCODE_GO_BASE_URL` | OpenCode Go | Any OpenAI-compatible endpoint |
-| `JARVIS_MODEL` | `muse-ember-1.1-free` | The model that plans and calls tools |
+| `JARVIS_MODEL` | `muse-ember-1.1` | The model that plans and calls tools |
 | `JARVIS_HOTKEY` | `right_alt` | Hold to talk |
 | `JARVIS_TYPE_HOTKEY` | `right_ctrl` | Tap to type |
 | `JARVIS_VOICE_REPLIES` | `false` | Speak replies out loud instead of showing text |
@@ -104,7 +104,7 @@ pip install --no-deps kokoro-onnx==0.6.1
 - **Spotify.** Create an app at developer.spotify.com with redirect URI `http://127.0.0.1:8888/callback`, put its ID and secret in `.env`, and say "play some jazz". You log in once in the browser.
 - **Laptop control.** Set `JARVIS_ALLOW_DESKTOP=true`. Needs the `agent-desktop` CLI (npm), OpenCode Browse (`browse.exe` in `~/.local/bin`, extension connected) and the `claude` CLI. Claude Code jobs may edit files but cannot run shell commands.
 - **Spreadsheets.** With laptop control and GridCraft installed, "build a DCF for..." writes a checked workbook to `Documents\Jarvis Sheets` (set `JARVIS_GRIDCRAFT_CLI` if GridCraft is elsewhere).
-- **Gmail, Calendar, Drive.** Set `JARVIS_CLAUDE_CONNECTORS=true`. A hidden Claude Code process uses the connectors linked to your Claude account. It can read, search and draft; sending, deleting and sharing are blocked.
+- **Gmail, Calendar, Drive.** Set `JARVIS_CLAUDE_CONNECTORS=true`. A hidden Claude Code process uses the connectors linked to your Claude account. It starts on your first account question and closes after 10 idle minutes, and it loads only the Gmail, Calendar and Drive connectors (your other Claude Code tools and plugins stay out, which keeps it light and cheap). It can read, search and draft; sending, deleting and sharing are blocked.
 
 </details>
 

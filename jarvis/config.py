@@ -39,7 +39,7 @@ def _optional(name: str) -> str | None:
 # --- The brain: DeepSeek through your OpenCode Go subscription -------------
 OPENCODE_GO_API_KEY = _required("OPENCODE_GO_API_KEY")
 # OpenCode Go speaks the same request format as OpenAI ("OpenAI-compatible"),
-# so we can use the official openai Python library and just point it here.
+# so jarvis/llm.py sends plain HTTP requests here.
 OPENCODE_GO_BASE_URL = os.getenv("OPENCODE_GO_BASE_URL", "https://opencode.ai/inference/go/v1")
 # Benchmarked 2026-12-08 on a real Jarvis request (tools included):
 #   claude-haiku-5-5 @low   0.81 s median   ($15/month allowance on Go)
@@ -60,10 +60,14 @@ OPENCODE_GO_BASE_URL = os.getenv("OPENCODE_GO_BASE_URL", "https://opencode.ai/in
 # Benchmarked 2026-12-16 on 6 real commands x 3 (scratchpad cheap_bench.py):
 #   muse-ember-1.1-free @minimal  18/18 right, first token 1.11 s median, free
 #   deepseek-v4.1-flash @minimal  18/18 right, first token 3.29 s median
-# So Muse Ember is the brain: free AND faster than plain Flash. As a free
-# model it may be rate-limited or withdrawn; then set
-# JARVIS_MODEL=deepseek-v4.1-flash in .env (cheap, slower).
-JARVIS_MODEL = os.getenv("JARVIS_MODEL", "muse-ember-1.1-free")
+# The free model was withdrawn the same afternoon (HTTP 410 "ModelDeprecated,
+# use muse-ember-1.1"). Re-benchmarked 2026-12-16, same 18 requests:
+#   muse-ember-1.1 @minimal        18/18, first token 1.00 s median, allowance 0.000105
+#   subq-savant-1.4-free @minimal  18/18, first token 2.56 s median, free
+#   deepseek-v4.1-flash @minimal   18/18, first token 2.70 s median, allowance 0.000414
+# So the paid Muse Ember is the brain: the fastest by 2.5x and a quarter of
+# Flash's cost. For zero allowance, set JARVIS_MODEL=subq-savant-1.4-free.
+JARVIS_MODEL = os.getenv("JARVIS_MODEL", "muse-ember-1.1")
 # How hard the model "thinks" before answering, sent with EVERY call to Go
 # (brain, control picker, screen reading). "minimal", because it is the
 # lowest level all the models here accept: Muse Ember rejects "none" (400
@@ -81,7 +85,8 @@ REASONING_EFFORT = os.getenv("JARVIS_REASONING_EFFORT", "minimal")
 # 3.5-3.9 s at "minimal" reasoning, read the clock and video titles right
 # and said so when it couldn't see something. Free wins; set
 # JARVIS_VISION_MODEL=claude-haiku-5-5 if you want ~1 s faster looks.
-VISION_MODEL = os.getenv("JARVIS_VISION_MODEL", "muse-ember-1.1-free")
+# The free version is gone (see JARVIS_MODEL); muse-ember-1.1 is the same model.
+VISION_MODEL = os.getenv("JARVIS_VISION_MODEL", "muse-ember-1.1")
 
 # --- Server: the shared secret the Alexa skill must send -------------------
 # Without it, anyone who finds your tunnel URL could talk to your Jarvis.

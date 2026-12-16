@@ -420,12 +420,23 @@ _py, _px = np.mgrid[0:_PATCH, 0:_PATCH].astype(np.float32) + 0.5
 _DX, _DY = _px - _PATCH / 2, _py - _PATCH / 2
 _DIST = np.hypot(_DX, _DY)
 _ANG = np.arctan2(_DY, _DX) % TAU  # 0 = 3 o'clock, clockwise on screen
+# The edge's ripples are sin(3a + phase) and sin(4a + phase). Written as
+# sin(k*a)*cos(phase) + cos(k*a)*sin(phase), the per-pixel sines and cosines
+# never change, so they are worked out once here instead of every frame.
+_SIN3, _COS3 = np.sin(3 * _ANG), np.cos(3 * _ANG)
+_SIN4, _COS4 = np.sin(4 * _ANG), np.cos(4 * _ANG)
+
+
+def _wrap(x: np.ndarray, period: float) -> np.ndarray:
+    """x % period, for arrays. Same result, but numpy's % on floats is ~20x
+    slower than this floor-based form (137 us against ~6 us on the orb's patch)."""
+    return x - period * np.floor(x / period)
 
 
 def _slots(angle: np.ndarray, radius: np.ndarray, turn: float, count: int, fill: float) -> np.ndarray:
     """How much of each pixel falls inside one of `count` equal slices of the circle, turned by `turn`."""
     slot = TAU / count
-    a = (angle - turn) % slot
+    a = _wrap(angle - turn, slot)
     span = slot * fill
     inside = np.minimum(a, span - a)
     outside = -np.minimum(a - span, slot - a)
@@ -478,12 +489,23 @@ class Orb:
         self.time += dt
 
 
+@functools.lru_cache(maxsize=8)
+def _shine(radius: float) -> np.ndarray:
+    """The glass highlight. It depends only on the orb's size, which is
+    still for most frames, so it is drawn once per size and kept."""
+    return np.exp(-(((_DX) / (radius * 0.55)) ** 2 + ((_DY + radius * 0.42) / (radius * 0.3)) ** 2)) * 0.28
+
+
 def paint_orb(orb: Orb, radius: float, look: np.ndarray, moving: bool = True) -> np.ndarray:
     """
     The orb as a _PATCH x _PATCH premultiplied RGBA image (float32, 0..1).
     radius: its size now (a spring); look: the eased ORB_LOOKS vector.
+
+    Colours are worked on "channel first" (3 x H x W) and only turned into
+    H x W x 4 at the end: numpy mixes long rows of one channel far faster
+    than rows of 3 (r, g, b) values. Measured 2.7 ms -> about 1 ms a frame.
     """
-    edge, inner = look[0:3], look[3:6]
+    edge, inner = look[0:3, None, None], look[3:6, None, None]  # (3, 1, 1): one value per channel
     opacity, dial_k, glow_k, glimmer = (float(v) for v in look[6:10])
     t, lv = orb.time, orb.level
 
@@ -491,24 +513,26 @@ def paint_orb(orb: Orb, radius: float, look: np.ndarray, moving: bool = True) ->
     # Few, broad lobes (three and four round the edge) read as a soft blob of
     # light; many narrow ones read as a gear.
     depth = (0.035 + 0.07 * lv) if moving else 0.0
-    wobble = (0.55 * np.sin(3 * _ANG + orb.ripple) + 0.45 * np.sin(4 * _ANG - 1.3 * orb.ripple + 1.1))
+    # = 0.55 sin(3a + p3) + 0.45 sin(4a + p4), with the pixel parts precomputed (see _SIN3).
+    p3, p4 = orb.ripple, -1.3 * orb.ripple + 1.1
+    wobble = (_SIN3 * (0.55 * math.cos(p3)) + _COS3 * (0.55 * math.sin(p3))
+              + _SIN4 * (0.45 * math.cos(p4)) + _COS4 * (0.45 * math.sin(p4)))
     r_edge = radius * (1 + depth * wobble + 0.06 * lv)
     inside = r_edge - _DIST                                   # px inside the edge (negative outside)
     cover = np.clip(inside / 2.4 + 0.5, 0.0, 1.0)             # a soft, slightly frosted edge
 
     # Body: deep in the middle, bright towards the rim, like light in a glass bead.
     depth01 = np.clip(_DIST / np.maximum(r_edge, 1.0), 0.0, 1.0) ** 1.6
-    rgb = inner + (edge - inner) * depth01[..., None]
+    rgb = inner + (edge - inner) * depth01                    # (3, H, W)
     rim = np.exp(-((inside - 1.5) / 2.4) ** 2) * 0.35
-    shine = np.exp(-(((_DX) / (radius * 0.55)) ** 2 + ((_DY + radius * 0.42) / (radius * 0.3)) ** 2)) * 0.28
-    rgb = rgb + (1 - rgb) * (rim + shine)[..., None]
+    rgb = rgb + (1 - rgb) * (rim + _shine(radius))
 
     # The glimmer: a band of light that runs round just inside the rim.
     if glimmer > 0.01:
         sweep = orb.time * 2.2
-        gap = np.abs(((_ANG - sweep) + math.pi) % TAU - math.pi)
+        gap = np.abs(_wrap((_ANG - sweep) + math.pi, TAU) - math.pi)
         streak = np.exp(-(gap / 0.45) ** 2) * np.exp(-((inside - 3.0) / 2.6) ** 2) * 0.55 * glimmer
-        rgb = rgb + (1 - rgb) * streak[..., None]
+        rgb = rgb + (1 - rgb) * streak
 
     # Jarvis's dial: five arcs round a lit core, in deep navy, turning slowly.
     arc_r, arc_w = radius * 0.44, max(1.4, radius * 0.11)
@@ -517,21 +541,19 @@ def paint_orb(orb: Orb, radius: float, look: np.ndarray, moving: bool = True) ->
     core_r = radius * 0.13 * (1 + 0.25 * lv)
     core = np.clip(core_r + 0.5 - _DIST, 0.0, 1.0)
     dial = np.maximum(arcs, core) * dial_k * 0.75  # sunk into the light, not stamped on it
-    rgb = rgb + (_NAVY - rgb) * dial[..., None]
+    rgb = rgb + (_NAVY[:, None, None] - rgb) * dial
 
     alpha = cover * opacity
-    out = np.zeros((_PATCH, _PATCH, 4), np.float32)
+    out_rgb = rgb * alpha
+    out_a = alpha
 
     # The bloom: cyan light spilling round the orb, stronger with your voice or Jarvis's work.
     breath = 0.5 + 0.5 * math.sin(t * TAU / 1.6) if moving else 0.5
     glow = glow_k * (0.75 + 0.25 * breath) * (0.6 + 0.4 * lv)
     if glow > 0.01:
         halo = np.exp(-((_DIST - r_edge) / (5.0 + radius * 0.25)) ** 2) * (_DIST > r_edge - 1.5) * 0.5 * glow
-        out[..., :3] = edge * halo[..., None]
-        out[..., 3] = halo
-
-    out[..., :3] = rgb * alpha[..., None] + out[..., :3] * (1 - alpha[..., None])
-    out[..., 3] = alpha + out[..., 3] * (1 - alpha)
+        out_rgb = out_rgb + edge * halo * (1 - alpha)
+        out_a = alpha + halo * (1 - alpha)
 
     # Sparkles: three points of light near the rim that twinkle in turn.
     if glimmer > 0.01 and moving:
@@ -541,8 +563,12 @@ def paint_orb(orb: Orb, radius: float, look: np.ndarray, moving: bool = True) ->
             twinkle = max(0.0, math.sin(t * 2.6 + i * 2.1)) ** 6 * glimmer
             if twinkle > 0.01:
                 spot = np.exp(-(((_DX - sx) ** 2 + (_DY - sy) ** 2) / 1.6)) * twinkle
-                out[..., :3] = np.minimum(out[..., :3] + spot[..., None] * 0.95, 1.0)
-                out[..., 3] = np.minimum(out[..., 3] + spot * 0.95, 1.0)
+                out_rgb = np.minimum(out_rgb + spot * 0.95, 1.0)
+                out_a = np.minimum(out_a + spot * 0.95, 1.0)
+
+    out = np.empty((_PATCH, _PATCH, 4), np.float32)
+    out[..., :3] = out_rgb.transpose(1, 2, 0)  # back to H x W x channel for the compositor
+    out[..., 3] = out_a
     return out
 
 
@@ -699,9 +725,13 @@ class _Renderer:
         self._base: np.ndarray | None = None
         self.backdrop: np.ndarray | None = None  # frosted screen behind the window (H x W x 3, 0..1)
         self.backdrop_version = 0
+        # Every frame is built in this one buffer. A fresh 548 KB array per
+        # frame (60 a second) made Windows hand over new memory pages each time.
+        self._out = np.empty((_CH, _CW, 4), np.uint8)
 
     def frame(self, orb_patch: np.ndarray, look: Look) -> np.ndarray:
-        """One frame: H x W x 4 uint8, premultiplied BGRA."""
+        """One frame: H x W x 4 uint8, premultiplied BGRA. The array is reused
+        by the next call, so show or copy it before asking for another."""
         card_key = look.card.key() if look.card else None
         old_key = look.old_card.key() if look.old_card else None
         live = (look.card.timer, look.card.caret, look.caret_on) if look.card else None
@@ -714,7 +744,8 @@ class _Renderer:
                 self._pill(canvas, look, pill_alpha)
             self._base = (np.clip(canvas[..., [2, 1, 0, 3]], 0, 1) * 255 + 0.5).astype(np.uint8)
             self._base_key = key
-        out = self._base.copy()
+        out = self._out
+        np.copyto(out, self._base)
         # The orb goes on top of the pill, on its own small patch of the frame only.
         x0, y0 = int(_ORB_CX - _PATCH / 2), int(_ORB_CY - _PATCH / 2)
         view = out[y0:y0 + _PATCH, x0:x0 + _PATCH]
@@ -1015,8 +1046,8 @@ class _LayeredSurface:
 
     def show(self, frame: np.ndarray, x: int, y: int) -> None:
         """Put `frame` (H x W x 4 premultiplied BGRA, uint8) on screen with its top-left at (x, y)."""
-        data = frame.tobytes()
-        ctypes.memmove(self._out.bits, data, len(data))
+        frame = np.ascontiguousarray(frame)  # (already is; this only guards the raw copy below)
+        ctypes.memmove(self._out.bits, frame.ctypes.data, frame.nbytes)  # straight into the window's bitmap
         blend = _BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER, use the pixels' own alpha
         if not _u32.UpdateLayeredWindow(self.hwnd, self._screen_dc, ctypes.byref(wintypes.POINT(x, y)),
                                         ctypes.byref(wintypes.SIZE(_CW, _CH)), self._out.dc,

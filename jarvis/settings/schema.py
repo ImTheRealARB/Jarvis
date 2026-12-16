@@ -68,7 +68,7 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_FOLLOW_UP_SECONDS", "Follow-up window (seconds)", "Activation", "number", "4",
             minimum=1, maximum=30),
     Setting("JARVIS_END_SILENCE", "Pause that ends a sentence (seconds)", "Activation", "number", "0.65",
-            "For the pill, the wake word and follow-ups.", minimum=0.3, maximum=3),
+            "After clicking the orb, the wake word and follow-ups.", minimum=0.3, maximum=3),
     Setting("JARVIS_WAKE_WEBHOOK", "Wake webhook URL", "Activation", hint="Called each time Jarvis starts listening."),
     # --- Voice
     Setting("JARVIS_TTS_VOICE", "Voice", "Voice", "choice", "bm_george", choices=VOICE_CHOICES),
@@ -86,11 +86,11 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_WHISPER_DEVICE", "Speech recognition runs on", "Hearing", "choice", "cuda",
             "cpu with base.en is lightest on battery.", ["cuda", "cpu"]),
     # --- Brain
-    Setting("JARVIS_MODEL", "Model", "Brain", default="muse-ember-1.1-free"),
+    Setting("JARVIS_MODEL", "Model", "Brain", default="muse-ember-1.1"),
     Setting("JARVIS_REASONING_EFFORT", "Thinking before answering", "Brain", "choice", "minimal",
             "minimal is fastest (Muse Ember rejects none); raise it if tools are chosen badly.",
             ["minimal", "none", "low", "medium", "high"]),
-    Setting("JARVIS_VISION_MODEL", "Screen-reading model", "Brain", default="muse-ember-1.1-free"),
+    Setting("JARVIS_VISION_MODEL", "Screen-reading model", "Brain", default="muse-ember-1.1"),
     Setting("OPENCODE_GO_BASE_URL", "Model endpoint", "Brain", default="https://opencode.ai/inference/go/v1",
             hint="Any OpenAI-compatible endpoint."),
     # --- Cursor

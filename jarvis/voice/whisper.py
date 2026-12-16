@@ -1,0 +1,100 @@
+"""
+whisper.py: loads the speech-to-text model (Whisper, through faster-whisper).
+
+Why its own file: main.py starts this load in a background thread at the
+very start, BEFORE it imports the brain and the tools. Loading the model is
+mostly C++ code reading ~480 MB from disk onto the GPU, which runs while
+Python imports everything else, so the ~2.5 s it takes stops adding to the
+start. listener.py could not host it: importing listener imports the brain,
+the very thing this load should run alongside.
+
+    start_loading()  main.py, at once; returns immediately
+    get()            Listener, when it needs the model; waits if still loading
+"""
+
+import threading
+import time
+
+from jarvis import config
+
+_loaded: dict = {}  # "model" or "error", set by the loading thread
+_done = threading.Event()
+_started = False
+_start_lock = threading.Lock()
+
+
+def load():
+    """
+    Load the model from the local cache, without the internet.
+
+    By default faster-whisper asks Hugging Face on EVERY start whether the
+    model changed. At login the network is often not up yet, and one failed
+    check once crashed Jarvis at startup. `local_files_only=True` reads the
+    copy already on disk (and loads about twice as fast). Only when the model
+    has never been downloaded (a fresh install) do we fetch it, once, and say
+    so; after that every start is offline.
+    """
+    if config.WHISPER_DEVICE == "cuda":
+        # Whisper on the GPU needs NVIDIA's CUDA libraries; see jarvis/gpu.py.
+        from jarvis.gpu import add_cuda_dlls
+
+        add_cuda_dlls()
+    from faster_whisper import WhisperModel
+
+    compute = "float16" if config.WHISPER_DEVICE == "cuda" else "int8"
+    try:
+        return WhisperModel(
+            config.WHISPER_MODEL, device=config.WHISPER_DEVICE, compute_type=compute, local_files_only=True,
+        )
+    except FileNotFoundError:
+        # huggingface_hub's LocalEntryNotFoundError is a FileNotFoundError:
+        # the model is not cached yet. Download it this one time.
+        print(f"[voice] Whisper {config.WHISPER_MODEL} is not downloaded yet; downloading it once...")
+        return WhisperModel(config.WHISPER_MODEL, device=config.WHISPER_DEVICE, compute_type=compute)
+
+
+def _warm(model) -> None:
+    """
+    Transcribe one second of silence once. The FIRST transcription after a
+    load sets up the GPU's code paths and took 0.44-0.63 s against 0.13 s
+    for every later one (measured 2026-12-16, small.en on cuda), so without
+    this your first command after each start paid it. Here it is paid in the
+    background, during the start.
+    """
+    import numpy as np
+
+    segments, _ = model.transcribe(np.zeros(16000, dtype=np.float32), language="en", beam_size=5, vad_filter=False)
+    list(segments)  # transcribe() is lazy: the work happens while reading the result
+
+
+def _run() -> None:
+    try:
+        started = time.monotonic()
+        model = load()
+        loaded_at = time.monotonic()
+        _warm(model)
+        print(f"[timing] Whisper loaded in {loaded_at - started:.1f}s, warmed in {time.monotonic() - loaded_at:.1f}s")
+        _loaded["model"] = model
+    except BaseException as error:  # handed to get(), which raises it where it is needed
+        _loaded["error"] = error
+    _done.set()
+
+
+def start_loading() -> None:
+    """Begin loading in a background thread (only once; later calls do nothing)."""
+    global _started
+    with _start_lock:
+        if _started:
+            return
+        _started = True
+    print(f"[voice] loading Whisper {config.WHISPER_MODEL} on {config.WHISPER_DEVICE}...")
+    threading.Thread(target=_run, daemon=True, name="whisper-load").start()
+
+
+def get():
+    """The loaded model; starts the load if nobody did, and waits for it. A failed load raises here."""
+    start_loading()
+    _done.wait()
+    if "error" in _loaded:
+        raise _loaded["error"]
+    return _loaded["model"]

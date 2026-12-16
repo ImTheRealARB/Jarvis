@@ -31,7 +31,7 @@ from _ctypes import COMError
 from PIL import Image, ImageDraw, ImageFont, ImageGrab
 
 from jarvis import config
-from jarvis.llm import client as _client
+from jarvis import llm
 from jarvis.tools import uia
 from jarvis.tools.schema import tool
 from jarvis.tools.screen import front_monitor_box
@@ -115,14 +115,14 @@ def _pick(target: str, window: uia.Window) -> uia.Control | None:
     # Same reasoning setting as the brain, so a model that needs it still works;
     # 300 tokens leaves room for any thinking before the number.
     extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
-    reply = _client.chat.completions.create(
+    reply = llm.complete(
+        _SESSION,
         model=config.JARVIS_MODEL,
         max_tokens=300,
         messages=[{"role": "user", "content": prompt}],
-        extra_headers={"x-opencode-session": _SESSION},
         **extra,
     )
-    number = parse_choice(reply.choices[0].message.content or "", len(window.controls))
+    number = parse_choice(reply, len(window.controls))
     return None if number is None else window.controls[number - 1]
 
 
@@ -135,12 +135,12 @@ def find_by_sight(target: str) -> tuple[int, int] | None:
     buffer = io.BytesIO()
     draw_grid(image).save(buffer, "JPEG", quality=85, subsampling=0)
     picture = base64.b64encode(buffer.getvalue()).decode()
-    reply = _client.chat.completions.create(
+    reply = llm.complete(
+        _SESSION,
         model=config.VISION_MODEL,
         # The model thinks before it answers (~60-100 hidden tokens), and that
         # counts against this cap: 100 once left no room for the answer.
         max_tokens=1000,
-        extra_headers={"x-opencode-session": _SESSION},
         # Same reasoning level as the brain, so the thinking stays short.
         **({"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}),
         messages=[{
@@ -157,7 +157,7 @@ def find_by_sight(target: str) -> tuple[int, int] | None:
             ],
         }],
     )
-    found = parse_point(reply.choices[0].message.content or "")
+    found = parse_point(reply)
     return None if found is None else image_to_screen(*found, (width, height), monitor)
 
 

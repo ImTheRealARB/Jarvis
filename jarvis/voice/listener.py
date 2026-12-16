@@ -48,22 +48,13 @@ import time
 import uuid
 from pathlib import Path
 
-from jarvis import config
+import numpy as np
+import requests
+import sounddevice as sd
 
-if config.WHISPER_DEVICE == "cuda":
-    # Whisper on the GPU needs NVIDIA's CUDA libraries; see jarvis/gpu.py.
-    from jarvis.gpu import add_cuda_dlls
-
-    add_cuda_dlls()
-
-import numpy as np  # noqa: E402
-import requests  # noqa: E402
-import sounddevice as sd  # noqa: E402
-from faster_whisper import WhisperModel  # noqa: E402
-
-from jarvis import brain, stop  # noqa: E402
-from jarvis.tools import laptop, screen  # noqa: E402
-from jarvis.voice import audio, hotkey, indicator, pointer  # noqa: E402
+from jarvis import brain, config, llm, stop
+from jarvis.tools import laptop, screen
+from jarvis.voice import audio, hotkey, indicator, pointer, whisper
 
 RATE = 16000
 CHUNK = 1280  # 80 ms
@@ -244,31 +235,6 @@ def _timed(fn) -> float:
     return time.monotonic() - started
 
 
-def _load_whisper() -> WhisperModel:
-    """
-    Load the speech-to-text model from the local cache, without the internet.
-
-    By default faster-whisper asks Hugging Face on EVERY start whether the
-    model changed. At login the network is often not up yet, and one failed
-    check once crashed Jarvis at startup. `local_files_only=True` reads the
-    copy already on disk (and loads about twice as fast). Only when the model
-    has never been downloaded (a fresh install) do we fetch it, once, and say
-    so; after that every start is offline.
-    """
-    compute = "float16" if config.WHISPER_DEVICE == "cuda" else "int8"
-    try:
-        return WhisperModel(
-            config.WHISPER_MODEL,
-            device=config.WHISPER_DEVICE,
-            compute_type=compute,
-            local_files_only=True,
-        )
-    except FileNotFoundError:
-        # huggingface_hub's LocalEntryNotFoundError is a FileNotFoundError:
-        # the model is not cached yet. Download it this one time.
-        print(f"[voice] Whisper {config.WHISPER_MODEL} is not downloaded yet; downloading it once...")
-        return WhisperModel(config.WHISPER_MODEL, device=config.WHISPER_DEVICE, compute_type=compute)
-
 def _load_vad_class():
     """
     The Silero speech detector (VAD: voice activity detection) class from
@@ -313,7 +279,7 @@ class Listener:
         # True while Jarvis thinks or talks: then the hotkey and a click mean Stop.
         self._busy = False
 
-        # Whisper loads here, before "ready": nothing works without it.
+        # Whisper must be loaded before "ready": nothing works without it.
         # The voice (Kokoro, ~4 s) is only needed once Jarvis answers out loud,
         # which is seconds after you first press a key (you talk, the model
         # thinks), so it loads in a helper thread AFTER Whisper and never
@@ -321,9 +287,10 @@ class Listener:
         # loaded at all: less GPU memory.
         # A broken voice model is still loud: the helper logs the error, and
         # the first spoken answer raises the same error (audio._get_kokoro).
-        print(f"[voice] loading Whisper {config.WHISPER_MODEL} on {config.WHISPER_DEVICE}...")
-        whisper_s = _timed(lambda: setattr(self, "whisper", _load_whisper()))
-        print(f"[timing] models: Whisper {whisper_s:.1f}s")
+        # main.py started loading it at launch (jarvis/voice/whisper.py), so
+        # this usually finds it ready; the time is what was still left.
+        whisper_s = _timed(lambda: setattr(self, "whisper", whisper.get()))
+        print(f"[timing] models: waited {whisper_s:.1f}s for Whisper")
         if config.VOICE_REPLIES:
             threading.Thread(target=self._load_voice, daemon=True, name="voice-load").start()
 
@@ -424,6 +391,12 @@ class Listener:
             return
         # A tuple, so it can't be mistaken for the hotkey's "start"/"send" strings.
         self.events.put(("typed", text))
+
+    @staticmethod
+    def _open_typing() -> None:
+        """The type key was tapped: show the typing box, and warm the model connection while you type."""
+        llm.preconnect()
+        indicator.request_typing()
 
     def _next_event(self) -> str | None:
         """The next hotkey/pill event, or None if there is none right now."""
@@ -691,6 +664,10 @@ class Listener:
         """
         typed = trigger == "typed"
         held_key = trigger == "start"  # push-to-talk
+        if not typed:
+            # Open the connection to the model while you talk, so the request
+            # skips the network handshake (~25-160 ms) when you finish.
+            llm.preconnect()
         # Spoken or text reply: text unless spoken replies are switched on in
         # Settings (JARVIS_VOICE_REPLIES); even then, typed requests can be
         # answered silently (JARVIS_QUIET_WHEN_TYPED).
@@ -786,7 +763,7 @@ class Listener:
 
     def run(self) -> None:
         if config.HOTKEY or config.TYPE_HOTKEY:
-            hotkey.start(config.HOTKEY, config.TYPE_HOTKEY, self.is_busy, self.events.put, indicator.request_typing)
+            hotkey.start(config.HOTKEY, config.TYPE_HOTKEY, self.is_busy, self.events.put, self._open_typing)
         if config.WAKE_WORD:
             self._run_with_wake_word()
         else:

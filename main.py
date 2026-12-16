@@ -157,6 +157,14 @@ parser.add_argument("--server", action="store_true", help="also run the web API 
 parser.add_argument("--no-voice", action="store_true", help="don't use the microphone")
 args = parser.parse_args()
 
+if not args.no_voice:
+    # The speech model loads in a background thread WHILE the brain and tools
+    # import below (mostly C++ and disk work, so the two overlap instead of
+    # adding up). The Listener picks it up when it is ready (jarvis/voice/whisper.py).
+    from jarvis.voice import whisper  # noqa: E402
+
+    whisper.start_loading()
+
 from jarvis import brain, tray  # noqa: E402  (brain loads tools; prints which are on)
 from jarvis.tools import reminders  # noqa: E402
 
@@ -172,20 +180,31 @@ brain.warm_up()  # one tiny request now, so your first command isn't the slow on
 
 def _start_helpers() -> None:
     """
-    Boot the helper programs (OpenCode Browse, the hidden Claude Code
-    process). Called only once Jarvis is READY: Claude Code is a whole Node.js
-    program, and booting it while Whisper and the voice load made them fight
-    over the CPU and disk, which delayed "ready". Started after, they are
-    still up long before anyone asks for a web search or their email.
+    Boot the helper program OpenCode Browse. Called only once Jarvis is
+    READY, so it doesn't compete with the start; it is still up long before
+    anyone asks for a web search.
+
+    The hidden Claude Code (Gmail, Calendar, Drive) is NOT started here any
+    more: it holds ~600 MB while it waits, and account questions are rare.
+    It starts on the first one instead (jarvis/tools/claude_connectors.py).
     """
     if config.ALLOW_DESKTOP:
         from jarvis.tools import browse
 
         browse.warm_up()  # connect to OpenCode Browse (~4 s), not on the first search
-    if config.CLAUDE_CONNECTORS:
-        from jarvis.tools import claude_connectors
 
-        claude_connectors.warm_up()  # boot the hidden Claude Code process, not on first use
+    def preload() -> None:
+        # Libraries kept out of the start (see PRELOAD in laptop.py and web.py),
+        # imported now so the first volume, brightness or web-page command
+        # doesn't wait for them either.
+        import importlib
+
+        from jarvis.tools import laptop, web
+
+        for name in laptop.PRELOAD + web.PRELOAD:
+            importlib.import_module(name)
+
+    threading.Thread(target=preload, daemon=True, name="preload").start()
 
 if args.server:
     import uvicorn  # noqa: E402
