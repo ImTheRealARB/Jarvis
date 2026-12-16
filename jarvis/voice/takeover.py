@@ -31,7 +31,8 @@ from jarvis import stop
 
 MOVE_PX = 30  # how far (real pixels) the mouse must travel from where it was to count as you
 # The tools that drive your mouse and keyboard; brain.py arms the watch after each.
-ACTING_TOOLS = frozenset({"click", "type_text", "press_keys", "desktop"})
+# draw_in_excalidraw counts too: it presses Ctrl+/, types and pastes by itself.
+ACTING_TOOLS = frozenset({"click", "type_text", "press_keys", "desktop", "draw_in_excalidraw"})
 
 
 class Rule:
@@ -90,6 +91,7 @@ class Guard:
 
     def __init__(self) -> None:
         self._thread_id: int | None = None
+        self._thread: threading.Thread | None = None  # the hook thread, so pause() can wait for it
         self._lock = threading.Lock()
         self.took_over = False
 
@@ -149,16 +151,27 @@ class Guard:
                     if handle:
                         _user32.UnhookWindowsHookEx(handle)
 
-            threading.Thread(target=run, daemon=True, name="takeover-watch").start()
+            thread = threading.Thread(target=run, daemon=True, name="takeover-watch")
+            thread.start()
             if not ready.wait(5) or not state.get("ok"):
                 raise OSError(f"couldn't watch your mouse and keyboard (Windows error {state.get('error')})")
-            self._thread_id = state["id"]
+            self._thread_id, self._thread = state["id"], thread
 
     def pause(self) -> None:
-        """End the watch (it can be armed again)."""
+        """
+        End the watch (it can be armed again). Returns once the hooks are gone.
+
+        WM_QUIT only ASKS the hook thread to end. Jarvis's next click moves the
+        mouse at once, and a hook still alive for those few milliseconds would
+        take that for you and stop Jarvis (AUDIT-2026-12-17 M7). join() waits
+        for the thread to finish, which is when its hooks have been removed.
+        """
         with self._lock:
             if self._thread_id is not None:
                 _user32.PostThreadMessageW(self._thread_id, _WM_QUIT, 0, 0)
-                self._thread_id = None
+                self._thread.join(0.5)  # normally about a millisecond
+                if self._thread.is_alive():
+                    print("[takeover] the mouse/keyboard watch did not end within 0.5 s")
+                self._thread_id = self._thread = None
 
     disarm = pause  # the same thing; two names so brain.py reads as what it means

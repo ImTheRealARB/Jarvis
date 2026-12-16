@@ -28,12 +28,18 @@ if not _BROWSE_EXE.exists():
 
 _loop = asyncio.new_event_loop()
 threading.Thread(target=_loop.run_forever, daemon=True, name="browse-mcp").start()
+# Scripts waiting for the open connection; None while there is no connection.
 _requests: asyncio.Queue | None = None
 _server_task: asyncio.Task | None = None
 _connect_lock: asyncio.Lock | None = None
 _JS_ERR_PREFIX = "__BROWSE_JS_ERROR__:"
-# Scripts we are waiting on (queued or running). Stop cancels them all.
+# Scripts we are waiting on (connecting, queued or running). Stop cancels them
+# all. _pending and _requests are only touched on the Browse thread (_loop);
+# other threads ask it to with call_soon_threadsafe. With one thread doing all
+# the changes, no two can collide, so no lock is needed (AUDIT-2026-12-17 M6).
 _pending: set[concurrent.futures.Future] = set()
+_STOPPED = "Stopped by the user; the script may have run part way."
+_NEVER_STARTED = "Browse lost its connection before this script started. It never started, so it is safe to try again."
 
 
 async def _call(session, code: str, timeout_ms: int, reply: concurrent.futures.Future) -> None:
@@ -88,7 +94,7 @@ stop.on_stop(_cancel_scripts)
 async def _serve(ready: asyncio.Future) -> None:
     """Open the MCP connection, then process queued scripts until it breaks."""
     global _requests
-    _requests = asyncio.Queue()
+    _requests = scripts = asyncio.Queue()
     # Imported here, not at the top: the MCP library costs about 0.3 s to
     # import, and Browse now connects only after Jarvis is ready, so this
     # keeps that cost off startup.
@@ -103,20 +109,30 @@ async def _serve(ready: asyncio.Future) -> None:
                 await session.initialize()
                 ready.set_result(True)
                 while True:
-                    code, timeout_ms, reply = await _requests.get()
+                    code, timeout_ms, reply = await scripts.get()
                     if reply.cancelled():
                         continue  # stopped while it waited its turn: never start it
                     try:
                         await _call(session, code, timeout_ms, reply)
-                    except Exception as e:
+                    except BaseException as e:  # also when _reset_connection cancels this task
                         if not reply.done():
-                            reply.set_exception(e)
-                        if _requests.empty():
-                            raise  # transport likely died; exit so _ensure_connected reconnects
+                            reply.set_exception(e if isinstance(e, Exception) else ConnectionError("connection closed"))
+                        # The connection most likely died: always leave, so the next
+                        # call opens a new one. (It used to stay when more scripts
+                        # were waiting, and sent those down the dead connection.)
+                        raise
         except Exception as e:
             if not ready.done():
                 ready.set_exception(e)
             raise
+        finally:
+            # Nobody reads this queue any more: answer whoever still waits in
+            # it now, instead of leaving them to time out 60 s later.
+            _requests = None
+            while not scripts.empty():
+                _code, _timeout, waiting = scripts.get_nowait()
+                if not waiting.done():
+                    waiting.set_exception(RuntimeError(_NEVER_STARTED))
 
 
 async def _ensure_connected() -> None:
@@ -151,16 +167,20 @@ def _connect() -> None:
     asyncio.run_coroutine_threadsafe(_ensure_connected(), _loop).result(timeout=30)
 
 
-def _run_once(code: str, timeout_s: float) -> str:
-    reply: concurrent.futures.Future = concurrent.futures.Future()
-    _pending.add(reply)  # before the check below, so a Stop can't slip in between
-    try:
-        if stop.requested():  # pressed while we were still connecting
-            raise concurrent.futures.CancelledError
-        _loop.call_soon_threadsafe(_requests.put_nowait, (code, int(timeout_s * 1000), reply))
-        result = reply.result(timeout=timeout_s + 15)
-    finally:
-        _pending.discard(reply)
+def _enqueue(code: str, timeout_ms: int, reply: concurrent.futures.Future) -> None:
+    """Hand a script to the open connection. Runs on the Browse thread, so it
+    always sees the CURRENT queue, also when the connection was just replaced."""
+    if reply.cancelled():
+        return  # you pressed Stop while we were connecting
+    if _requests is None:
+        reply.set_exception(RuntimeError(_NEVER_STARTED))
+    else:
+        _requests.put_nowait((code, timeout_ms, reply))
+
+
+def _run_once(code: str, timeout_s: float, reply: concurrent.futures.Future) -> str:
+    _loop.call_soon_threadsafe(_enqueue, code, int(timeout_s * 1000), reply)
+    result = reply.result(timeout=timeout_s + 15)
     text = "\n".join(getattr(part, "text", "") for part in result.content)
     if result.isError:
         raise RuntimeError(f"Browse: {text[:600]}")
@@ -179,6 +199,21 @@ def _execute(code: str, timeout_s: float = 45) -> str:
     something. Running it again could click "Send" twice, so a failure
     after sending is reported to the model instead of retried.
     """
+    reply: concurrent.futures.Future = concurrent.futures.Future()
+    # Registered BEFORE connecting (0.8 s, up to ~4 s on a busy laptop): a Stop in that time cancels `reply`
+    # for good. The Stop flag can't do that job, because it is cleared half a
+    # second after you press, and the script then ran anyway.
+    _loop.call_soon_threadsafe(_pending.add, reply)
+    try:
+        if stop.requested():  # pressed just before we registered
+            raise RuntimeError(_STOPPED)
+        return _connect_and_run(code, timeout_s, reply)
+    finally:
+        _loop.call_soon_threadsafe(_pending.discard, reply)
+
+
+def _connect_and_run(code: str, timeout_s: float, reply: concurrent.futures.Future) -> str:
+    """The body of _execute (see there)."""
     try:
         _connect()
     except Exception as first_err:  # nothing was sent yet: safe to retry
@@ -186,9 +221,9 @@ def _execute(code: str, timeout_s: float = 45) -> str:
         asyncio.run_coroutine_threadsafe(_reset_connection(), _loop).result(timeout=10)
         _connect()
     try:
-        return _run_once(code, timeout_s)
+        return _run_once(code, timeout_s, reply)
     except concurrent.futures.CancelledError:
-        raise RuntimeError("Stopped by the user; the script may have run part way.") from None
+        raise RuntimeError(_STOPPED) from None
     except RuntimeError:
         raise  # real JS or Browse tool error: report straight to the model
     except Exception as e:  # timeout or the connection died mid-script

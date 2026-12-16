@@ -396,7 +396,8 @@ def _open_stream(session: str, **request):
     a blocked call cannot check the Stop flag. So the call runs in a helper
     thread while this one checks Stop every 50 ms, the same way tools run.
     A request given up on is closed as soon as it does connect, so it never
-    holds a connection open or gets read by anyone.
+    holds a connection open or gets read by anyone. `abandoned` also goes to
+    llm.stream(), so a request given up on is not retried either.
     """
     box: dict = {}
     connected = threading.Event()
@@ -404,7 +405,7 @@ def _open_stream(session: str, **request):
 
     def connect() -> None:
         try:
-            box["stream"] = llm.stream(session, **request)
+            box["stream"] = llm.stream(session, cancelled=abandoned, **request)
         except BaseException as e:  # handed back to the caller below
             box["error"] = e
         connected.set()
@@ -626,7 +627,15 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                 result = _run_tool(name, arguments)
                 print(f"[timing] tool {name} {time.monotonic() - started:.1f}s")
                 if acting:
-                    guard.arm()  # from now until the next action or sentence, your input wins
+                    try:
+                        guard.arm()  # from now until the next action or sentence, your input wins
+                    except OSError as e:
+                        # The click or typing already happened. Letting this error
+                        # out would undo the turn below and so erase the record of
+                        # it: the model would not know, and might do it again.
+                        # Only "touch the mouse to stop me" is lost for this step;
+                        # the Stop button still works.
+                        print(f"[takeover] {e}; your mouse won't stop Jarvis until its next action")
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                 results.append(result)
             if stop.requested():

@@ -183,6 +183,23 @@ class _LiveTranscript:
         self._started = 0               # chunks the newest pass was given
         self.result: tuple[str | None, int] = (None, 0)  # (text, chunks it heard) of the newest finished pass
         self.last_voiced = -1           # index of the newest chunk that sounded like speech
+        self._closed = False            # the recording is over: show nothing more
+        self._show_lock = threading.Lock()  # see close()
+
+    def close(self) -> None:
+        """
+        The recording is over (sent, cancelled or failed). A Whisper pass can't
+        be interrupted, so one may still be running, but from here on its words
+        are thrown away. Before, they appeared on the idle HUD a moment after
+        you cancelled (AUDIT-2026-12-17 M3).
+
+        The lock closes a small gap: without it the pass could check _closed,
+        then we close and clear the HUD, then the pass shows its words anyway.
+        No lock is needed around Whisper itself: the model has one worker, so
+        a pass from the next press waits its turn on the GPU.
+        """
+        with self._show_lock:
+            self._closed = True
 
     def covers_everything(self, heard: int) -> bool:
         """Did a pass that heard `heard` chunks hear your last word and the pause after it?"""
@@ -241,7 +258,9 @@ class _LiveTranscript:
             return
         self.result = (text, len(snapshot))
         if text:
-            self._show(text)
+            with self._show_lock:
+                if not self._closed:
+                    self._show(text)
 
     def final(self, chunks: list) -> tuple[str | None, bool]:
         """(the transcript of the whole recording, was a background pass reused?)."""
@@ -461,15 +480,22 @@ class Listener:
         command.
 
         watch_key=True (the follow-up window): if you press the hotkey
-        before speaking, switch to push-to-talk (a short tap ends it).
+        before speaking, switch to push-to-talk (a short tap ends it). If a
+        typed request is waiting, the window ends (None) and the request goes
+        back in the queue, so the main loop answers it next, as a typed one.
         """
         if not keep_queued:
             self._drain()
         self.vad.reset_states()
         chunks, started, silent_for, waited = [], False, 0.0, 0.0
         while True:
-            if watch_key and not started and self._next_event() == "start":
-                return self._record_held()
+            if watch_key and not started:
+                event = self._next_event()
+                if event == "start":
+                    return self._record_held()
+                if isinstance(event, tuple):  # ("typed", text): was thrown away here (AUDIT M12)
+                    self.events.put(event)
+                    return None
             chunk = self._next_frame(timeout=0.1 if watch_key else 2.0)
             if chunk is None:
                 if watch_key:
@@ -513,6 +539,18 @@ class Listener:
         self.vad.reset_states()
         live = _LiveTranscript(self._transcribe, indicator.set_caption)
         live.wake_gpu(lambda: whisper.warm(self.whisper))  # GPU back to full speed while you talk
+        typed: list[tuple] = []
+        try:
+            return self._record_until_released(chunks, live, typed)
+        finally:  # however it ended: sent, cancelled, or the microphone failed
+            live.close()
+            # Enter in the typing box just before the key went down: answered
+            # after this recording. It used to be thrown away (AUDIT M12).
+            for event in typed:
+                self.events.put(event)
+
+    def _record_until_released(self, chunks: list, live: _LiveTranscript, typed: list[tuple]) -> str | None:
+        """The recording loop of _record_held. Typed requests it meets go in `typed`."""
         locked, started = False, time.monotonic()
         released_at = None
         while True:
@@ -539,6 +577,8 @@ class Listener:
             elif event == "cancel":
                 print("[voice] push-to-talk: short tap, nothing sent")
                 return None
+            elif isinstance(event, tuple):  # ("typed", text)
+                typed.append(event)
             chunk = self._next_frame(timeout=0.05)
             if chunk is not None:
                 chunks.append(chunk)

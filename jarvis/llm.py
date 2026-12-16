@@ -85,8 +85,16 @@ def _retry_wait(attempt: int, retry_after: str | None) -> float:
     return 0.5 * 2 ** attempt * random.uniform(0.75, 1.0)  # 0.4-0.5 s, then 0.75-1 s
 
 
-def _post(session: str, body: dict, stream: bool) -> urllib3.BaseHTTPResponse:
-    """POST one request, retrying as described at the top. Returns a 200 response."""
+def _post(session: str, body: dict, stream: bool,
+          cancelled: threading.Event | None = None) -> urllib3.BaseHTTPResponse:
+    """
+    POST one request, retrying as described at the top. Returns a 200 response.
+
+    cancelled: set by the caller when nobody wants the answer any more (you
+    pressed Stop). A request already sent can't be taken back, but no retry
+    follows it: before, up to two more went out after Stop, each using some
+    of the OpenCode allowance (AUDIT-2026-12-17 M4).
+    """
     global _last_used
     with _pool_lock:
         if time.monotonic() - _last_used > _IDLE_DROP_SECONDS:
@@ -115,7 +123,11 @@ def _post(session: str, body: dict, stream: bool) -> urllib3.BaseHTTPResponse:
                 raise ModelError(message)
             wait = _retry_wait(attempt, response.headers.get("retry-after"))
             print(f"[llm] HTTP {response.status} from {path}; retry {attempt + 1} of {_MAX_RETRIES} in {wait:.1f}s")
-        time.sleep(wait)
+        if cancelled is None:
+            time.sleep(wait)
+        elif cancelled.wait(wait):  # sleeps like the line above, but wakes at once when it is set
+            print("[llm] stopped: no retry")
+            raise ModelError("stopped by the user before the retry")
     raise AssertionError("unreachable")
 
 
@@ -169,9 +181,9 @@ class Stream:
         self._response.close()
 
 
-def stream(session: str, **body) -> Stream:
-    """Send the request and return once the server starts answering (see Stream)."""
-    return Stream(_post(session, dict(body, stream=True), stream=True))
+def stream(session: str, cancelled: threading.Event | None = None, **body) -> Stream:
+    """Send the request and return once the server starts answering (see Stream; `cancelled`: see _post)."""
+    return Stream(_post(session, dict(body, stream=True), stream=True, cancelled=cancelled))
 
 
 def preconnect() -> None:

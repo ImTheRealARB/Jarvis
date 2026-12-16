@@ -785,3 +785,373 @@ def test_m5_market_quote_through_the_shared_pool(monkeypatch):
         assert info.get_market("nifty") == "nifty (^NSEI): 110.00, up 10.00% today."
     finally:
         server.close()
+
+
+# ============================ Batch 3 ======================================
+# Concurrency (several threads at once) and Stop.
+from jarvis import brain, llm, stop  # noqa: E402
+
+def _wait_until(check, seconds: float = 3.0) -> bool:
+    """Poll `check` until it is true or the time is up (returns whether it became true)."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.01)
+    return check()
+
+
+def _bare_listener():
+    """A Listener without __init__ (which loads Whisper and opens the mic), with silent fakes."""
+    from jarvis.voice import listener
+
+    lis = object.__new__(listener.Listener)
+    lis.frames, lis.events = queue.Queue(), queue.Queue()
+    lis._last_frame_at = time.monotonic()
+    lis.vad = types.SimpleNamespace(reset_states=lambda: None, predict=lambda chunk: 0.9 if chunk.any() else 0.0)
+    lis.whisper = types.SimpleNamespace(transcribe=lambda samples, **_: ([], None))  # for the GPU wake-up pass
+    lis._transcribe = lambda chunks, **_: "hello"
+    return lis
+
+
+# --- M3: a cancelled recording must not write on the HUD afterwards -----------
+@pytest.mark.parametrize("ending", ["cancel", "microphone error"])
+def test_m3_no_caption_after_the_recording_was_dropped(monkeypatch, ending):
+    import numpy as np
+
+    from jarvis.voice import indicator, listener
+
+    captions: list = []
+    monkeypatch.setattr(indicator, "set_caption", captions.append)
+    lis = _bare_listener()
+    pass_running, let_it_finish, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_whisper(chunks, **_):
+        pass_running.set()
+        let_it_finish.wait(5)
+        finished.set()
+        return "stale words"
+
+    lis._transcribe = slow_whisper
+    speech, silence = np.ones(listener.CHUNK, np.int16), np.zeros(listener.CHUNK, np.int16)
+
+    def next_frame(timeout):
+        """Some speech, then silence: a pause is what starts a live pass."""
+        time.sleep(0.005)
+        if pass_running.is_set():
+            if ending == "cancel":
+                lis.events.put("cancel")
+            else:
+                raise RuntimeError("microphone stream stalled")
+        next_frame.count += 1
+        return speech if next_frame.count < 5 else silence
+
+    next_frame.count = 0
+    lis._next_frame = next_frame
+    if ending == "cancel":
+        assert lis._record_held() is None
+    else:
+        with pytest.raises(RuntimeError, match="stalled"):
+            lis._record_held()
+    captions.append("")  # converse() clears the HUD here
+    let_it_finish.set()  # ...and only now does the abandoned Whisper pass finish
+    assert finished.wait(2)
+    time.sleep(0.1)
+    assert captions[-1] == "", f"the idle HUD shows {captions[-1]!r} from a dropped recording"
+
+
+# --- M4: no more requests to the model after Stop -----------------------------
+@pytest.mark.parametrize("server_takes", [0.0, 0.3], ids=["stop while waiting to retry", "stop while the server is busy"])
+def test_m4_stop_ends_the_retries(monkeypatch, server_takes):
+    sent: list = []
+
+    def rate_limited(method, url, **_):
+        sent.append(time.monotonic())
+        time.sleep(server_takes)
+        return types.SimpleNamespace(status=429, data=b'{"error": {"message": "slow down"}}', headers={})
+
+    monkeypatch.setattr(llm._pool, "request", rate_limited)
+    monkeypatch.setattr(llm, "_retry_wait", lambda attempt, retry_after: 0.3)
+    threading.Timer(0.1, stop.stop_everything).start()
+    try:
+        assert brain._open_stream("s", model="m", messages=[]) is None
+        time.sleep(1.2)  # long enough for both retries of the old code
+        assert len(sent) == 1, f"{len(sent) - 1} more requests were sent after Stop"
+    finally:
+        stop.clear()
+
+
+# --- M6: Browse's queue and set of running scripts, across threads ------------
+@pytest.fixture
+def fake_browse(monkeypatch):
+    """The real browse.py (queue, connection, Stop), talking to a stand-in for browse.exe."""
+    import asyncio
+
+    import mcp
+    import mcp.client.stdio
+
+    from jarvis.tools import browse
+
+    box = types.SimpleNamespace(module=browse, started=[], connections=0, connect_takes=0.0)
+
+    class Pipe:
+        async def __aenter__(self):
+            return None, None
+
+        async def __aexit__(self, *_):
+            return False
+
+    class Session:
+        _request_id = 1
+
+        def __init__(self, *_):
+            self.dead = False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return False
+
+        async def initialize(self):
+            await asyncio.sleep(box.connect_takes)
+            box.connections += 1
+
+        async def call_tool(self, _name, args):
+            box.started.append(args["code"])
+            if args["code"] == "die":
+                # Wait for a second script to be queued behind this one, then lose the pipe.
+                while browse._requests.empty():
+                    await asyncio.sleep(0.01)
+                self.dead = True
+            if self.dead:
+                raise ConnectionError("pipe closed")
+            return types.SimpleNamespace(isError=False, content=[types.SimpleNamespace(text="done")])
+
+        async def send_notification(self, _notice):
+            pass
+
+    monkeypatch.setattr(mcp, "ClientSession", Session)
+    monkeypatch.setattr(mcp.client.stdio, "stdio_client", lambda *a, **k: Pipe())
+
+    def reset():
+        asyncio.run_coroutine_threadsafe(browse._reset_connection(), browse._loop).result(5)
+
+    box.reset = reset
+    reset()
+    stop.clear()
+    yield box
+    reset()
+    stop.clear()
+
+
+def test_m6_running_scripts_are_tracked_on_one_thread_only(monkeypatch, fake_browse):
+    touched: list = []
+
+    class Watched(set):
+        def add(self, item):
+            touched.append(threading.current_thread().name)
+            super().add(item)
+
+        def discard(self, item):
+            touched.append(threading.current_thread().name)
+            super().discard(item)
+
+    pending = Watched()
+    monkeypatch.setattr(fake_browse.module, "_pending", pending)
+    assert fake_browse.module._execute("read") == "done"
+    assert _wait_until(lambda: len(touched) >= 2)
+    # Stop loops over this set on the Browse thread. Another thread changing it
+    # meanwhile would end that loop with "Set changed size during iteration".
+    assert set(touched) == {"browse-mcp"}
+    assert not pending
+
+
+def test_m6_dead_pipe_reconnects_even_with_a_script_waiting(fake_browse):
+    browse, errors = fake_browse.module, {}
+
+    def run(code):
+        try:
+            browse._execute(code)
+        except RuntimeError as e:
+            errors[code] = str(e)
+
+    first = threading.Thread(target=run, args=("die",))
+    first.start()
+    assert _wait_until(lambda: fake_browse.started == ["die"])
+    second = threading.Thread(target=run, args=("second",))
+    second.start()
+    first.join(5)
+    second.join(5)
+    assert fake_browse.started == ["die"], "a script was sent down a dead connection"
+    assert "may have run part way" in errors["die"] or "not run again" in errors["die"]
+    assert "never started" in errors["second"]  # so the model knows it is safe to try again
+    assert browse._execute("third") == "done"
+    assert fake_browse.connections == 2
+
+
+def test_m6_connection_lost_just_before_sending_is_reported_at_once(monkeypatch, fake_browse):
+    browse = fake_browse.module
+    connect = browse._connect
+
+    def connects_then_drops():
+        connect()
+        fake_browse.reset()
+
+    monkeypatch.setattr(browse, "_connect", connects_then_drops)
+    begun = time.monotonic()
+    # timeout_s is -13 because _run_once adds 15: the old code would otherwise hang for 60 s here.
+    with pytest.raises(RuntimeError, match="never started"):
+        browse._execute("read", timeout_s=-13)
+    assert time.monotonic() - begun < 1
+
+
+def test_m6_stop_while_connecting_holds_after_the_flag_is_cleared(fake_browse):
+    # Connecting takes 0.8 s for real, up to ~4 s on a busy laptop. converse() clears the Stop flag ~0.5 s
+    # after you press it, so the flag alone can't tell us once we're connected.
+    fake_browse.connect_takes = 0.5
+    threading.Timer(0.1, stop.stop_everything).start()
+    threading.Timer(0.3, stop.clear).start()
+    with pytest.raises(RuntimeError, match="Stopped by the user"):
+        fake_browse.module._execute("click send")
+    assert fake_browse.started == [], "the script ran although you had pressed Stop"
+
+
+# --- M7: the watch on your mouse and keyboard ----------------------------------
+def test_m7_pause_returns_only_once_the_hooks_are_gone(monkeypatch):
+    from jarvis.voice import takeover
+
+    quit_posted, unhooked = threading.Event(), []
+
+    def unhook(handle):
+        time.sleep(0.05)  # Windows needs a moment
+        unhooked.append(handle)
+
+    monkeypatch.setattr(takeover, "_user32", types.SimpleNamespace(
+        GetCursorPos=lambda p: 1, PeekMessageW=lambda *a: 0, SetWindowsHookExW=lambda kind, *a: kind,
+        GetMessageW=lambda *a: 0 if quit_posted.wait(5) else -1, UnhookWindowsHookEx=unhook,
+        PostThreadMessageW=lambda *a: quit_posted.set(), CallNextHookEx=lambda *a: 0))
+    guard = takeover.Guard()
+    guard.arm()
+    guard.pause()
+    # Jarvis moves the mouse right after pause(): a hook still alive would take that for you.
+    assert len(unhooked) == 2, "pause() returned while the old hooks were still watching"
+
+
+def test_m7_drawing_in_excalidraw_counts_as_using_your_keyboard():
+    from jarvis.voice import takeover
+
+    assert "draw_in_excalidraw" in takeover.ACTING_TOOLS
+
+
+def test_m7_failed_watch_keeps_the_action_in_the_conversation(monkeypatch, capsys):
+    from jarvis.voice import takeover
+
+    call = {"id": "c1", "type": "function", "function": {"name": "click", "arguments": "{}"}}
+    rounds = [{"role": "assistant", "content": "", "tool_calls": [call]}, {"role": "assistant", "content": "Clicked it."}]
+    monkeypatch.setattr(brain, "_stream_round", lambda *a, **k: rounds.pop(0))
+    monkeypatch.setattr(brain, "_system_message", lambda spoken=True: {"role": "system", "content": "x"})
+    monkeypatch.setattr(brain, "_run_tool", lambda name, arguments: "Clicked Save.")
+    monkeypatch.setattr(brain, "_quick_finish", lambda calls, results: None)
+    monkeypatch.setattr(brain, "_set_hud", lambda **k: None)
+    monkeypatch.setattr(brain.jarvis_cursor, "claim", lambda: None)
+    monkeypatch.setattr(brain.jarvis_cursor, "release", lambda: None)
+
+    def no_hook(self):
+        raise OSError("couldn't watch your mouse and keyboard")
+
+    monkeypatch.setattr(takeover.Guard, "arm", no_hook)
+    try:
+        assert brain.ask("click save", "m7-test", on_sentence=lambda s: None) == "Clicked it."
+        kept = [m for m in brain._conversations["m7-test"] if m["role"] == "tool"]
+        assert [m["content"] for m in kept] == ["Clicked Save."]
+    finally:
+        brain.forget("m7-test")
+    assert "couldn't watch your mouse" in capsys.readouterr().out  # reported, not hidden
+
+
+# --- M8: the hidden Claude Code process is always cleaned up -------------------
+@pytest.fixture
+def connectors(monkeypatch, tmp_path):
+    """The real session code, with a small Python program in place of Claude Code."""
+    from jarvis.tools import claude_connectors as mod
+
+    real_popen, children = subprocess.Popen, []
+    answers_with_an_error = (
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'is_error': True, 'result': 'You have hit your 5-hour limit'}), flush=True)\n"
+    )
+
+    def popen(_command, **kwargs):
+        child = real_popen([sys.executable, "-c", answers_with_an_error], **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(mod, "_ERR_LOG", tmp_path / "claude.log")
+    monkeypatch.setattr(mod, "_SKIP_FILE", tmp_path / "claude_skip.json")
+    monkeypatch.setattr(mod.subprocess, "Popen", popen)
+    session = mod._ClaudeSession()
+    yield types.SimpleNamespace(mod=mod, session=session, children=children)
+    if session._idle_timer:
+        session._idle_timer.cancel()
+    for child in children:
+        child.kill()
+        child.wait(5)
+
+
+def test_m8_an_error_answer_closes_the_process_and_its_pipes(connectors):
+    with pytest.raises(RuntimeError, match="5-hour limit"):
+        connectors.session.ask("any mail?")
+    child = connectors.children[0]
+    assert connectors.session._process is None, "~600 MB stays in use for 10 minutes after an error"
+    assert child.returncode is not None, "killed but never waited for"
+    assert child.stdin.closed
+    assert _wait_until(lambda: child.stdout.closed)
+
+
+def test_m8_failed_start_closes_the_log(connectors, monkeypatch):
+    opened: list = []
+
+    def no_start(_command, **kwargs):
+        opened.append(kwargs["stderr"])
+        raise FileNotFoundError("claude is gone")
+
+    monkeypatch.setattr(connectors.mod.subprocess, "Popen", no_start)
+    with pytest.raises(FileNotFoundError):
+        connectors.session.ask("any mail?")
+    assert opened[0].closed and connectors.session._errlog is None
+
+
+@pytest.mark.parametrize("content", ["{broken", '{"a": 1}', "[1, 2]"])
+def test_m8_damaged_skip_list_is_reported_and_learned_again(connectors, capsys, content):
+    mod = connectors.mod
+    mod._SKIP_FILE.write_text(content, encoding="utf-8")
+    assert mod._skipped_servers() == []
+    assert "claude_skip.json" in capsys.readouterr().out
+    assert mod._learn_skips(["claude.ai Gmail", "vibe-trading"])  # the next session rebuilds the file
+    assert mod._skipped_servers() == ["vibe-trading"]
+
+
+# --- M12: a typed request is never swallowed by a recording --------------------
+def test_m12_typed_request_ends_the_follow_up_and_is_answered_next():
+    lis = _bare_listener()
+    lis.events.put(("typed", "what's the time"))
+    begun = time.monotonic()
+    assert lis.record_utterance(3.0, watch_key=True) is None
+    assert time.monotonic() - begun < 1, "it waited for speech although you had typed"
+    assert lis.events.get_nowait() == ("typed", "what's the time")  # the main loop answers it now
+
+
+@pytest.mark.parametrize("ending, heard", [("send", "hello"), ("cancel", None)])
+def test_m12_typed_request_survives_push_to_talk(ending, heard):
+    import numpy as np
+
+    from jarvis.voice import listener
+
+    lis = _bare_listener()
+    lis.frames.put(np.zeros(listener.CHUNK, np.int16))
+    lis.events.put(("typed", "what's the time"))
+    lis.events.put(ending)
+    assert lis._record_held() == heard
+    assert lis.events.get_nowait() == ("typed", "what's the time")

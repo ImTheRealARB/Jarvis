@@ -86,9 +86,18 @@ _SKIP_FILE = config.DATA_DIR / "claude_skip.json"
 def _skipped_servers() -> list[str]:
     """Server names learned earlier that the hidden process must not load."""
     try:
-        return json.loads(_SKIP_FILE.read_text(encoding="utf-8"))
+        names = json.loads(_SKIP_FILE.read_text(encoding="utf-8"))
+        if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+            raise ValueError("expected a list of names")
     except FileNotFoundError:
         return []
+    except ValueError as e:  # also covers broken JSON and broken UTF-8
+        # Safe to start again from an empty list: Jarvis wrote this file itself
+        # and _learn_skips rebuilds it in the next session. Until then that one
+        # session is slower to start, which beats no Gmail at all.
+        print(f"[claude] {_SKIP_FILE.name} is damaged ({e}); learning it again")
+        return []
+    return names
 
 
 def _slim_settings() -> str:
@@ -159,6 +168,13 @@ class _ClaudeSession:
         self._idle_timer: threading.Timer | None = None
 
     def _start(self) -> None:
+        try:
+            self._launch()
+        except Exception:
+            self._stop()  # closes the log file opened just before the failure
+            raise
+
+    def _launch(self) -> None:
         env = dict(os.environ)
         env.pop("CLAUDE_CODE_DESKTOP_APP_VERSION", None)
         self._errlog = open(_ERR_LOG, "a", encoding="utf-8")
@@ -189,17 +205,33 @@ class _ClaudeSession:
 
     @staticmethod
     def _read(process, events: queue.Queue) -> None:
-        for line in process.stdout:
-            try:
-                events.put(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+        # `with` closes our end of the pipe when the process ends. Done here,
+        # by the only thread that reads it: closing a pipe while another
+        # thread is reading from it can hang.
+        with process.stdout:
+            for line in process.stdout:
+                try:
+                    events.put(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
         events.put(None)
 
     def _stop(self) -> None:
-        if self._process and self._process.poll() is None:
-            _kill_tree(self._process.pid)
-        self._process = None
+        """End the process and give everything back to Windows: memory, pipes, log file."""
+        process, self._process = self._process, None
+        if process is not None:
+            if process.poll() is None:
+                _kill_tree(process.pid)
+            try:
+                # kill() only asks; wait() collects the ended process, so
+                # Windows can forget it. Takes milliseconds after a kill.
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                print(f"[claude] the hidden Claude Code (PID {process.pid}) is still running 2 s after being killed")
+            try:
+                process.stdin.close()
+            except OSError:
+                pass  # unsent text for a process that is gone: nothing to save
         if self._errlog:
             self._errlog.close()
             self._errlog = None
@@ -278,6 +310,9 @@ class _ClaudeSession:
                         print(f"[claude] connector tool: {part['name']}")
             if event.get("type") == "result":
                 if event.get("is_error"):
+                    # E.g. the 5-hour usage limit. Don't keep ~600 MB around for
+                    # ten minutes for a session that just failed.
+                    self._stop()
                     raise RuntimeError(f"Claude Code error: {event.get('result')}")
                 return event.get("result") or ""
 
