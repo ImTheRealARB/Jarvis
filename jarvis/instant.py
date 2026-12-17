@@ -1,0 +1,184 @@
+"""
+instant.py: requests that never need the language model.
+
+"Volume up", "pause", "next tab", "set a timer for 5 minutes" have exactly one
+meaning, so asking a model to work that out costs 1-2 seconds for nothing.
+This file recognises those requests by their wording and names the tool call
+to make. brain.ask() then runs that call as if the model had asked for it
+(the same path a spoken "yes" to a saved question takes), so Stop, the
+take-over guard, the HUD and the conversation record all work unchanged.
+
+Idea from Freefall's "instant commands" (walidboulanouar/freefall, MIT): its
+"scroll down" runs in about 23 ms because no model is involved.
+
+Rules that keep this safe:
+  * The WHOLE request must match. "open notepad and write a poem" does not
+    match "open <app>", so it goes to the model like before.
+  * Only harmless, easy-to-undo actions are listed (volume, brightness, media
+    keys, lock, timers, browser tab and zoom keys, opening an app). Nothing
+    that sends, deletes, pays or closes anything.
+  * If the tool's result is not the expected success message, nothing is
+    announced here: the result goes into the conversation and the model takes
+    over, exactly like a failed quick command today.
+
+This module is pure logic (no Windows calls), so tests can run it anywhere.
+"""
+
+import re
+from dataclasses import dataclass
+from typing import Callable
+
+
+@dataclass(frozen=True)
+class Instant:
+    """One matched request: which tool to call, with what, and what counts as success."""
+
+    tool: str
+    arguments: dict
+    ok_prefixes: tuple[str, ...]  # a result starting with one of these means it worked
+    say: Callable[[str], str] | None = None  # turns the result into the spoken line; None = say it as is
+
+    def confirmation(self, result: str) -> str | None:
+        """The line to say if the tool succeeded, else None (the model takes over)."""
+        if not result.startswith(self.ok_prefixes):
+            return None
+        return self.say(result) if self.say else result
+
+
+# --- small helpers --------------------------------------------------------------
+# Whisper usually writes digits ("5 minutes") but sometimes words ("five minutes").
+_WORDS = {
+    "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20,
+    "thirty": 30, "forty five": 45, "forty-five": 45, "sixty": 60,
+}
+_NUM = r"(\d+|" + "|".join(sorted(map(re.escape, _WORDS), key=len, reverse=True)) + r")"
+
+
+def _number(token: str) -> int:
+    return int(token) if token.isdigit() else _WORDS[token]
+
+
+def _normalise(text: str) -> str:
+    """Lower-case, drop punctuation and politeness so "Jarvis, volume up please." == "volume up"."""
+    t = text.lower().strip()
+    t = re.sub(r"[.!?,;:\"“”]", " ", t)
+    t = re.sub(r"\b(hey |ok |okay )?jarvis\b", " ", t)
+    t = re.sub(r"\b(could you|can you|would you|will you|please|just|for me|now)\b", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+# --- the grammar -----------------------------------------------------------------
+# Wording that is kept as plain tables is easy to extend: one line per phrase.
+_STEP = 10  # "volume up" moves 10 points, like pressing the volume key five times
+
+
+def _volume(level=None, change=None, mute=None) -> Instant:
+    args = {k: v for k, v in (("level", level), ("change", change), ("mute", mute)) if v is not None}
+    # "Volume is 30% on Speakers (Realtek)." -> "Volume is 30%."
+    return Instant("set_volume", args, ("Volume is ",), lambda r: r.split(" on ")[0].rstrip(".") + ".")
+
+
+def _brightness(level=None, change=None) -> Instant:
+    args = {k: v for k, v in (("level", level), ("change", change)) if v is not None}
+    return Instant("set_brightness", args, ("Laptop screen brightness is",),
+                   lambda r: r.replace("Laptop screen brightness", "Brightness"))
+
+
+def _media(action: str) -> Instant:
+    return Instant("media", {"action": action}, ("Pressed ",), lambda r: "Done.")
+
+
+def _keys(combo: str) -> Instant:
+    return Instant("press_keys", {"keys": combo}, ("Pressed ",), lambda r: "Done.")
+
+
+# Exact phrases (after _normalise) -> the request they mean.
+_EXACT: dict[str, Callable[[], Instant]] = {
+    "volume up": lambda: _volume(change=_STEP),
+    "turn the volume up": lambda: _volume(change=_STEP),
+    "turn it up": lambda: _volume(change=_STEP),
+    "louder": lambda: _volume(change=_STEP),
+    "volume down": lambda: _volume(change=-_STEP),
+    "turn the volume down": lambda: _volume(change=-_STEP),
+    "turn it down": lambda: _volume(change=-_STEP),
+    "quieter": lambda: _volume(change=-_STEP),
+    "mute": lambda: _volume(mute=True),
+    "unmute": lambda: _volume(mute=False),
+    "brightness up": lambda: _brightness(change=_STEP),
+    "brighter": lambda: _brightness(change=_STEP),
+    "brightness down": lambda: _brightness(change=-_STEP),
+    "dimmer": lambda: _brightness(change=-_STEP),
+    "pause": lambda: _media("play_pause"),
+    "play": lambda: _media("play_pause"),
+    "resume": lambda: _media("play_pause"),
+    "play pause": lambda: _media("play_pause"),
+    "next": lambda: _media("next"),
+    "next song": lambda: _media("next"),
+    "next track": lambda: _media("next"),
+    "skip": lambda: _media("next"),
+    "skip this song": lambda: _media("next"),
+    "previous": lambda: _media("previous"),
+    "previous song": lambda: _media("previous"),
+    "previous track": lambda: _media("previous"),
+    "go back a song": lambda: _media("previous"),
+    # Browser and window keys. Only ones that lose nothing if pressed by mistake.
+    "next tab": lambda: _keys("ctrl+tab"),
+    "previous tab": lambda: _keys("ctrl+shift+tab"),
+    "new tab": lambda: _keys("ctrl+t"),
+    "zoom in": lambda: _keys("ctrl+="),
+    "zoom out": lambda: _keys("ctrl+-"),
+    "refresh": lambda: _keys("f5"),
+    "reload": lambda: _keys("f5"),
+    "refresh the page": lambda: _keys("f5"),
+    "reload the page": lambda: _keys("f5"),
+    "lock": lambda: Instant("lock_screen", {}, ("Locked",)),
+    "lock the screen": lambda: Instant("lock_screen", {}, ("Locked",)),
+    "lock my screen": lambda: Instant("lock_screen", {}, ("Locked",)),
+    "lock the laptop": lambda: Instant("lock_screen", {}, ("Locked",)),
+    "lock the computer": lambda: Instant("lock_screen", {}, ("Locked",)),
+    "lock the pc": lambda: Instant("lock_screen", {}, ("Locked",)),
+}
+
+_VOLUME_TO = re.compile(r"^(?:set |turn )?(?:the )?volume (?:to |at )?(\d{1,3})(?: ?%| percent)?$")
+_BRIGHTNESS_TO = re.compile(r"^(?:set |turn )?(?:the )?brightness (?:to |at )?(\d{1,3})(?: ?%| percent)?$")
+_TIMER = re.compile(rf"^(?:set |start )?(?:a |an )?timer (?:for |of )?{_NUM} (second|minute|hour)s?$")
+_OPEN = re.compile(r"^(?:open|launch) (?:the )?([a-z0-9][a-z0-9 +#&'-]{0,30})$")
+
+# "open <something>" is only an app request when the something is a short name.
+# These are words that mean it is NOT a plain app name; the model handles them.
+_NOT_AN_APP = {"it", "that", "this", "them", "settings", "my settings", "jarvis settings",
+               "a timer", "timer", "the app", "an app", "app", "website", "a website", "a new tab",
+               "tab", "new tab"}
+_JOINERS = re.compile(r"\b(and|then|to|in|on|for|with|from|about|so)\b")
+
+
+def match(text: str, available: set[str] | frozenset[str] | dict) -> Instant | None:
+    """
+    The Instant for this request, or None when the model should handle it.
+    `available` is the tools that are actually switched on (Settings > Permissions
+    can turn groups off); a match whose tool is missing returns None.
+    """
+    t = _normalise(text)
+    if not t:
+        return None
+
+    found: Instant | None = None
+    if t in _EXACT:
+        found = _EXACT[t]()
+    elif m := _VOLUME_TO.match(t):
+        found = _volume(level=min(100, int(m.group(1))))
+    elif m := _BRIGHTNESS_TO.match(t):
+        found = _brightness(level=min(100, int(m.group(1))))
+    elif m := _TIMER.match(t):
+        seconds = _number(m.group(1)) * {"second": 1, "minute": 60, "hour": 3600}[m.group(2)]
+        found = Instant("set_timer", {"seconds": seconds}, ("Timer ",))
+    elif (m := _OPEN.match(t)) and not re.search(r"\w\.\w", text):  # "open github.com" is a website, not an app (checked before _normalise removes the dot)
+        name = m.group(1).strip()
+        if name not in _NOT_AN_APP and not _JOINERS.search(name) and len(name.split()) <= 3:
+            found = Instant("open_app", {"name": name}, ("Opened ",),
+                            lambda r: "Opened " + r.removeprefix("Opened ").split(";")[0] + ".")
+
+    if found is None or found.tool not in available:
+        return None
+    return found

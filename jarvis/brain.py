@@ -23,7 +23,7 @@ from datetime import datetime
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
-from jarvis import approval, config, llm, narrate, stop
+from jarvis import approval, config, instant, llm, narrate, stop
 from jarvis.tools import load_tools
 from jarvis.tools.screen import forget_press_capture, front_window_title
 from jarvis.voice import jarvis_cursor, takeover
@@ -607,12 +607,25 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
         narrate.use(speak_from_tool)
 
     acted = False  # has a tool that changes something run in this request?
+    # Requests with one fixed meaning ("volume up", "next tab") skip the model:
+    # see instant.py. Not when this message is a "yes" to a saved question.
+    shortcut = instant.match(text, TOOL_FUNCTIONS) if approved is None else None
+    if shortcut is not None:
+        print(f"[instant] {shortcut.tool}({shortcut.arguments}): no model call")
     try:
         for _ in range(MAX_TOOL_ROUNDS):
             if on_sentence:
                 _set_hud(status="Thinking")
             running_approved = approved
-            if approved is not None:
+            round_shortcut, shortcut = shortcut, None  # a shortcut is used for the first round only
+            if round_shortcut is not None:
+                # Written down as if the model had just called the tool, like the
+                # approved path below, so the guard, HUD and history all work as usual.
+                reply = {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": f"instant-{uuid.uuid4().hex[:12]}", "type": "function",
+                     "function": {"name": round_shortcut.tool,
+                                  "arguments": json.dumps(round_shortcut.arguments)}}]}
+            elif approved is not None:
                 # You said yes: run exactly the stored action, written down as
                 # if the model had just called it, without asking the model.
                 reply = {"role": "assistant", "content": "", "tool_calls": [
@@ -716,7 +729,9 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                     on_sentence(asking.question)
                 messages.append({"role": "assistant", "content": asking.question})
                 return asking.question
-            line = _quick_finish(calls, results)
+            # A shortcut knows its own success message; any other request is
+            # judged by the quick-command table.
+            line = round_shortcut.confirmation(results[0]) if round_shortcut else _quick_finish(calls, results)
             if line is not None:
                 # Quick command done: say its confirmation ourselves instead of
                 # a second model round. If the model already said something
