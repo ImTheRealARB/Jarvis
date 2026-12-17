@@ -194,6 +194,14 @@ WAKE_WORD = os.getenv("JARVIS_WAKE_WORD", "false").strip().lower() == "true"
 # without pressing the key again.
 FOLLOW_UP = os.getenv("JARVIS_FOLLOW_UP", "true").strip().lower() == "true"
 FOLLOW_UP_SECONDS = float(os.getenv("JARVIS_FOLLOW_UP_SECONDS", "4"))
+# Follow-up check (jarvis/decide.py): speech heard in the follow-up window is
+# first judged "said to Jarvis, or to someone else?" by a quick model call
+# that runs WHILE the brain starts, so a yes costs no time. A no drops the
+# request before anything is said or done. Measured 2026-12-17 on 8 test
+# phrases: muse-ember-1.1 8/8 right, 0.96 s median, 0.000033 allowance per
+# call; claude-haiku-5-5 7/8, 0.72 s, 0.000058.
+DECIDER = os.getenv("JARVIS_DECIDER", "true").strip().lower() == "true"
+DECIDER_MODEL = os.getenv("JARVIS_DECIDER_MODEL", "muse-ember-1.1")
 # The small orb at the top of the screen while Jarvis is idle: hover it for
 # talk / type / Settings, click it to talk. Off = only the hotkey and tray.
 PILL = os.getenv("JARVIS_PILL", "true").strip().lower() == "true"

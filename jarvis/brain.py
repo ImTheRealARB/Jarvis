@@ -562,7 +562,8 @@ def _record_after_error(turn: list[dict]) -> list[dict]:
     return kept
 
 
-def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool = True, clock=None) -> str:
+def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool = True, clock=None,
+        gate=None) -> str:
     """
     Answer one request. Returns the full reply text.
     on_sentence: optional function called with each sentence as soon as it
@@ -572,6 +573,11 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
     clock: the request's timing.Clock (the voice loop passes one; chat.py and
     server.py don't). ask() notes on it which path answered, when the model's
     first word came and when each tool ran. See jarvis/timing.py.
+    gate: optional decide.Verdict for follow-up speech ("was that said to
+    Jarvis?"). It is already running; ask() waits for it just before the
+    first word is spoken or the first tool runs, and a "no" raises
+    decide.NotForJarvis with nothing said or done. Instant and approved
+    requests skip it: an exact command or a "yes" is clearly for Jarvis.
     """
     session_id = session_id or str(uuid.uuid4())
     with _conv_lock:
@@ -598,11 +604,20 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
     # keyboard stops it (voice/takeover.py). Only for voice requests: chat.py
     # has no HUD to say why it stopped.
     guard = takeover.Guard() if on_sentence else None
+    # The follow-up check, waited for once (see `gate` above). Filled in
+    # below, once we know whether the model answers this request at all.
+    gates: list = []
+
+    def wait_for_gate() -> None:
+        if gates:
+            gates.pop()()  # raises decide.NotForJarvis on a "no"
+
     if on_sentence:
         _set_hud(status="Thinking", caption=text)
         speak = on_sentence
 
         def on_sentence(sentence: str) -> None:
+            wait_for_gate()  # nothing is said before the follow-up check is in
             guard.disarm()  # Jarvis is talking now, not acting: moving the mouse is fine
             speak(sentence)
 
@@ -622,6 +637,8 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
         print(f"[instant] {shortcut.tool}({shortcut.arguments}): no model call")
     if clock is not None:  # which way this request is answered, for the timing log
         clock.path = "instant" if shortcut is not None else "approved" if approved is not None else "model"
+    if gate is not None and shortcut is None and approved is None:
+        gates.append(gate)
     try:
         for _ in range(MAX_TOOL_ROUNDS):
             if on_sentence:
@@ -653,6 +670,7 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                 return reply["content"]
 
             calls = reply["tool_calls"]
+            wait_for_gate()  # nothing is done before the follow-up check is in
             # `outside` as it was when the model wrote these calls: what a tool
             # in this same round brings in can't have influenced them.
             seen = outside if careful and running_approved is None else None

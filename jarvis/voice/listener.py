@@ -52,7 +52,7 @@ import numpy as np
 import sounddevice as sd
 import urllib3
 
-from jarvis import brain, config, llm, net, stop, timing
+from jarvis import brain, config, decide, llm, net, stop, timing
 from jarvis.tools import laptop, screen
 from jarvis.voice import audio, hotkey, indicator, pointer, whisper
 
@@ -347,6 +347,12 @@ class Listener:
         self.session_id = str(uuid.uuid4())
         self.last_talk = 0.0
         self.heard_at = 0.0  # monotonic timestamp when user stopped talking
+        # Jarvis's last reply, for the follow-up check (decide.py): "what's the
+        # weather" -> "24 degrees" makes "and tomorrow?" clearly for Jarvis.
+        self.last_reply = ""
+        # Set when the follow-up check said the speech wasn't for Jarvis:
+        # the conversation then ends quietly.
+        self.ignored = False
         # When the talk key last came up (push-to-talk), or None when the
         # recording ended another way. The timing log measures from it.
         self.released_at: float | None = None
@@ -637,7 +643,7 @@ class Listener:
         except (urllib3.exceptions.HTTPError, net.HTTPStatusError) as e:
             print(f"[voice] wake webhook failed: {e}")
 
-    def _answer(self, text: str, speaker, clock: timing.Clock) -> str:
+    def _answer(self, text: str, speaker, clock: timing.Clock, gate=None) -> str:
         """Ask the brain, speaking sentence by sentence; log how long it took."""
         first: list[float] = []
 
@@ -647,16 +653,16 @@ class Listener:
             speaker.say(sentence)
 
         spoken = isinstance(speaker, audio.SentenceSpeaker)
-        reply = brain.ask(text, self.session_id, on_sentence=say, spoken=spoken, clock=clock)
+        reply = brain.ask(text, self.session_id, on_sentence=say, spoken=spoken, clock=clock, gate=gate)
         done = time.monotonic() - self.heard_at
         start = (first[0] - self.heard_at) if first else done
         print(f"[timing] first words {start:.1f}s, full reply {done:.1f}s after you stopped talking")
         return reply
 
-    def _respond(self, text: str, speaker, clock: timing.Clock) -> None:
+    def _respond(self, text: str, speaker, clock: timing.Clock, gate=None) -> None:
         """Answer and speak the whole reply (runs in a worker thread)."""
         try:
-            self._respond_and_finish(text, speaker, clock)
+            self._respond_and_finish(text, speaker, clock, gate)
         finally:
             # One line in runs/timing.jsonl, written AFTER the reply has been
             # spoken, so it never delays a word. Whatever happened above.
@@ -666,10 +672,18 @@ class Listener:
             except OSError as e:  # e.g. the disk is full: say so, keep Jarvis running
                 print(f"[timing] couldn't write {timing.LOG_FILE}: {e}")
 
-    def _respond_and_finish(self, text: str, speaker, clock: timing.Clock) -> None:
+    def _respond_and_finish(self, text: str, speaker, clock: timing.Clock, gate=None) -> None:
         """_respond's work: ask the brain, then wait until the reply is spoken or shown."""
         try:
-            reply = self._answer(text, speaker, clock)
+            reply = self._answer(text, speaker, clock, gate)
+            self.last_reply = reply
+        except decide.NotForJarvis:
+            # Follow-up talk meant for someone else: nothing was said or done,
+            # and brain.ask already erased the turn. End quietly.
+            clock.error = "not for Jarvis"
+            self.ignored = True
+            speaker.finish()
+            return
         except Exception as e:  # e.g. no internet, bad API key
             clock.error = str(e) or type(e).__name__
             print(f"[voice] brain failed: {e}")
@@ -809,6 +823,10 @@ class Listener:
                 origin = self.released_at if (held_key and first_turn and self.released_at) else self.heard_at
                 clock = timing.Clock(origin, _TRIGGER_NAMES.get(trigger, trigger) if first_turn else "follow-up", text)
                 clock.mark("transcript")  # the text is in hand now
+                # Follow-up speech (not the first turn) may be meant for someone
+                # else: start the check now, in parallel with the answer (decide.py).
+                gate = decide.Verdict(text, self.last_reply) if (not first_turn and config.DECIDER) else None
+                self.ignored = False
                 first_turn = False
                 print(f"you> {text}")
                 indicator.set_reply("")  # a new request: the last reply goes
@@ -816,7 +834,9 @@ class Listener:
                 indicator.set_status("Thinking")
                 indicator.set_caption(text)
                 speaker = audio.SentenceSpeaker(clock) if spoken else audio.TextReply(clock)
-                self._listen_for_stop_while(lambda: self._respond(text, speaker, clock))
+                self._listen_for_stop_while(lambda: self._respond(text, speaker, clock, gate))
+                if self.ignored:
+                    break  # talk meant for someone else: the conversation is over
                 pointer.release()  # answer spoken: the cursor fades a second later
                 self.last_talk = time.monotonic()
                 if stop.requested():

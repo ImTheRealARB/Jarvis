@@ -82,6 +82,7 @@ Settings live in `.env`; only the key and your name are required. To change them
 | `JARVIS_WHISPER_DEVICE`, `JARVIS_TTS_DEVICE` | `cuda` | `cpu` without an NVIDIA GPU |
 | `JARVIS_MIC_DEVICE` | system default | Part of a microphone's name |
 | `JARVIS_CITY`, `JARVIS_TIMEZONE` | `Bengaluru`, `Asia/Kolkata` | Location for weather, news and time |
+| `JARVIS_DECIDER` | `true` | In the follow-up window, ignore speech meant for someone else (a quick model check that runs while the answer starts) |
 | `JARVIS_ALLOW_DESKTOP` | `false` | App control, browsing and Claude Code tasks |
 | `JARVIS_DRY_RUN` | `false` | Clicks, typing and key presses only show the cursor and say what they would do |
 | `JARVIS_VAULT` | empty | Obsidian vault used as memory |

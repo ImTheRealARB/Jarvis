@@ -128,7 +128,7 @@ def test_a_failed_request_still_writes_its_timing_line(tmp_path, monkeypatch):
 
     lis = object.__new__(listener.Listener)
 
-    def broken(text, speaker, clock):
+    def broken(text, speaker, clock, gate=None):
         raise RuntimeError("no internet")
 
     lis._answer = broken
