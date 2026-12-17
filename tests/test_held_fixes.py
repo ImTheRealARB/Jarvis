@@ -124,8 +124,8 @@ def test_claude_learns_which_servers_to_skip(monkeypatch, tmp_path, capsys):
 def test_browse_error_wrapper_returns_the_message(monkeypatch):
     from jarvis.tools import browse
     sent = {}
-    monkeypatch.setattr(browse, "_execute", lambda code, timeout_s=45: sent.setdefault("code", code))
-    browse.use_browser("return 1")
+    monkeypatch.setattr(browse, "_execute", lambda code, timeout_s=45, tab=None: sent.setdefault("code", code))
+    browse.use_browser("return 1", background=True)
     assert "String(__err)" in sent["code"]  # the message, which Browse leaves out of err.stack
 
 
@@ -140,3 +140,34 @@ def test_clipboard_refuses_empty_text_and_sends_utf16_without_bom(monkeypatch):
     args, kw = calls[0]
     assert args == ["clip"] and not kw["input"].startswith(b"\xff\xfe")  # no byte-order mark
     assert kw["input"].decode("utf-16-le").startswith("graph TD")
+
+
+# --- Browse: pages open in front by default (owner's wish, 2026-12-17) -----------
+def test_use_browser_shows_a_kept_open_tab_by_default(monkeypatch):
+    from jarvis.tools import browse
+    calls = []
+    monkeypatch.setattr(browse, "_execute",
+                        lambda code, timeout_s=45, tab=None: calls.append((code, tab)) or "done")
+    assert browse.use_browser("await page.goto('https://example.com')") == "done"
+    (opener, no_tab), (script, tab) = calls
+    assert no_tab is None and tab.startswith("jarvis-")
+    assert "keepOpen: true" in opener and f'"{tab}"' in opener  # named tab, never idle-closed
+    assert script.startswith("await page.bringToFront();")      # raised before it works
+    assert "page.close" not in script                            # and left open afterwards
+
+
+def test_use_browser_in_the_background_closes_its_hidden_tab(monkeypatch):
+    from jarvis.tools import browse
+    calls = []
+    monkeypatch.setattr(browse, "_execute",
+                        lambda code, timeout_s=45, tab=None: calls.append((code, tab)) or "done")
+    browse.use_browser("return 1", background=True)
+    [(script, tab)] = calls
+    assert tab is None and "bringToFront" not in script and "page.close" in script
+
+
+def test_use_browser_says_so_when_the_relay_keeps_the_tab_hidden(monkeypatch):
+    from jarvis.tools import browse
+    replies = iter(["opened", "42\nWarnings:\n- page.bringToFront(): browse blocked Page.bringToFront: ..."])
+    monkeypatch.setattr(browse, "_execute", lambda code, timeout_s=45, tab=None: next(replies))
+    assert "OPENCODE_BROWSER_ALLOW_FOREGROUND" in browse.use_browser("return 42")

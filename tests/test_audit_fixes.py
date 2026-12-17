@@ -291,7 +291,7 @@ def test_m6_browse_does_not_rerun_a_script_after_a_timeout(monkeypatch):
 
     runs = []
 
-    def times_out(code, timeout_s, reply):
+    def times_out(code, timeout_s, reply, tab=None):
         runs.append(code)
         raise TimeoutError("no answer")
 
@@ -314,7 +314,7 @@ def test_m6_browse_retries_a_failed_connection(monkeypatch):
             raise ConnectionError("server not up yet")
 
     monkeypatch.setattr(browse, "_connect", flaky_connect)
-    monkeypatch.setattr(browse, "_run_once", lambda code, timeout_s, reply: "ok")
+    monkeypatch.setattr(browse, "_run_once", lambda code, timeout_s, reply, tab=None: "ok")
     monkeypatch.setattr(browse.asyncio, "run_coroutine_threadsafe", lambda coro, loop: (coro.close(), MagicMock())[1])
     assert browse._execute("read title") == "ok"
     assert len(attempts) == 2
@@ -344,9 +344,9 @@ def _browse_with_fake_session(monkeypatch):
     async def serve():
         browse._requests = asyncio.Queue()
         while True:
-            code, timeout_ms, reply = await browse._requests.get()
+            code, timeout_ms, reply, tab = await browse._requests.get()
             if not reply.cancelled():
-                await browse._call(Session(), code, timeout_ms, reply)
+                await browse._call(Session(), code, timeout_ms, reply, tab)
 
     async def start():
         task = asyncio.create_task(serve())

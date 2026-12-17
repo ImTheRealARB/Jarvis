@@ -17,6 +17,7 @@ import asyncio
 import concurrent.futures
 import json
 import threading
+import time
 from pathlib import Path
 
 from jarvis import stop
@@ -42,7 +43,8 @@ _STOPPED = "Stopped by the user; the script may have run part way."
 _NEVER_STARTED = "Browse lost its connection before this script started. It never started, so it is safe to try again."
 
 
-async def _call(session, code: str, timeout_ms: int, reply: concurrent.futures.Future) -> None:
+async def _call(session, code: str, timeout_ms: int, reply: concurrent.futures.Future,
+                tab: str | None = None) -> None:
     """
     Run one script and put its result in `reply`. If `reply` is cancelled
     first (you pressed Stop), tell Browse to end the script.
@@ -61,7 +63,10 @@ async def _call(session, code: str, timeout_ms: int, reply: concurrent.futures.F
     # The notice names the request by its number. The library has no public
     # way to ask for it; this is the number its next request will use.
     request_id = session._request_id
-    call = asyncio.create_task(session.call_tool("execute", {"code": code, "timeoutMs": timeout_ms}))
+    args = {"code": code, "timeoutMs": timeout_ms}
+    if tab is not None:
+        args["tab"] = tab  # run in this named tab (a shown one) instead of a new background tab
+    call = asyncio.create_task(session.call_tool("execute", args))
     stopped = asyncio.create_task(settled.wait())
     try:
         await asyncio.wait({call, stopped}, return_when=asyncio.FIRST_COMPLETED)
@@ -101,7 +106,15 @@ async def _serve(ready: asyncio.Future) -> None:
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    params = StdioServerParameters(command=str(_BROWSE_EXE), args=["mcp"])
+    from mcp.client.stdio import get_default_environment
+
+    # The MCP library passes the server only a few basic variables (PATH,
+    # USERPROFILE...). If this `browse mcp` is the one that starts the relay,
+    # the relay must still allow raising a tab to the front, or shown tabs
+    # would stay hidden (Browse blocks Page.bringToFront by default). The same
+    # variable is also set for the user (setx), for relays other agents start.
+    env = get_default_environment() | {"OPENCODE_BROWSER_ALLOW_FOREGROUND": "1"}
+    params = StdioServerParameters(command=str(_BROWSE_EXE), args=["mcp"], env=env)
     log_path = Path(__file__).resolve().parents[2] / "data" / "browse.log"
     with open(log_path, "a", encoding="utf-8") as errlog:
         try:
@@ -109,11 +122,11 @@ async def _serve(ready: asyncio.Future) -> None:
                 await session.initialize()
                 ready.set_result(True)
                 while True:
-                    code, timeout_ms, reply = await scripts.get()
+                    code, timeout_ms, reply, tab = await scripts.get()
                     if reply.cancelled():
                         continue  # stopped while it waited its turn: never start it
                     try:
-                        await _call(session, code, timeout_ms, reply)
+                        await _call(session, code, timeout_ms, reply, tab)
                     except BaseException as e:  # also when _reset_connection cancels this task
                         if not reply.done():
                             reply.set_exception(e if isinstance(e, Exception) else ConnectionError("connection closed"))
@@ -130,7 +143,7 @@ async def _serve(ready: asyncio.Future) -> None:
             # it now, instead of leaving them to time out 60 s later.
             _requests = None
             while not scripts.empty():
-                _code, _timeout, waiting = scripts.get_nowait()
+                _code, _timeout, waiting, _tab = scripts.get_nowait()
                 if not waiting.done():
                     waiting.set_exception(RuntimeError(_NEVER_STARTED))
 
@@ -167,7 +180,7 @@ def _connect() -> None:
     asyncio.run_coroutine_threadsafe(_ensure_connected(), _loop).result(timeout=30)
 
 
-def _enqueue(code: str, timeout_ms: int, reply: concurrent.futures.Future) -> None:
+def _enqueue(code: str, timeout_ms: int, reply: concurrent.futures.Future, tab: str | None = None) -> None:
     """Hand a script to the open connection. Runs on the Browse thread, so it
     always sees the CURRENT queue, also when the connection was just replaced."""
     if reply.cancelled():
@@ -175,11 +188,11 @@ def _enqueue(code: str, timeout_ms: int, reply: concurrent.futures.Future) -> No
     if _requests is None:
         reply.set_exception(RuntimeError(_NEVER_STARTED))
     else:
-        _requests.put_nowait((code, timeout_ms, reply))
+        _requests.put_nowait((code, timeout_ms, reply, tab))
 
 
-def _run_once(code: str, timeout_s: float, reply: concurrent.futures.Future) -> str:
-    _loop.call_soon_threadsafe(_enqueue, code, int(timeout_s * 1000), reply)
+def _run_once(code: str, timeout_s: float, reply: concurrent.futures.Future, tab: str | None = None) -> str:
+    _loop.call_soon_threadsafe(_enqueue, code, int(timeout_s * 1000), reply, tab)
     result = reply.result(timeout=timeout_s + 15)
     text = "\n".join(getattr(part, "text", "") for part in result.content)
     if result.isError:
@@ -190,7 +203,7 @@ def _run_once(code: str, timeout_s: float, reply: concurrent.futures.Future) -> 
     return text[:6000]
 
 
-def _execute(code: str, timeout_s: float = 45) -> str:
+def _execute(code: str, timeout_s: float = 45, tab: str | None = None) -> str:
     """
     Run one Browse script. Only CONNECTING is retried, never the script.
 
@@ -207,12 +220,12 @@ def _execute(code: str, timeout_s: float = 45) -> str:
     try:
         if stop.requested():  # pressed just before we registered
             raise RuntimeError(_STOPPED)
-        return _connect_and_run(code, timeout_s, reply)
+        return _connect_and_run(code, timeout_s, reply, tab)
     finally:
         _loop.call_soon_threadsafe(_pending.discard, reply)
 
 
-def _connect_and_run(code: str, timeout_s: float, reply: concurrent.futures.Future) -> str:
+def _connect_and_run(code: str, timeout_s: float, reply: concurrent.futures.Future, tab: str | None = None) -> str:
     """The body of _execute (see there)."""
     try:
         _connect()
@@ -221,7 +234,7 @@ def _connect_and_run(code: str, timeout_s: float, reply: concurrent.futures.Futu
         asyncio.run_coroutine_threadsafe(_reset_connection(), _loop).result(timeout=10)
         _connect()
     try:
-        return _run_once(code, timeout_s, reply)
+        return _run_once(code, timeout_s, reply, tab)
     except concurrent.futures.CancelledError:
         raise RuntimeError(_STOPPED) from None
     except RuntimeError:
@@ -275,11 +288,18 @@ def web_search(query: str) -> str:
     return _execute(_SEARCH % json.dumps(query))
 
 
-def use_browser(code: str) -> str:
-    # Wrap script so JS exceptions return a visible error instead of empty output,
-    # and the background tab always closes cleanly in finally.
-    wrapped = (
-        "try {\n"
+# Browse says this in its result when the relay refuses to raise a tab
+# (OPENCODE_BROWSER_ALLOW_FOREGROUND is not set where the relay started).
+_FOREGROUND_BLOCKED = "browse blocked Page.bringToFront"
+
+
+def _wrap(code: str, show: bool) -> str:
+    """The model's script inside try/catch, so a JS error comes back as text.
+    Shown: raise the tab first, so the user watches it work, and leave it open.
+    Background: close the tab at the end, whatever happens."""
+    return (
+        ("await page.bringToFront();\n" if show else "")
+        + "try {\n"
         "  const __res = await (async () => {\n"
         f"{code}\n"
         "  })();\n"
@@ -292,11 +312,36 @@ def use_browser(code: str) -> str:
         "  const __msg = String(__err);\n"
         "  const __stack = (__err && __err.stack) || '';\n"
         f"  return {json.dumps(_JS_ERR_PREFIX + ' ')} + (__stack.startsWith(__msg) ? __stack : __msg + '\\n' + __stack);\n"
-        "} finally {\n"
-        "  await page.close().catch(() => {});\n"
         "}"
+        + ("" if show else " finally {\n  await page.close().catch(() => {});\n}")
     )
-    return _execute(wrapped, timeout_s=60)
+
+
+def use_browser(code: str, background: bool = False) -> str:
+    """
+    Run the model's script in the owner's browser.
+
+    Shown (the default, the owner's wish on 2026-12-17): a new tab in their
+    own Brave window comes to the front, they watch the script work, and the
+    tab stays open afterwards. It is opened first with a name and keepOpen,
+    because Browse closes agent tabs after 10 idle minutes, which would close
+    a page they are reading. background=True: the old way, a hidden tab that
+    closes when the script ends (only when they ask for it).
+    """
+    if background:
+        return _execute(_wrap(code, show=False), timeout_s=60)
+    # A fresh name each time: opening a name that already exists returns that
+    # old tab instead of a new one.
+    tab = f"jarvis-{time.time_ns() // 1_000_000}"
+    _execute(f"await browse.tabs({{action: 'new', id: {json.dumps(tab)}, keepOpen: true}}); return 'opened';",
+             timeout_s=20)
+    result = _execute(_wrap(code, show=True), timeout_s=60, tab=tab)
+    if _FOREGROUND_BLOCKED in result:
+        # The script ran; only the raising failed. Say so loudly, don't hide it.
+        print("[browse] the relay refused to raise the tab: OPENCODE_BROWSER_ALLOW_FOREGROUND is off")
+        result += ("\n(Note: the tab stayed hidden because Browse's relay doesn't allow raising tabs; "
+                   "tell the user to run `browse restart` in a terminal where OPENCODE_BROWSER_ALLOW_FOREGROUND=1.)")
+    return result
 
 
 TOOLS = [
@@ -316,16 +361,20 @@ TOOLS = [
         tool(
             "use_browser",
             "Do something on a website in the user's real browser, where they are signed in (Gmail, LinkedIn, "
-            "shopping sites...), in a background tab. `code` is JavaScript run with a Playwright-style `page`: "
+            "shopping sites...). It opens as a new tab in front of the user, who watches it work, and the "
+            "tab stays open afterwards. Set background=true only when the user asks for it to happen in the "
+            "background. `code` is JavaScript run with a Playwright-style `page`: "
             "start with `await page.goto(url)`, read with `await page.evaluate(() => document.body.innerText.slice(0, 4000))`, "
             "act with `await page.getByRole('button', {name: 'Search'}).click()` or `await page.getByLabel('Email').fill('x')`, "
-            "and `return` what you need. No require/fetch/fs. The tab closes afterwards. "
+            "and `return` what you need. No require/fetch/fs. "
             "The script itself runs OUTSIDE the page: `document` and `window` exist only inside a "
             "`page.evaluate(() => ...)` callback, and values passed into it must be plain JSON (no functions). "
             "Never send, post, delete, buy or submit without the user's yes. "
             "It opens its own tab: never call open_website for the same page first. "
             "To just show him a page, use open_website instead.",
-            {"code": {"type": "string", "description": "The script body (it runs inside an async function)"}},
+            {"code": {"type": "string", "description": "The script body (it runs inside an async function)"},
+             "background": {"type": "boolean",
+                            "description": "true = hidden tab that closes afterwards; only when the user asks"}},
             ["code"],
         ),
         use_browser,
