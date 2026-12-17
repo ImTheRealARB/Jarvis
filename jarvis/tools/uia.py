@@ -165,8 +165,36 @@ _uia = None  # the comtypes UIAutomationClient module, loaded on that thread
 _automation = None  # the IUIAutomation object, made on that thread
 
 
+def _import_comtypes_elsewhere() -> None:
+    """
+    Make sure comtypes is imported, but NOT on this (the UIA) thread.
+
+    `import comtypes` sets up COM, the Windows system UI Automation runs on,
+    on the thread that imports it, in single-threaded mode (STA). This
+    thread needs multi-threaded mode (MTA), and Windows refuses to switch a
+    thread that is already set up ("Cannot change thread mode after it is
+    set"). So if this thread were the first to import comtypes, the
+    CoInitializeEx below would fail and UI Automation would stay broken
+    until Jarvis restarted. Before 2026-12-17 that only worked because some
+    other part of Jarvis happened to import comtypes first.
+
+    A short-lived helper thread does the first import instead. Not a plain
+    `import comtypes` at the top of this file: uia.py is imported at startup
+    (through pointing.py), and comtypes takes ~65 ms to import.
+    """
+    import sys
+
+    if "comtypes" in sys.modules:
+        return
+    import importlib
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="comtypes-import") as helper:
+        helper.submit(importlib.import_module, "comtypes").result()  # .result() re-raises an import error
+
+
 def _start_thread() -> None:
     global _uia, _automation
+    _import_comtypes_elsewhere()
     import comtypes
     import comtypes.client
 
