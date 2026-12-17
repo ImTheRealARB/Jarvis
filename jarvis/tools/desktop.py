@@ -29,6 +29,7 @@ from urllib.parse import urlencode, urlparse
 import psutil
 
 from jarvis import config, stop
+from jarvis.instant import DRY_RUN_PREFIX  # dry-run results start with it (JARVIS_DRY_RUN)
 from jarvis.tools import clicking
 from jarvis.tools.schema import tool
 from jarvis.tools.screen import front_window_title
@@ -573,6 +574,9 @@ def type_text(text: str) -> str:
     if not text:
         return "Nothing to type."
     clicking.show_at_focus("Typing")
+    if config.DRY_RUN:  # the cursor showed where; type nothing (JARVIS_DRY_RUN)
+        shown = text if len(text) <= 60 else text[:57] + "..."
+        return f"{DRY_RUN_PREFIX}would type {shown!r} into '{_front_window_title()}'. Nothing was typed."
     events = _build_type_events(text)
     array = (_INPUT * len(events))(*events)
     sent = _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT))
@@ -630,8 +634,10 @@ def _build_combo_events(vks: list[int]) -> list[_INPUT]:
 
 def press_keys(keys: str) -> str:
     """Press a keyboard shortcut or key (e.g. 'ctrl+s', 'alt+tab', 'enter', 'escape')."""
-    vks = _parse_key_combo(keys)
+    vks = _parse_key_combo(keys)  # checked even in a dry run: a bad key name fails the same way
     clicking.show_at_focus(keys)
+    if config.DRY_RUN:  # the cursor showed where; press nothing (JARVIS_DRY_RUN)
+        return f"{DRY_RUN_PREFIX}would press {keys} in '{_front_window_title()}'. Nothing was pressed."
     events = _build_combo_events(vks)
     array = (_INPUT * len(events))(*events)
     sent = _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT))

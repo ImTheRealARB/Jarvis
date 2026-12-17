@@ -68,6 +68,53 @@ def test_confirmation_only_when_the_tool_succeeded():
     assert app.confirmation("No app called 'notepad' in the Start menu.") is None
 
 
+# --- added from the log (2026-12-17): Instagram Reels and YouTube ------------------------
+WEB = {"open_website", "play_youtube", "open_app"}
+REELS = "https://www.instagram.com/reels/"
+
+
+@pytest.mark.parametrize("text, tool, args", [
+    # Real requests from data/jarvis.log, as Whisper wrote them:
+    ("open Instagram Reels on my Brave browser and auto scroll for me", "open_website",
+     {"url": REELS, "keep_scrolling": True}),
+    ("could you open Instagram Reels for me in my Brave browser and keep auto scrolling", "open_website",
+     {"url": REELS, "keep_scrolling": True}),
+    ("open instagram reels and scroll for me", "open_website", {"url": REELS, "keep_scrolling": True}),
+    ("open reels", "open_website", {"url": REELS}),  # a page, not an app called "reels"
+    ("play i wonder by kanye on youtube", "play_youtube", {"query": "i wonder by kanye"}),
+    ("Could you go to YouTube and play I wonder by Kanye West?", "play_youtube",
+     {"query": "i wonder by kanye west"}),
+])
+def test_log_requests_now_match(text, tool, args):
+    found = _m(text, WEB)
+    assert found is not None
+    assert (found.tool, found.arguments) == (tool, args)
+
+
+@pytest.mark.parametrize("text", [
+    "open Brae browser and scroll Instagram realtime",  # Whisper garbled it: the model works it out
+    "open instagram reels and send the first one to Sam",  # more than opening and scrolling
+    "play drake",                                        # no YouTube in it: could mean Spotify
+    "play i wonder on youtube then pause it after a minute",  # a plan, not a song
+    "go to youtube and play something then close it",
+])
+def test_other_web_requests_still_go_to_the_model(text):
+    assert _m(text, WEB) is None
+
+
+def test_reels_and_youtube_confirmations():
+    scroll = _m("open instagram reels and scroll", WEB)
+    result = (f"Opened {REELS} in front. Scrolling every 10 seconds while a 'instagram' window "
+              "is in front, for up to 30 minutes.")
+    assert scroll.confirmation(result) == "Opened Reels. Scrolling every 10 seconds."
+    # Opened, but the scrolling part didn't start: the model explains instead.
+    assert scroll.confirmation(f"Opened {REELS} in front. Unknown key down.") is None
+    assert _m("open reels", WEB).confirmation(f"Opened {REELS}; its Brave window ('Reels') is in front.") == "Opened Reels."
+    song = _m("play i wonder by kanye on youtube", WEB)
+    assert song.confirmation("Playing on YouTube: Kanye West - I Wonder") == "Playing on YouTube: Kanye West - I Wonder"
+    assert song.confirmation("Error running play_youtube: Found no video") is None
+
+
 # --- inside brain.ask ---------------------------------------------------------------
 def _ask(text, tools, rounds=()):
     spoken = []

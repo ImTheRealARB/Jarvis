@@ -18,6 +18,8 @@ venv/
 # Logs
 *.log
 *.log.*
+# Per-request timing lines (jarvis/timing.py); `python -m jarvis.timing` reads them
+runs/
 
 # Local notes and tool folders
 

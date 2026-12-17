@@ -15,8 +15,11 @@ Rules that keep this safe:
   * The WHOLE request must match. "open notepad and write a poem" does not
     match "open <app>", so it goes to the model like before.
   * Only harmless, easy-to-undo actions are listed (volume, brightness, media
-    keys, lock, timers, browser tab and zoom keys, opening an app). Nothing
-    that sends, deletes, pays or closes anything.
+    keys, lock, timers, browser tab and zoom keys, opening an app, opening
+    Instagram Reels, playing a YouTube video). Nothing that sends, deletes,
+    pays or closes anything.
+  * New phrases come from the timing log (python -m jarvis.timing): add one
+    when real requests show the model being asked for a fixed-meaning job.
   * If the tool's result is not the expected success message, nothing is
     announced here: the result goes into the conversation and the model takes
     over, exactly like a failed quick command today.
@@ -27,6 +30,13 @@ This module is pure logic (no Windows calls), so tests can run it anywhere.
 import re
 from dataclasses import dataclass
 from typing import Callable
+
+
+# With JARVIS_DRY_RUN on, click, type_text and press_keys change nothing and
+# return a line starting with this ("Dry run: would press ctrl+tab ...").
+# It lives here because this file must recognise it and must not import the
+# Windows tools; clicking.py and desktop.py import it from here.
+DRY_RUN_PREFIX = "Dry run: "
 
 
 @dataclass(frozen=True)
@@ -40,6 +50,8 @@ class Instant:
 
     def confirmation(self, result: str) -> str | None:
         """The line to say if the tool succeeded, else None (the model takes over)."""
+        if result.startswith(DRY_RUN_PREFIX):
+            return result  # a dry run says what it would have done, word for word
         if not result.startswith(self.ok_prefixes):
             return None
         return self.say(result) if self.say else result
@@ -145,6 +157,22 @@ _BRIGHTNESS_TO = re.compile(r"^(?:set |turn )?(?:the )?brightness (?:to |at )?(\
 _TIMER = re.compile(rf"^(?:set |start )?(?:a |an )?timer (?:for |of )?{_NUM} (second|minute|hour)s?$")
 _OPEN = re.compile(r"^(?:open|launch) (?:the )?([a-z0-9][a-z0-9 +#&'-]{0,30})$")
 
+# Added 2026-12-17 from the log, not guessed: of 49 logged requests, 8 were
+# Instagram Reels (mostly "and scroll for me"), each taking two model rounds
+# and 5.2 s to the first word; 2 were "play X on YouTube" (one model round).
+#   "open instagram reels on my brave browser and auto scroll" -> open + autoscroll
+_REELS_URL = "https://www.instagram.com/reels/"
+_REELS = re.compile(
+    r"^(?:open|go to) (?:instagram )?reels"
+    r"(?: (?:on|in) (?:my )?brave(?: browser)?)?"  # Brave is the default browser anyway
+    r"( and (?:keep )?(?:auto ?)?scroll(?:ing)?)?$"  # group 1: also scroll through them
+)
+#   "play i wonder by kanye on youtube" / "go to youtube and play i wonder by kanye west"
+_YOUTUBE = re.compile(r"^(?:(?:go to|open) youtube and )?play (.+?) on youtube$"
+                      r"|^(?:go to|open) youtube and play (.+)$")
+# "play X then pause it after a minute" is a plan, not a song name: the model handles it.
+_YOUTUBE_NOT_A_QUERY = re.compile(r"\bthen\b")
+
 # "open <something>" is only an app request when the something is a short name.
 # These are words that mean it is NOT a plain app name; the model handles them.
 _NOT_AN_APP = {"it", "that", "this", "them", "settings", "my settings", "jarvis settings",
@@ -173,6 +201,18 @@ def match(text: str, available: set[str] | frozenset[str] | dict) -> Instant | N
     elif m := _TIMER.match(t):
         seconds = _number(m.group(1)) * {"second": 1, "minute": 60, "hour": 3600}[m.group(2)]
         found = Instant("set_timer", {"seconds": seconds}, ("Timer ",))
+    elif m := _REELS.match(t):
+        # Checked before _OPEN: "open reels" must not become an app called "reels".
+        if m.group(1):  # "... and scroll": open_website starts autoscroll itself
+            found = Instant("open_website", {"url": _REELS_URL, "keep_scrolling": True},
+                            (f"Opened {_REELS_URL} in front. Scrolling every",),
+                            # "... in front. Scrolling every 10 seconds while ..." -> "Opened Reels. Scrolling every 10 seconds."
+                            lambda r: "Opened Reels. " + r.split(" in front. ", 1)[1].split(" while ")[0] + ".")
+        else:
+            found = Instant("open_website", {"url": _REELS_URL}, (f"Opened {_REELS_URL};",),
+                            lambda r: "Opened Reels.")
+    elif (m := _YOUTUBE.match(t)) and not _YOUTUBE_NOT_A_QUERY.search(query := (m.group(1) or m.group(2))):
+        found = Instant("play_youtube", {"query": query}, ("Playing on YouTube: ",))
     elif (m := _OPEN.match(t)) and not re.search(r"\w\.\w", text):  # "open github.com" is a website, not an app (checked before _normalise removes the dot)
         name = m.group(1).strip()
         if name not in _NOT_AN_APP and not _JOINERS.search(name) and len(name.split()) <= 3:

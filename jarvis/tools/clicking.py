@@ -33,6 +33,7 @@ import time
 from ctypes import wintypes
 
 from jarvis import approval, config
+from jarvis.instant import DRY_RUN_PREFIX  # dry-run results start with it (JARVIS_DRY_RUN)
 from jarvis.tools import pointing, uia
 from jarvis.tools.schema import tool
 from jarvis.tools.screen import front_window_title
@@ -127,7 +128,9 @@ def focus_point(box: tuple[int, int, int, int]) -> tuple[int, int]:
 
 def show_at_focus(label: str) -> None:
     """Fly the cursor to the field that has the keyboard focus, before typing or pressing keys."""
-    if not config.CURSOR_SHOW_ACTIONS:
+    # In a dry run the cursor is the only thing that happens, so it shows
+    # even when "show the cursor when Jarvis clicks or types" is off.
+    if not (config.CURSOR_SHOW_ACTIONS or config.DRY_RUN):
         return
     from _ctypes import COMError
 
@@ -154,6 +157,13 @@ def click(target: str) -> str:
     name = found.control.name if found.control else ""
 
     risky = needs_yes(name, target)
+    if config.DRY_RUN:
+        # Show where, say what, click nothing. A risky click isn't asked
+        # about either: there is nothing to approve when nothing happens.
+        pointer.point(found.x, found.y, found.label)
+        ask = " For real, it would ask the user first." if risky else ""
+        print(f"[click] dry run: {target!r} -> {found.description}")
+        return f"{DRY_RUN_PREFIX}would click {found.description}.{ask} Nothing was clicked."
     # Only YOUR yes counts, and only for the control the question named. There
     # used to be a confirmed=true argument, but the model filled that in, so a
     # web page could talk it into approving its own click (AUDIT-2026-12-17 H1).

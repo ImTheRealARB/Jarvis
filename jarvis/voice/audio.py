@@ -346,7 +346,10 @@ class SentenceSpeaker:
 
     _DONE = None  # sentinel: "no more sentences"
 
-    def __init__(self) -> None:
+    def __init__(self, clock=None) -> None:
+        # clock: the request's timing.Clock, marked "first_audio" when the first
+        # clip goes to the speaker (None = not timed, e.g. alarms).
+        self._clock = clock
         self._text: queue.Queue = queue.Queue()
         self._audio: queue.Queue = queue.Queue()
         self._error: Exception | None = None
@@ -403,6 +406,10 @@ class SentenceSpeaker:
                 indicator.set_state("speaking")
                 indicator.set_status("Speaking")
                 indicator.set_caption(sentence)
+                if self._clock is not None:
+                    # The moment the first clip is handed to the open stream. You
+                    # hear it about one buffer later (WASAPI keeps ~25 ms).
+                    self._clock.mark("first_audio")
                 try:
                     play(samples, rate, stream=stream)
                 except Exception as e:  # e.g. headphones unplugged mid-answer
@@ -444,13 +451,16 @@ class TextReply:
     (indicator.set_reply), so Jarvis is ready for your next request at once.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, clock=None) -> None:
+        self._clock = clock  # the request's timing.Clock: marked "first_text" (None = not timed)
         self.spoke = False
         self._parts: list[str] = []
 
     def say(self, sentence: str) -> None:
         if not sentence.strip() or stop.requested():
             return
+        if self._clock is not None:
+            self._clock.mark("first_text")  # the first words are about to show
         self.spoke = True
         self._parts.append(sentence.strip())
         indicator.set_reply(" ".join(self._parts))

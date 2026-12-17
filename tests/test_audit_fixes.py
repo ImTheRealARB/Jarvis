@@ -180,6 +180,9 @@ def test_h2_stop_is_cleared_when_the_conversation_ends(monkeypatch):
     class Quiet:
         spoke = False
 
+        def __init__(self, clock=None):  # the real speakers take the request's timing clock
+            pass
+
         def say(self, _):
             pass
 

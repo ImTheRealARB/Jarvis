@@ -60,7 +60,7 @@ Wait for `[voice] ready`, then:
 - **Type:** tap **Right Ctrl**, type, and press Enter.
 - **Stop:** tap Right Alt, or press Esc twice, while Jarvis is busy.
 
-Both keys can be changed in Settings > Activation: click the key, then press the one you want. Replies are text; for spoken ones, turn on Settings > Voice > "Speak replies out loud". Your words appear under the orb as you speak. You can also hover the orb for its mic, keyboard and Settings buttons, or left-click the tray icon. To hide the orb while Jarvis is idle, use Settings > App. Follow-ups within about 4 seconds need no key. Prefer a wake word? Set `JARVIS_WAKE_WORD=true` and say "Jarvis, what's the weather?". Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`.
+Both keys can be changed in Settings > Activation: click the key, then press the one you want. Replies are text; for spoken ones, turn on Settings > Voice > "Speak replies out loud". Your words appear under the orb as you speak. You can also hover the orb for its mic, keyboard and Settings buttons, or left-click the tray icon. To hide the orb while Jarvis is idle, use Settings > App. Follow-ups within about 4 seconds need no key. Prefer a wake word? Set `JARVIS_WAKE_WORD=true` and say "Jarvis, what's the weather?". Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`. Each request also writes one line of stage times to `runs\timing.jsonl` (key release to transcript, first model word, tools and first sound); `python -m jarvis.timing` shows the median and 95th percentile of each over the last 50 requests (`-n 200`, `--path instant`).
 
 To start Jarvis at login (hidden, restarted if it crashes), run `powershell -ExecutionPolicy Bypass -File install_startup.ps1`; run it again to remove it.
 
@@ -83,6 +83,7 @@ Settings live in `.env`; only the key and your name are required. To change them
 | `JARVIS_MIC_DEVICE` | system default | Part of a microphone's name |
 | `JARVIS_CITY`, `JARVIS_TIMEZONE` | `Bengaluru`, `Asia/Kolkata` | Location for weather, news and time |
 | `JARVIS_ALLOW_DESKTOP` | `false` | App control, browsing and Claude Code tasks |
+| `JARVIS_DRY_RUN` | `false` | Clicks, typing and key presses only show the cursor and say what they would do |
 | `JARVIS_VAULT` | empty | Obsidian vault used as memory |
 | `JARVIS_CLAUDE_CONNECTORS` | `false` | Gmail, Calendar and Drive through Claude Code |
 | `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` | empty | Spotify control (Premium) |
@@ -102,7 +103,7 @@ pip install --no-deps kokoro-onnx==0.6.1
 
 - **Memory.** Set `JARVIS_VAULT` to an Obsidian vault. Jarvis reads `Jarvis/Profile.md` (you write it) and appends to `Jarvis/Memory.md` when you say "remember that...". Both are sent to the model with each request, so keep secrets out.
 - **Spotify.** Create an app at developer.spotify.com with redirect URI `http://127.0.0.1:8888/callback`, put its ID and secret in `.env`, and say "play some jazz". You log in once in the browser.
-- **Laptop control.** Set `JARVIS_ALLOW_DESKTOP=true`. Needs the `agent-desktop` CLI (npm), OpenCode Browse (`browse.exe` in `~/.local/bin`, extension connected) and the `claude` CLI. Claude Code jobs may edit files inside `Documents` but cannot run shell commands; Stop leaves them running, "stop the Claude Code job" ends one. Jarvis asks for your yes before a risky click (send, buy, delete, overwrite...), and before it acts on anything after reading a web page or your email. "Add a call with Asha tomorrow at 3" opens Google Calendar with the event filled in, and you press Save.
+- **Laptop control.** Set `JARVIS_ALLOW_DESKTOP=true`. Needs the `agent-desktop` CLI (npm), OpenCode Browse (`browse.exe` in `~/.local/bin`, extension connected) and the `claude` CLI. Claude Code jobs may edit files inside `Documents` but cannot run shell commands; Stop leaves them running, "stop the Claude Code job" ends one. Jarvis asks for your yes before a risky click (send, buy, delete, overwrite...), and before it acts on anything after reading a web page or your email. "Add a call with Asha tomorrow at 3" opens Google Calendar with the event filled in, and you press Save. To try a request safely, set `JARVIS_DRY_RUN=true`: the cyan cursor still shows where Jarvis would click or type, and Jarvis says what it would do, but nothing is clicked, typed or pressed (opening apps and pages still happens).
 - **Spreadsheets.** With laptop control and GridCraft installed, "build a DCF for..." writes a checked workbook to `Documents\Jarvis Sheets` (set `JARVIS_GRIDCRAFT_CLI` if GridCraft is elsewhere).
 - **Gmail, Calendar, Drive.** Set `JARVIS_CLAUDE_CONNECTORS=true`. A hidden Claude Code process uses the connectors linked to your Claude account. It starts on your first account question and closes after 10 idle minutes, and it loads only the Gmail, Calendar and Drive connectors (your other Claude Code tools and plugins stay out, which keeps it light and cheap). It can read, search and draft; sending, deleting and sharing are blocked.
 

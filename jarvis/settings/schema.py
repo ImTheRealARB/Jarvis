@@ -102,6 +102,8 @@ SETTINGS: list[Setting] = [
     # --- Permissions
     Setting("JARVIS_ALLOW_DESKTOP", "Control apps and the browser", "Permissions", "bool", "false",
             "Open apps, type, click, use your signed-in browser."),
+    Setting("JARVIS_DRY_RUN", "Dry run: show clicks and typing, do nothing", "Permissions", "bool", "false",
+            "The cursor shows where; nothing is clicked, typed or pressed."),
     Setting("JARVIS_CLAUDE_CONNECTORS", "Gmail, Calendar and Drive via Claude Code", "Permissions", "bool", "false",
             "Reads and drafts; never sends."),
     # --- Keys and integrations

@@ -430,9 +430,10 @@ def _open_stream(session: str, **request):
     return box["stream"]
 
 
-def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> dict | None:
+def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clock=None) -> dict | None:
     """
     One request to the model, STREAMED: the reply arrives word by word.
+    `clock`: this request's timing.Clock (or None), marked when the first word arrives.
 
     Why stream: without it we wait for the whole reply (~3 s) before Jarvis
     says anything. With it, each finished sentence goes to on_sentence (the
@@ -444,6 +445,8 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> 
     """
     extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
     started = time.monotonic()
+    if clock is not None:
+        clock.rounds += 1  # counted when asked, so a stopped round still shows
     stream = _open_stream(
         session_id,  # same id per conversation = cheaper prompt caching
         model=config.JARVIS_MODEL,
@@ -471,6 +474,8 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence) -> 
             content, tool_calls = delta.get("content"), delta.get("tool_calls")
             if first_token is None and (content or tool_calls):
                 first_token = time.monotonic() - started
+                if clock is not None:
+                    clock.mark("first_token")  # only the request's first round counts (see Clock.mark)
             # DeepSeek "thinks" first. Its thinking must be sent back with the
             # tool results, or the API complains, so we keep it.
             reasoning += delta.get("reasoning_content") or ""
@@ -557,13 +562,16 @@ def _record_after_error(turn: list[dict]) -> list[dict]:
     return kept
 
 
-def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool = True) -> str:
+def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool = True, clock=None) -> str:
     """
     Answer one request. Returns the full reply text.
     on_sentence: optional function called with each sentence as soon as it
     is ready (the voice loop passes the speaker or the text reply here; chat.py doesn't).
     spoken: the reply is spoken (True) or shown as text under the orb (False);
     this picks the reply rules in the system prompt.
+    clock: the request's timing.Clock (the voice loop passes one; chat.py and
+    server.py don't). ask() notes on it which path answered, when the model's
+    first word came and when each tool ran. See jarvis/timing.py.
     """
     session_id = session_id or str(uuid.uuid4())
     with _conv_lock:
@@ -612,6 +620,8 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
     shortcut = instant.match(text, TOOL_FUNCTIONS) if approved is None else None
     if shortcut is not None:
         print(f"[instant] {shortcut.tool}({shortcut.arguments}): no model call")
+    if clock is not None:  # which way this request is answered, for the timing log
+        clock.path = "instant" if shortcut is not None else "approved" if approved is not None else "model"
     try:
         for _ in range(MAX_TOOL_ROUNDS):
             if on_sentence:
@@ -633,7 +643,7 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                      "function": {"name": approved.name, "arguments": approved.arguments}}]}
                 approved = None
             else:
-                reply = _stream_round(messages, TOOLS, session_id, on_sentence)
+                reply = _stream_round(messages, TOOLS, session_id, on_sentence, clock)
             if reply is None:  # stopped while the model was writing
                 messages.append({"role": "assistant", "content": "(Stopped by the user.)"})
                 return "Stopped."
@@ -664,7 +674,10 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                 print(f"[jarvis] parallel tools: {names}")
                 if on_sentence:
                     _set_hud(status="Fetching data", state="thinking")
+                batch_started = time.monotonic()
                 results, stopped = _run_tools_parallel(calls)
+                if clock is not None:  # the batch ran as one step, so it is timed as one
+                    clock.tool(f"parallel: {names}", batch_started, time.monotonic())
                 for call, result in zip(calls, results):
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                 if stopped or stop.requested():
@@ -703,6 +716,8 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                 started = time.monotonic()
                 with approval.approving(running_approved.question if running_approved else None):
                     result = _run_tool(name, arguments)
+                if clock is not None:
+                    clock.tool(name, started, time.monotonic())
                 # Written down at once: whatever fails after this line, the
                 # conversation already says that this step ran.
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})

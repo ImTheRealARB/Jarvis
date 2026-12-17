@@ -111,6 +111,11 @@ SPOTIFY_REDIRECT_URI = os.getenv("SPOTIFY_REDIRECT_URI", "http://127.0.0.1:8888/
 
 # Laptop control through agent-desktop: off unless you switch it on.
 ALLOW_DESKTOP = os.getenv("JARVIS_ALLOW_DESKTOP", "false").strip().lower() == "true"
+# Dry run: click, type_text and press_keys fly the cyan cursor to where they
+# WOULD act and report what they would do, but click, type and press nothing.
+# For trying a new request safely. Idea from Freefall's dry-run mode
+# (walidboulanouar/freefall, MIT).
+DRY_RUN = os.getenv("JARVIS_DRY_RUN", "false").strip().lower() == "true"
 # GridCraft's command-line tool, used by build_spreadsheet. If this file
 # doesn't exist, the spreadsheet tool is switched off (and the startup line says so).
 GRIDCRAFT_CLI = Path(os.getenv("JARVIS_GRIDCRAFT_CLI", r"C:\Program Files\GridCraft\gridcraft-cli.exe"))

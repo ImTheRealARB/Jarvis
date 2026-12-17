@@ -52,9 +52,12 @@ import numpy as np
 import sounddevice as sd
 import urllib3
 
-from jarvis import brain, config, llm, net, stop
+from jarvis import brain, config, llm, net, stop, timing
 from jarvis.tools import laptop, screen
 from jarvis.voice import audio, hotkey, indicator, pointer, whisper
+
+# converse()'s trigger names as the timing log shows them ("start" reads oddly there).
+_TRIGGER_NAMES = {"start": "key"}
 
 RATE = 16000
 CHUNK = 1280  # 80 ms
@@ -344,6 +347,9 @@ class Listener:
         self.session_id = str(uuid.uuid4())
         self.last_talk = 0.0
         self.heard_at = 0.0  # monotonic timestamp when user stopped talking
+        # When the talk key last came up (push-to-talk), or None when the
+        # recording ended another way. The timing log measures from it.
+        self.released_at: float | None = None
         self._last_frame_at = time.monotonic()  # detects sleep/resume or unplugged mics
 
     @staticmethod
@@ -588,6 +594,7 @@ class Listener:
                 print(f"[voice] push-to-talk: {limit:.0f} s limit reached, sending")
                 break
         self.heard_at = time.monotonic()
+        self.released_at = released_at  # None if the time limit ended it (then heard_at is used)
         if not chunks:
             return None
         text, reused = live.final(chunks)
@@ -630,7 +637,7 @@ class Listener:
         except (urllib3.exceptions.HTTPError, net.HTTPStatusError) as e:
             print(f"[voice] wake webhook failed: {e}")
 
-    def _answer(self, text: str, speaker) -> str:
+    def _answer(self, text: str, speaker, clock: timing.Clock) -> str:
         """Ask the brain, speaking sentence by sentence; log how long it took."""
         first: list[float] = []
 
@@ -640,17 +647,31 @@ class Listener:
             speaker.say(sentence)
 
         spoken = isinstance(speaker, audio.SentenceSpeaker)
-        reply = brain.ask(text, self.session_id, on_sentence=say, spoken=spoken)
+        reply = brain.ask(text, self.session_id, on_sentence=say, spoken=spoken, clock=clock)
         done = time.monotonic() - self.heard_at
         start = (first[0] - self.heard_at) if first else done
         print(f"[timing] first words {start:.1f}s, full reply {done:.1f}s after you stopped talking")
         return reply
 
-    def _respond(self, text: str, speaker) -> None:
+    def _respond(self, text: str, speaker, clock: timing.Clock) -> None:
         """Answer and speak the whole reply (runs in a worker thread)."""
         try:
-            reply = self._answer(text, speaker)
+            self._respond_and_finish(text, speaker, clock)
+        finally:
+            # One line in runs/timing.jsonl, written AFTER the reply has been
+            # spoken, so it never delays a word. Whatever happened above.
+            clock.mark("done")
+            try:
+                clock.write()
+            except OSError as e:  # e.g. the disk is full: say so, keep Jarvis running
+                print(f"[timing] couldn't write {timing.LOG_FILE}: {e}")
+
+    def _respond_and_finish(self, text: str, speaker, clock: timing.Clock) -> None:
+        """_respond's work: ask the brain, then wait until the reply is spoken or shown."""
+        try:
+            reply = self._answer(text, speaker, clock)
         except Exception as e:  # e.g. no internet, bad API key
+            clock.error = str(e) or type(e).__name__
             print(f"[voice] brain failed: {e}")
             indicator.set_state("error")
             indicator.set_status("Error")
@@ -780,14 +801,22 @@ class Listener:
                     if chimes:
                         audio.play(audio.LISTEN_CHIME, interruptible=False)
                     text = self.record_utterance(START_TIMEOUT_AFTER_WAKE, keep_queued=True)
+            first_turn = True
             while text:
+                # The timing log's stopwatch for this request (jarvis/timing.py).
+                # It starts when you finished asking: the key came up (push-to-talk,
+                # first turn only), you stopped talking, or you pressed Enter.
+                origin = self.released_at if (held_key and first_turn and self.released_at) else self.heard_at
+                clock = timing.Clock(origin, _TRIGGER_NAMES.get(trigger, trigger) if first_turn else "follow-up", text)
+                clock.mark("transcript")  # the text is in hand now
+                first_turn = False
                 print(f"you> {text}")
                 indicator.set_reply("")  # a new request: the last reply goes
                 indicator.set_state("thinking")
                 indicator.set_status("Thinking")
                 indicator.set_caption(text)
-                speaker = audio.SentenceSpeaker() if spoken else audio.TextReply()
-                self._listen_for_stop_while(lambda: self._respond(text, speaker))
+                speaker = audio.SentenceSpeaker(clock) if spoken else audio.TextReply(clock)
+                self._listen_for_stop_while(lambda: self._respond(text, speaker, clock))
                 pointer.release()  # answer spoken: the cursor fades a second later
                 self.last_talk = time.monotonic()
                 if stop.requested():
