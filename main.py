@@ -214,6 +214,13 @@ def _start_helpers() -> None:
             importlib.import_module(name)
 
     threading.Thread(target=preload, daemon=True, name="preload").start()
+    if config.MCP:
+        from jarvis import mcp_server
+
+        # Other programs (Claude Code...) can read the screen and ask for
+        # clicks; every click waits for your spoken yes. Its own thread, which
+        # also does the slow imports, so it adds nothing to the start.
+        mcp_server.start()
 
 if args.server:
     import uvicorn  # noqa: E402
@@ -244,6 +251,11 @@ else:
     indicator.set_talk_handler(listener.request_talk)
     indicator.set_type_handler(listener.request_typed)  # Enter in the overlay's typing pill
     tray.set_talk_action(listener.request_talk)
+    if config.MCP:
+        from jarvis import approval, mcp_server  # noqa: E402 (light: the server's libraries load later)
+
+        # How a program's request is put to you: out loud, then the mic opens.
+        approval.set_announcer(mcp_server.announcer(listener))
     # One line per start in data/jarvis.log, so a slow start shows WHERE the
     # time went. "python" is from the moment Windows created the process
     # (psutil reads that), which covers starting the interpreter itself.

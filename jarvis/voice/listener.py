@@ -52,7 +52,7 @@ import numpy as np
 import sounddevice as sd
 import urllib3
 
-from jarvis import brain, config, decide, llm, net, stop, timing
+from jarvis import approval, brain, config, decide, llm, net, stop, timing
 from jarvis.tools import laptop, screen
 from jarvis.voice import audio, hotkey, indicator, pointer, whisper
 
@@ -653,6 +653,14 @@ class Listener:
             speaker.say(sentence)
 
         spoken = isinstance(speaker, audio.SentenceSpeaker)
+        # Was this your answer to a question another program is waiting on
+        # (the MCP server, approval.ask_owner)? A yes is answered here, with no
+        # model call; the program's own thread then runs the action. Anything
+        # else counts as a no and carries on as a normal request.
+        if (reply := approval.answer_owner(text)) is not None:
+            clock.path = "approved"
+            say(reply)
+            return reply
         reply = brain.ask(text, self.session_id, on_sentence=say, spoken=spoken, clock=clock, gate=gate)
         done = time.monotonic() - self.heard_at
         start = (first[0] - self.heard_at) if first else done

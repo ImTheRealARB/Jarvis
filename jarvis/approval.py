@@ -32,6 +32,7 @@ read_webpage itself is not questioned, although a web address can carry data.
 import contextlib
 import json
 import re
+import threading
 from dataclasses import dataclass
 
 from jarvis.tools.screen import front_window_title
@@ -136,6 +137,11 @@ def covers(label: str) -> bool:
 # --- asked by brain.py (acting after reading outside text) --------------------
 def question_for(name: str, arguments: str, source: str) -> str:
     """The question for a guarded action, built from what it would really do."""
+    return f"I've just read {source}, so I'm checking first. Shall I {describe(name, arguments)}?"
+
+
+def describe(name: str, arguments: str) -> str:
+    """What a guarded action would really do, in words ('click "Send"'), from its arguments."""
     try:
         args = json.loads(arguments or "{}")
     except json.JSONDecodeError:
@@ -156,7 +162,7 @@ def question_for(name: str, arguments: str, source: str) -> str:
         # together from pieces), so an unnamed site is said to be unknown.
         sites = sorted(set(re.findall(r"https?://(?:www\.)?([\w.-]+)", str(args.get("code", "")))))
         action = f"run a script in your signed-in browser on {', '.join(sites) or 'a site it does not name'}"
-    return f"I've just read {source}, so I'm checking first. Shall I {action}?"
+    return action
 
 
 def _short(value, limit: int = 120) -> str:
@@ -167,3 +173,75 @@ def _short(value, limit: int = 120) -> str:
 def not_done(question: str) -> str:
     """The tool result the model sees for an action that waits for your yes."""
     return f"Not done yet. The user is being asked: {question} If they say yes, it runs by itself."
+
+
+# --- asked for ANOTHER program (the MCP server, jarvis/mcp_server.py) -----------
+# Another program on this laptop (Claude Code, say) asks Jarvis to click or
+# type. That program may itself have read a booby-trapped web page, so it is
+# treated like outside text: EVERY action it asks for needs your yes. The
+# difference from the questions above: the program is waiting on the other end
+# of a connection, so its thread blocks in ask_owner() until you answer, then
+# runs the action itself if you said yes.
+#
+# Who can answer: only the voice loop (listener.py calls answer_owner), i.e.
+# you at the laptop. Not chat.py, not the Alexa server, and certainly not the
+# asking program, which only ever gets the result.
+@dataclass
+class _OwnerQuestion:
+    question: str
+    answered: threading.Event
+    yes: bool = False
+
+
+_owner_question: _OwnerQuestion | None = None  # the question being asked right now
+_owner_lock = threading.Lock()  # one such question at a time: a second program waits its turn
+_announce = None  # set by main.py: says the question out loud and opens the microphone
+
+
+def set_announcer(announce) -> None:
+    """main.py hands over how to ask out loud (it needs the listener, which this file can't import)."""
+    global _announce
+    _announce = announce
+
+
+def ask_owner(question: str, timeout: float) -> bool:
+    """
+    Ask YOU, out loud, and wait for the answer (blocks the calling thread).
+    True only for a clear yes (is_yes) within `timeout` seconds; any other
+    reply, or silence, is a no.
+    """
+    global _owner_question
+    if _announce is None:
+        # No voice loop (python main.py --no-voice): nobody could answer, so
+        # say so instead of waiting the full timeout for nothing.
+        raise RuntimeError("Jarvis can't ask the owner: the voice loop is off.")
+    with _owner_lock:
+        asking = _OwnerQuestion(question, threading.Event())
+        _owner_question = asking
+        print(f"[approval] asked for another program: {question}")
+        try:
+            _announce(question)  # may raise (e.g. Jarvis stayed busy): the caller reports it
+            asking.answered.wait(timeout)
+        finally:
+            _owner_question = None
+        print(f"[approval] answer for another program: {'yes' if asking.yes else 'no'}")
+        return asking.yes
+
+
+def answer_owner(text: str) -> str | None:
+    """
+    The voice loop heard you. If a program's question is open, this message
+    answers it: returns the short reply to say for a yes ("Okay.") or None,
+    in which case the message is handled as a normal request (and the
+    question counts as a no, exactly like begin() does for Jarvis's own).
+    """
+    global _waiting
+    asking = _owner_question
+    if asking is None or asking.answered.is_set():
+        return None
+    asking.yes = is_yes(text)
+    # Only the newest question can be answered (see _waiting): a question
+    # Jarvis itself left open before this one is gone too.
+    _waiting = None
+    asking.answered.set()
+    return "Okay." if asking.yes else None

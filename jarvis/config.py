@@ -124,6 +124,26 @@ ALLOW_DESKTOP = os.getenv("JARVIS_ALLOW_DESKTOP", "false").strip().lower() == "t
 # For trying a new request safely. Idea from Freefall's dry-run mode
 # (walidboulanouar/freefall, MIT).
 DRY_RUN = os.getenv("JARVIS_DRY_RUN", "false").strip().lower() == "true"
+# Background mode: Jarvis never takes your real mouse. Clicks go through UI
+# Automation only (the control is told to press itself); a control that can
+# only be clicked with the mouse is reported, not clicked. Your pointer stays
+# where you left it. Idea from Freefall's background mode (walidboulanouar/freefall, MIT).
+BACKGROUND = os.getenv("JARVIS_BACKGROUND", "false").strip().lower() == "true"
+
+# Local MCP server (jarvis/mcp_server.py): lets another program on THIS laptop
+# (Claude Code, another agent) read the screen and ask Jarvis to click or type.
+# Every click, typing or key press it asks for is said out loud and waits for
+# YOUR spoken yes. Off unless switched on; when on, the token is required.
+MCP = os.getenv("JARVIS_MCP", "false").strip().lower() == "true"
+MCP_TOKEN = _optional("JARVIS_MCP_TOKEN")  # the password a program must send (Bearer token)
+MCP_PORT = int(os.getenv("JARVIS_MCP_PORT", "8766"))  # 8765 is Freefall's; 8000 is server.py's
+if MCP and len(MCP_TOKEN or "") < 32:
+    # Without a strong token any program on the laptop (or a web page, via a
+    # trick called DNS rebinding) could read your screen. Refuse to start.
+    raise SystemExit(
+        "JARVIS_MCP is on, so JARVIS_MCP_TOKEN must be a long random password (32+ characters). "
+        "Make one with: python -c \"import secrets; print(secrets.token_urlsafe(32))\""
+    )
 # GridCraft's command-line tool, used by build_spreadsheet. If this file
 # doesn't exist, the spreadsheet tool is switched off (and the startup line says so).
 GRIDCRAFT_CLI = Path(os.getenv("JARVIS_GRIDCRAFT_CLI", r"C:\Program Files\GridCraft\gridcraft-cli.exe"))

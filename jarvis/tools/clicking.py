@@ -11,7 +11,8 @@ cursor flies there so you can see what is about to be clicked, and then:
   2. With the real mouse, when the control supports none of those (or was
      found only by sight): the pointer jumps there, clicks (SendInput, the
      same Windows call a real mouse uses) and jumps straight back to where
-     you left it.
+     you left it. Not in background mode (JARVIS_BACKGROUND): there the
+     click is reported as not done, and the mouse is never touched.
 
 It is much faster than the agent-desktop route (snapshot, read refs,
 click: 5-10 s), at about 2-3 s.
@@ -175,6 +176,14 @@ def click(target: str) -> str:
         pointer.point(found.x, found.y, found.label).wait(1.0)  # you see where, then it clicks
     how = uia.act(found.control) if found.control else None
     if how is None:
+        if config.BACKGROUND:
+            # Background mode (JARVIS_BACKGROUND): your mouse is never taken.
+            # This control can only be clicked with it (or was found only by
+            # sight), so say so instead of quietly grabbing the pointer.
+            print(f"[click] background mode: {target!r} needs the mouse, not clicked")
+            return (f"Couldn't click {found.description} without the mouse, and background mode keeps the "
+                    "mouse the user's, so nothing was clicked. Tell the user: they can click it themselves, "
+                    "or turn background mode off in Settings.")
         _mouse_click(found.x, found.y)
         how = "clicked (with the mouse)"
     _settle(front_window_title())  # so the report below names the window the click led to

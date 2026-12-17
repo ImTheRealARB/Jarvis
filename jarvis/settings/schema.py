@@ -109,6 +109,13 @@ SETTINGS: list[Setting] = [
             "Open apps, type, click, use your signed-in browser."),
     Setting("JARVIS_DRY_RUN", "Dry run: show clicks and typing, do nothing", "Permissions", "bool", "false",
             "The cursor shows where; nothing is clicked, typed or pressed."),
+    Setting("JARVIS_BACKGROUND", "Background mode: never take my mouse", "Permissions", "bool", "false",
+            "Clicks go through UI Automation only; a click that needs the mouse is skipped."),
+    Setting("JARVIS_MCP", "Let other programs use Jarvis (MCP server)", "Permissions", "bool", "false",
+            "Claude Code and other agents can read the screen; every click asks you out loud."),
+    Setting("JARVIS_MCP_TOKEN", "MCP server token", "Permissions", "secret",
+            hint="A long random password (32+ characters) the program must send."),
+    Setting("JARVIS_MCP_PORT", "MCP server port", "Permissions", "number", "8766", minimum=1024, maximum=65535),
     Setting("JARVIS_CLAUDE_CONNECTORS", "Gmail, Calendar and Drive via Claude Code", "Permissions", "bool", "false",
             "Reads and drafts; never sends."),
     # --- Keys and integrations
