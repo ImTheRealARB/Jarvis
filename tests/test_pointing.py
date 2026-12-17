@@ -135,3 +135,23 @@ def test_cursor_modules_leave_other_modules_windows_calls_working():
 
     left, top, right, bottom = screen.front_monitor_box()
     assert right > left and bottom > top
+
+
+def test_find_by_sight_asks_the_pointing_model_not_the_screen_reader(monkeypatch):
+    # Pointing and screen reading use different models (config.POINT_MODEL vs
+    # VISION_MODEL): muse-ember reads screens fast but misplaced points.
+    from PIL import Image
+    from jarvis import config
+    monkeypatch.setattr(config, "POINT_MODEL", "point-model")
+    monkeypatch.setattr(config, "VISION_MODEL", "vision-model")
+    monkeypatch.setattr(pointing, "front_monitor_box", lambda: (0, 0, 200, 100))
+    monkeypatch.setattr(pointing.ImageGrab, "grab", lambda **kw: Image.new("RGB", (200, 100)))
+    asked = {}
+
+    def fake_complete(session, **body):
+        asked["model"] = body["model"]
+        return '{"x": 50, "y": 50}'
+
+    monkeypatch.setattr(pointing.llm, "complete", fake_complete)
+    assert pointing.find_by_sight("the save button") == (50, 50)
+    assert asked["model"] == "point-model"

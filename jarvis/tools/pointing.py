@@ -9,7 +9,7 @@ How it finds the thing, cheapest first:
      one number (~1 s, no image). The pointer goes to that control's centre.
   2. If the list is empty (some apps describe nothing, and windows run as
      administrator refuse to) or nothing on it matches, a screenshot of the
-     front monitor goes to the image model (config.VISION_MODEL) with a
+     front monitor goes to the image model (config.POINT_MODEL) with a
      light grid drawn on it, labelled every 100 pixels. The model answers
      with pixel coordinates in that image, which are scaled back to screen
      pixels. The grid gives it rulers to read, so its numbers land closer.
@@ -134,7 +134,7 @@ def find_by_sight(target: str) -> tuple[int, int] | None:
     picture = base64.b64encode(buffer.getvalue()).decode()
     reply = llm.complete(
         _SESSION,
-        model=config.VISION_MODEL,
+        model=config.POINT_MODEL,  # placing a point, not describing: see config.POINT_MODEL
         # The model thinks before it answers (~60-100 hidden tokens), and that
         # counts against this cap: 100 once left no room for the answer.
         max_tokens=1000,

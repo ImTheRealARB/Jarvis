@@ -99,6 +99,14 @@ REASONING_EFFORT = os.getenv("JARVIS_REASONING_EFFORT", "minimal")
 # JARVIS_VISION_MODEL=claude-haiku-5-5 if you want ~1 s faster looks.
 # The free version is gone (see JARVIS_MODEL); muse-ember-1.1 is the same model.
 VISION_MODEL = os.getenv("JARVIS_VISION_MODEL", "muse-ember-1.1")
+# The model that finds WHERE something is on a screenshot (pointing, guide
+# mode, click-by-sight). Kept apart from VISION_MODEL because describing a
+# screen and placing a point are different skills. Measured 2026-12-17 (28 Go
+# models, Brave dock icon + Recycle Bin, 3 tries each on one screenshot):
+# gpt-6-luna 12/12 hits, 2.9-3.8 s, ~$0.0005 a look; muse-ember-1.1 0/6,
+# claude-haiku-5-5 3/6, gemini-4-argon 0/6 at $0.021. But Luna read the
+# screen ~1 s slower than muse-ember, so screen reading stays on VISION_MODEL.
+POINT_MODEL = os.getenv("JARVIS_POINT_MODEL", "gpt-6-luna")
 
 # --- Server: the shared secret the Alexa skill must send -------------------
 # Without it, anyone who finds your tunnel URL could talk to your Jarvis.
