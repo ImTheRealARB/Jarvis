@@ -77,35 +77,28 @@ OPENCODE_GO_BASE_URL = os.getenv("OPENCODE_GO_BASE_URL", "https://opencode.ai/in
 #   muse-ember-1.1 @minimal        18/18, first token 1.00 s median, allowance 0.000105
 #   subq-savant-1.4-free @minimal  18/18, first token 2.56 s median, free
 #   deepseek-v4.1-flash @minimal   18/18, first token 2.70 s median, allowance 0.000414
-# So the paid Muse Ember is the brain: the fastest by 2.5x and a quarter of
-# Flash's cost. For zero allowance, set JARVIS_MODEL=subq-savant-1.4-free.
-JARVIS_MODEL = os.getenv("JARVIS_MODEL", "muse-ember-1.1")
+# So the paid Muse Ember was the brain for three days. Then (2026-12-19) it was
+# measured again with Jarvis's real prompt and tools, 24 requests each, side by side:
+#   gpt-6-luna @minimal      whole decision in 0.89 s median, 2.05 s worst, $0.0004
+#   glm-5.3-flash            1.01 s, 1.86 s worst, $0.0004, two wrong tools
+#   muse-ember-1.1           1.26 s, 4.81 s worst, $0.0001
+# One at a time, 16 each: Luna 1.31 s (none over 2 s), Muse 1.47 s (3 over 2 s).
+# Luna also sees pictures well enough to place a click (POINT_MODEL below), so
+# the brain can look at a screenshot itself. $15 a month is ~37,000 decisions.
+# For zero allowance, set JARVIS_MODEL=subq-savant-1.4-free.
+JARVIS_MODEL = os.getenv("JARVIS_MODEL", "gpt-6-luna")
 # How hard the model "thinks" before answering, sent with EVERY call to Go
 # (brain, control picker, screen reading). "minimal", because it is the
 # lowest level all the models here accept: Muse Ember rejects "none" (400
 # error), and DeepSeek thinks 0 tokens at "minimal" just as at "none".
 # Raise it (low) only if tools start being chosen badly: it adds seconds.
 REASONING_EFFORT = os.getenv("JARVIS_REASONING_EFFORT", "minimal")
-# The model that reads screenshots for look_at_screen (a separate call, so
-# the brain's conversation stays text-only and cheap). Measured 2026-12-08
-# on one full-size 1920x1080 monitor with a known answer (title + clock):
-#   claude-haiku-5-5 1.7-1.9 s, always right; glm-5.3-flash 2.3-3.1 s, right
-#   at full size but misread the clock on smaller images; deepseek-v4.1-flash
-#   5.3 s and misread a word. All on OpenCode Go.
-# Re-measured 2026-12-16 with allowance per look: claude-haiku-5-5 0.0015
-# (about 6x a Flash brain round), 2.2-3.4 s; muse-ember-1.1-free 0 (free),
-# 3.5-3.9 s at "minimal" reasoning, read the clock and video titles right
-# and said so when it couldn't see something. Free wins; set
-# JARVIS_VISION_MODEL=claude-haiku-5-5 if you want ~1 s faster looks.
-# The free version is gone (see JARVIS_MODEL); muse-ember-1.1 is the same model.
-VISION_MODEL = os.getenv("JARVIS_VISION_MODEL", "muse-ember-1.1")
 # The model that finds WHERE something is on a screenshot (pointing, guide
-# mode, click-by-sight). Kept apart from VISION_MODEL because describing a
-# screen and placing a point are different skills. Measured 2026-12-17 (28 Go
+# mode, click-by-sight). Its own setting, because placing a point is a
+# different skill from reading a screen. Measured 2026-12-17 (28 Go
 # models, Brave dock icon + Recycle Bin, 3 tries each on one screenshot):
 # gpt-6-luna 12/12 hits, 2.9-3.8 s, ~$0.0005 a look; muse-ember-1.1 0/6,
-# claude-haiku-5-5 3/6, gemini-4-argon 0/6 at $0.021. But Luna read the
-# screen ~1 s slower than muse-ember, so screen reading stays on VISION_MODEL.
+# claude-haiku-5-5 3/6, gemini-4-argon 0/6 at $0.021.
 POINT_MODEL = os.getenv("JARVIS_POINT_MODEL", "gpt-6-luna")
 
 # --- Server: the shared secret the Alexa skill must send -------------------

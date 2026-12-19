@@ -1,13 +1,15 @@
 """
 screen.py: lets Jarvis SEE the laptop screen.
 
-look_at_screen(question):
+look_at_screen():
   1. takes a screenshot (Pillow's ImageGrab) of the monitor with the
      window in front (or of both monitors if asked),
-  2. resizes it cleanly (LANCZOS) and sends it as high-clarity 4:4:4 JPEG
-     to the vision model (config.VISION_MODEL) over the shared OpenCode Go
-     TLS pool (jarvis/llm.py),
-  3. returns that model's answer as plain text so brain.py stays text-only.
+  2. resizes it cleanly (LANCZOS) and keeps it as high-clarity 4:4:4 JPEG,
+  3. brain.py attaches it to the next message (picture()), so the brain sees
+     the screen with its own eyes.
+Until 2026-12-19 a second model looked instead and described the screen in
+words, which the brain then read: one extra model call (2-3 s) for every look,
+and the brain only knew what that description happened to mention.
 
 Screenshots are taken only when the model asks or when you press the
 hotkey / click the orb (never on a timer), and they are not saved to disk.
@@ -27,16 +29,10 @@ import ctypes
 import io
 import threading
 import time
-import uuid
 
 from PIL import Image, ImageGrab
 
-from jarvis import config
-from jarvis import llm
 from jarvis.tools.schema import tool
-
-# OpenCode Go rejects requests without a session header; one id per run is fine.
-_SESSION = str(uuid.uuid4())
 
 # Longest side of the image we send. 1920 keeps spreadsheet-sized text
 # readable; bigger images cost more and take longer.
@@ -162,59 +158,43 @@ def _screenshot_jpeg(all_monitors: bool) -> str:
     return base64.b64encode(buffer.getvalue()).decode()
 
 
-def look_at_screen(question: str, all_monitors: bool = False) -> str:
+# The newest screenshot the brain asked for, until something changes the screen.
+_picture: str | None = None
+
+
+def picture() -> str | None:
+    """The screenshot to show the brain with this round (base64 JPEG), or None."""
+    return _picture
+
+
+def forget_picture() -> None:
+    """Out of date: Jarvis acted, or a new request began."""
+    global _picture
+    _picture = None
+
+
+def look_at_screen(all_monitors: bool = False) -> str:
+    global _picture
     started = time.monotonic()
-    title = front_window_title()
-    image = _screenshot_jpeg(all_monitors)
-    # Same reasoning level as the brain: left unset, Muse Ember thought through
-    # its whole 500-token budget and returned no answer (measured 2026-12-16).
-    extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
-    answer = llm.complete(
-        _SESSION,
-        model=config.VISION_MODEL,
-        **extra,
-        max_tokens=500,
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": (
-                            "This is a screenshot of a Windows laptop. Answer the question "
-                            "factually and briefly, from what is visible only. Quote exact text "
-                            "and numbers where they matter. If you can't see it, say so.\n\n"
-                            f"Question: {question}"
-                        ),
-                    },
-                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}},
-                ],
-            }
-        ],
-    )
-    answer = answer.strip()
-    if not answer:  # fail loudly: an empty answer must not read as "nothing there"
-        raise RuntimeError(f"the vision model ({config.VISION_MODEL}) returned no answer")
+    _picture = _screenshot_jpeg(all_monitors)
     print(f"[timing] look_at_screen {time.monotonic() - started:.1f}s")
-    return f"Window in front: '{title}'. What the screen shows: {answer}"
+    return f"Screenshot taken, with '{front_window_title()}' in front. It is attached below: answer from it."
 
 
 TOOLS = [
     (
         tool(
             "look_at_screen",
-            "See what is on the laptop screen right now and answer a question about it. "
-            "Use it whenever the screen matters: 'what's this', 'read this', 'what am I looking at', "
-            "and to CHECK clicks or complex typing before you tell the user it's done. "
-            "Ask a specific question, e.g. 'Which cells in column B show an error?'.",
+            "See the laptop screen: you get a screenshot to look at. Use it when you need what the list of "
+            "controls can't tell you: 'what's this', 'read this', 'what am I looking at', pictures, charts, "
+            "long text. Not needed before a click on something that is on the list.",
             {
-                "question": {"type": "string", "description": "What you want to know about the screen"},
                 "all_monitors": {
                     "type": "boolean",
                     "description": "Look at both monitors (less detail). Default: only the monitor with the window in front.",
                 },
             },
-            ["question"],
+            [],
         ),
         look_at_screen,
     ),

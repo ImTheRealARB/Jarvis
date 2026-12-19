@@ -137,13 +137,12 @@ def test_cursor_modules_leave_other_modules_windows_calls_working():
     assert right > left and bottom > top
 
 
-def test_find_by_sight_asks_the_pointing_model_not_the_screen_reader(monkeypatch):
-    # Pointing and screen reading use different models (config.POINT_MODEL vs
-    # VISION_MODEL): muse-ember reads screens fast but misplaced points.
+def test_find_by_sight_asks_the_pointing_model_not_the_brain(monkeypatch):
+    # Placing a point has its own model setting (config.POINT_MODEL).
     from PIL import Image
     from jarvis import config
     monkeypatch.setattr(config, "POINT_MODEL", "point-model")
-    monkeypatch.setattr(config, "VISION_MODEL", "vision-model")
+    monkeypatch.setattr(config, "JARVIS_MODEL", "brain-model")
     monkeypatch.setattr(pointing, "front_monitor_box", lambda: (0, 0, 200, 100))
     monkeypatch.setattr(pointing.ImageGrab, "grab", lambda **kw: Image.new("RGB", (200, 100)))
     asked = {}

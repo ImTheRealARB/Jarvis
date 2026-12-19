@@ -14,8 +14,9 @@ cursor flies there so you can see what is about to be clicked, and then:
      you left it. Not in background mode (JARVIS_BACKGROUND): there the
      click is reported as not done, and the mouse is never touched.
 
-It is much faster than the agent-desktop route (snapshot, read refs,
-click: 5-10 s), at about 2-3 s.
+The quick way in (2026-12-19): the model already has the window's numbered
+controls (tools/eyes.py), so it passes the number and no searching happens.
+Searching by name costs one or two extra model calls (3-10 s).
 
 The safety rule stays: a control whose name says it would send, buy, pay,
 delete, post or submit is not clicked until you've said yes. The tool
@@ -35,7 +36,7 @@ from ctypes import wintypes
 
 from jarvis import approval, config
 from jarvis.instant import DRY_RUN_PREFIX  # dry-run results start with it (JARVIS_DRY_RUN)
-from jarvis.tools import pointing, uia
+from jarvis.tools import eyes, pointing, uia
 from jarvis.tools.schema import tool
 from jarvis.tools.screen import front_window_title
 from jarvis.voice import pointer
@@ -150,9 +151,16 @@ def show_at_focus(label: str) -> None:
 
 
 # --- the tool ----------------------------------------------------------------------
-def click(target: str) -> str:
+def _find(target: str, number: int | None) -> pointing.Found | None:
+    """By its number in the list the model was shown (instant), else by searching for its name (a model call or two)."""
+    if number is not None and (hit := eyes.control(int(number), target)) is not None:
+        return pointing.found_control(*hit)
+    return pointing.find(target)
+
+
+def click(target: str, number: int | None = None) -> str:
     started = time.monotonic()
-    found = pointing.find(target)
+    found = _find(target, number)
     if found is None:
         return f"Couldn't find '{target}' on the screen, so nothing was clicked. Tell the user."
     name = found.control.name if found.control else ""
@@ -195,12 +203,13 @@ TOOLS = [
     (
         tool(
             "click",
-            "Click a button, tab, link, menu item or check box in the app in front, by its name or what "
-            "it does: 'Save', 'the Insert tab', 'Reply', 'Remember me'. About 2-3 s; prefer it over "
-            "desktop clicks. It finds the control itself, so don't look at the screen first. Clicks that "
-            "would send, buy, pay, delete, post or submit ask the user for a yes by themselves.",
+            "Click a button, tab, link, menu item, text box or check box in the window in front. Give its "
+            "number from the numbered list of the window (instant). If it isn't on the list, leave the "
+            "number out and describe it: click then searches the screen for it (3+ s). Clicks that would "
+            "send, buy, pay, delete, post or submit ask the user for a yes by themselves.",
             {
-                "target": {"type": "string", "description": "What to click, in plain words"},
+                "target": {"type": "string", "description": "Its name as listed, or what it is in plain words"},
+                "number": {"type": "integer", "description": "Its number in the list of the window in front"},
             },
             ["target"],
         ),

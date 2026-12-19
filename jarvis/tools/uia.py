@@ -35,7 +35,7 @@ written for Jarvis.
 
 import ctypes
 import re
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 # The list sent to the model is capped so the prompt stays small and fast.
@@ -94,6 +94,7 @@ class Window:
     title: str
     box: tuple[int, int, int, int]
     controls: list[Control]
+    hwnd: int = 0  # Windows' own number for this window (see still_there)
 
 
 def clean_name(name: str) -> str:
@@ -250,12 +251,37 @@ def _read_front_window() -> Window:
         element = found.GetElement(i)
         b = element.CachedBoundingRectangle
         raw.append((element.CachedName or "", element.CachedControlType, (b.left, b.top, b.right, b.bottom), element))
-    return Window(buffer.value, window_box, trim(raw, window_box))
+    return Window(buffer.value, window_box, trim(raw, window_box), hwnd)
 
 
 def read_front_window() -> Window:
     """The front window's controls (about 0.1 s). Raises if UIA can't read it."""
     return _worker.submit(_read_front_window).result(timeout=10)
+
+
+def start_reading() -> Future:
+    """Start reading the front window and return at once; .result() gives the Window (eyes.py)."""
+    return _worker.submit(_read_front_window)
+
+
+def _still_there(control: Control, window: Window) -> bool:
+    """Runs on the UIA thread. Asks the app itself, through the live element."""
+    from _ctypes import COMError
+
+    if _user32.GetForegroundWindow() != window.hwnd:
+        return False
+    try:
+        r = control.element.CurrentBoundingRectangle
+        # Compared the way the list was made: shortened name, box clipped to the window.
+        return (clean_name(control.element.CurrentName) == control.name
+                and _clip((r.left, r.top, r.right, r.bottom), window.box) == control.box)
+    except COMError:  # the app threw the control away (the page changed)
+        return False
+
+
+def still_there(control: Control, window: Window) -> bool:
+    """Is this control still in the front window, with the same name, in the same place? (a few ms)"""
+    return _worker.submit(_still_there, control, window).result(timeout=10)
 
 
 def warm_up() -> None:

@@ -710,8 +710,7 @@ TOOLS = [
         tool(
             "open_app",
             "Open a Windows app by name (anything in the Start menu: Notepad, Spotify, WhatsApp, "
-            "Calculator...). Fast, and waits until its window is in front. Prefer this over "
-            "desktop ['launch', ...].",
+            "Calculator...). Fast, and waits until its window is in front.",
             {"name": {"type": "string"}},
             ["name"],
         ),
@@ -751,17 +750,6 @@ TOOLS = [
             ["title", "start"],
         ),
         new_calendar_event,
-    ),
-    (
-        tool(
-            "desktop",
-            "Read the controls and text of a Windows app with the agent-desktop CLI. It can't click or type: "
-            "use click / type_text / press_keys / open_app for that. Pass the arguments as a list: "
-            "['list-apps'], or ['snapshot','--app','AppName','-i','--compact'] to see an app's elements.",
-            {"args": {"type": "array", "items": {"type": "string"}}},
-            ["args"],
-        ),
-        desktop,
     ),
     (
         tool(

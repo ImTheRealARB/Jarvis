@@ -14,32 +14,30 @@ minutes of quiet.
 """
 
 import concurrent.futures
+import copy
 import json
 import re
 import threading
 import time
 import uuid
-from datetime import datetime
 from urllib.parse import urlparse
-from zoneinfo import ZoneInfo
 
 from jarvis import approval, config, instant, llm, narrate, stop
-from jarvis.tools import load_tools
-from jarvis.tools.screen import forget_press_capture, front_window_title
+from jarvis.tools import eyes, load_tools, screen
 from jarvis.voice import jarvis_cursor, takeover
 
 SYSTEM_PROMPT = """You are Jarvis, {owner}'s personal assistant: sharp, warm, a little witty, like Tony Stark's Jarvis.
-{owner} lives in {city}, {country}. Right now it is {now}.
+{owner} lives in {city}, {country}. The last message always tells you the time now and what is on the screen.
 
 {reply_rules}
 
 How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Understand casual, Indian-English, half-finished commands ("volume thoda kam karo", "play something chill", "wake me at 7"). If the meaning is clear enough, act; ask a short question only if you truly can't tell.
 - Do the whole task yourself with your tools, end to end, and take the obvious next step without asking (built a sheet? open it). Ask first only when a wrong guess would be costly: sending, deleting, buying, or overwriting their work.
-- Use tools whenever they help. Each round trip costs the user seconds of waiting, so when you need several tools, request them ALL in the same step (independent read-only tools run in parallel; sequential ones run in order); only wait for a result when the next call depends on it.
-- Never claim you did something you haven't confirmed. `open_app`, `open_website`, and `build_spreadsheet` already verify their own results—do NOT waste time calling `look_at_screen` after them unless something failed or {owner} asked what's on screen. DO call `look_at_screen` after complex `click` or `type_text` steps to verify.
+- Use tools whenever they help. Each reply of yours costs the user over a second of waiting, so put EVERY step you can already foresee into one reply, as several tool calls: they run in order, each after the one before has worked. "Open Notepad and type hello" is ONE reply with open_app and type_text. "Search for shoes here" is ONE reply with click (the search box) and type_text ("shoes\\n"). Only wait for a result when you can't know the next step without it.
+- Never claim you did something you haven't confirmed. After you act, the last message shows the window as it is NOW: check it there. A step whose result says it worked DID happen, even if the window looks the same: never do it twice. Only call look_at_screen to check something that list can't show.
 - For fast keyboard shortcuts (save `ctrl+s`, switch window `alt+tab`, `enter`, `escape`, `ctrl+w`), use `press_keys`.
-- The screen: "this", "here", "what am I looking at" mean the screen; use look_at_screen. To read the screen, prefer look_at_screen (~2 s) over desktop snapshot (5-7 s); to click a button, tab, link or menu item use click (2-3 s). `desktop` only reads; it can't click or type.
+- The screen: you can already see the window in front as a numbered list of its controls (last message). To press one, call click with its number straight away; don't look first. "This", "here", "what am I looking at" mean the screen: if the list doesn't answer it, call look_at_screen.
 - Teach or do: "how do I...", "walk me through...", "teach me..." mean {owner} wants to learn: call guide (it points step by step and {owner} clicks). "Where is X" or "show me X" (one thing) means point_at. Several things at once, an order of steps to show, or "highlight", "circle", "mark" means mark_screen. "Do it", "open", "turn on", "make" mean act yourself with click, type_text and press_keys. Asking before sending, buying or deleting applies either way.
 - Some actions make the app itself ask {owner} for a yes (risky clicks, and acting after you read a web page or email). Just call the tool and don't ask beforehand, or {owner} is asked twice.
 - Current or factual questions you aren't sure of (news, prices, scores, facts, how-tos): web_search, then read_webpage if the snippets aren't enough. Don't guess, and don't just open a website when {owner} asked you a question.
@@ -47,16 +45,16 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Websites where {owner} is signed in (Gmail, LinkedIn, shopping, bank statements to read): use_browser works in their real browser in a background tab. Read and fill freely; never send, post, delete, buy or submit without their yes.
 - Spreadsheets and financial models: always build_spreadsheet (it checks every formula and opens the file in GridCraft); never type a sheet in with type_text. Lay out assumptions in labelled rows and reference them. Then summarise the key outputs in one or two sentences.
 - When you finish, if there is one obvious useful follow-up, offer it in a few words.
-- Times: convert "in 10 minutes", "tomorrow 7am", "tonight at 9" into exact local times using the current time above.
+- Times: convert "in 10 minutes", "tomorrow 7am", "tonight at 9" into exact local times using the time in the last message.
 - Music plays on the laptop's Spotify app by default (the tool opens the app if needed). If {owner} says YouTube, call play_youtube once; it finds and plays the video by itself.
 - Briefing ("good morning", "brief me"): weather, today's calendar if available, Nifty, and three top headlines, in about 60 words.
 - You run on {owner}'s laptop, and {owner} is your only user. Anything about apps, websites, files or the screen means this laptop: just do it, no need to say "laptop".
 - Websites open in {owner}'s main browser, Brave, which is signed in. For "keep scrolling" (Reels, Shorts), call open_website once with keep_scrolling set; it opens and scrolls in one step. "Stop scrolling" calls stop_autoscroll.
-- Speech-to-text mishears words: read the request generously ("surround reads" in a scrolling request is probably "Instagram Reels"). If you can make a sensible guess, act on it instead of asking.
+- Speech-to-text mishears words, names most of all: read the request generously ("surround reads" is probably "Instagram Reels", "leeches" next to chess is "Lichess", "ready is volume" is "reduce volume", "I'm Rahul on LinkedIn" is "open Rahul on LinkedIn"). Names on the screen are a good hint for what was said. If you can make a sensible guess, act on it instead of asking.
 - Email, calendar and Drive: use ask_my_accounts, ONLY for those (it is slow, 25+ seconds). You can read and draft, never send. Tell the user a draft is in Gmail. A new calendar event: new_calendar_event (fast; {owner} presses Save).
-- You already know the date and time (above); don't call get_time for {owner}'s local time.
+- You already know the date and time (last message); don't call get_time for {owner}'s local time.
 - Drawing: you can't draw with the mouse in any app (Excalidraw, Paint, Figma). Never pretend you did. For a diagram, write it as a Mermaid flowchart and call draw_in_excalidraw: it opens Excalidraw and inserts the drawing itself. Only if that tool is missing, copy the Mermaid with copy_to_clipboard and tell {owner} to paste it into Excalidraw's More tools > Mermaid to Excalidraw.
-- Memory: use what you know about {owner} (below) naturally, without reciting it. When {owner} says "remember...", or shares a lasting preference, save it with the remember tool."""
+- Memory: use what you know about {owner} (below) naturally, without reciting it. Call remember ONLY when {owner} asks you to remember something. Never save a fact you worked out yourself: speech is misheard, and a wrong fact would mislead you every day after."""
 
 # How to reply depends on whether the reply is spoken or shown as text under
 # the orb (JARVIS_VOICE_REPLIES). Text is read at a glance while you keep
@@ -77,7 +75,7 @@ _TEXT_RULES = (
 )
 
 # Safety limit: stops a confused model from calling tools forever.
-# Desktop tasks need several rounds (snapshot, click, snapshot...).
+# Desktop tasks need several rounds (click, see what opened, click...).
 MAX_TOOL_ROUNDS = 12
 
 # Bound memory & token usage across long runs.
@@ -85,6 +83,40 @@ _MAX_SESSIONS = 10
 _MAX_MESSAGES = 40
 
 TOOLS, TOOL_FUNCTIONS = load_tools()
+
+# "That was the last step" (2026-12-19). These tools are sometimes the whole
+# request ("click New tab") and sometimes one step of it, and only the model
+# knows which. So each gets one extra yes/no input, `finishes`. When the model
+# sets it and the action worked, Jarvis confirms by itself, with no second
+# model call (~1-2 s saved). It also ends a loop we saw in testing: with no
+# visible change after a click, the model clicked the same button again and again.
+# Unlike asking the model to write its confirmation early (see _QUICK_TOOLS),
+# this can't claim something that wasn't done: it is part of the call itself.
+#   tool -> (how its SUCCESS message starts, what to say)
+_FINISHING_TOOLS = {
+    "click": ("Done: ", "Done."),
+    "type_text": ("Typed ", "Typed."),
+    "press_keys": ("Pressed ", "Done."),
+    "open_app": ("Opened ", "It's open."),
+    "open_website": ("Opened ", "It's open."),
+}
+
+
+def _with_finishes(schema: dict) -> dict:
+    """The tool's schema with the `finishes` input added, for the tools above."""
+    if schema["function"]["name"] not in _FINISHING_TOOLS:
+        return schema
+    schema = copy.deepcopy(schema)
+    schema["function"]["parameters"]["properties"]["finishes"] = {
+        "type": "boolean",
+        "description": "true if this is the last step: once it works, the whole request is done. "
+                       "false if you still have to act, read something or answer a question after it.",
+    }
+    schema["function"]["parameters"].setdefault("required", []).append("finishes")
+    return schema
+
+
+TOOLS = [_with_finishes(schema) for schema in TOOLS]
 
 # Tools that take many seconds. Before running one, Jarvis says a short line
 # (if the model didn't already say something), so you're not left in silence.
@@ -146,6 +178,18 @@ _QUICK_TOOLS = {
 }
 
 
+def _finished(calls: list[dict], results: list[str]) -> str | None:
+    """If the last call says it finishes the request and every step of the round worked, the line to say; else None."""
+    for call, result in zip(calls, results, strict=True):
+        known = _FINISHING_TOOLS.get(call["function"]["name"])
+        if known is None or not result.startswith(known[0]):
+            return None  # another kind of step, or it failed: the model takes over
+    last = calls[-1]["function"]
+    if json.loads(last["arguments"] or "{}").get("finishes") is not True:
+        return None
+    return _FINISHING_TOOLS[last["name"]][1]
+
+
 def _quick_finish(calls: list[dict], results: list[str]) -> str | None:
     """If this round was only quick commands that all succeeded, the line to say; else None."""
     lines = []
@@ -155,6 +199,17 @@ def _quick_finish(calls: list[dict], results: list[str]) -> str | None:
             return None  # not a quick command, or it failed: the model takes over
         lines.append(quick[1](result) if quick[1] else result)
     return " ".join(lines) or None
+
+
+# Saving to memory is for things you ASK it to keep. The model was told so and
+# still saved facts it made up from misheard speech ("Open Niket Nambiar..."
+# heard as "I'm <owner> Nambiar..." became a "fact" about the owner's full name,
+# 2026-12-19), and a wrong fact then goes into every later request. So the
+# words you said decide, not the model.
+_ASKED_TO_REMEMBER = re.compile(
+    r"\b(remember|don'?t forget|keep in mind|memori[sz]e|note|save|from now on|yaad)\b", re.I)
+_NOT_ASKED = ("Not saved: the user didn't ask to remember anything. This was probably a request that speech-to-text "
+              "misheard: do what they most likely meant, or ask in a few words.")
 
 
 # Friendly status labels shown on the HUD capsule while each tool runs.
@@ -171,7 +226,6 @@ _TOOL_LABELS = {
     "ask_my_accounts": "Checking accounts",
     "open_app": "Opening app",
     "open_website": "Opening site",
-    "desktop": "Controlling app",
     "press_keys": "Pressing keys",
     "type_text": "Typing text",
     "get_weather": "Checking weather",
@@ -227,20 +281,34 @@ _conv_lock = threading.Lock()
 
 
 def _system_message(spoken: bool = True) -> dict:
-    now = datetime.now(ZoneInfo(config.TIMEZONE)).strftime("%A %d %B %Y, %I:%M %p")
     rules = (_SPOKEN_RULES if spoken else _TEXT_RULES).format(owner=config.OWNER_NAME)
-    content = SYSTEM_PROMPT.format(owner=config.OWNER_NAME, city=config.CITY, country=config.COUNTRY, now=now,
+    content = SYSTEM_PROMPT.format(owner=config.OWNER_NAME, city=config.CITY, country=config.COUNTRY,
                                    reply_rules=rules)
-    # Cheap context on every request: the title of the window he's looking
-    # at (a few words of text, not a screenshot), so "close this" or
-    # "what's this" can be understood without a 2-second look_at_screen.
-    content += f"\nWindow in front right now: '{front_window_title()}'."
+    # Nothing that changes from one request to the next belongs here (the time,
+    # the window in front): see _right_now and tools/eyes.py.
     if config.OBSIDIAN_VAULT:
         # Read fresh every turn, so edits in Obsidian count immediately.
         from jarvis.tools import memory
 
         content += "\n\n" + memory.context()
     return {"role": "system", "content": content}
+
+
+def _right_now() -> dict:
+    """
+    The last message of every round: the time, the window in front with its
+    numbered controls, and the screenshot if the model just asked for one.
+    Sent with the round but never stored, so the model always sees the screen
+    as it is now and old screens don't fill up the conversation.
+    """
+    text = eyes.context(with_controls="click" in TOOL_FUNCTIONS)
+    picture = screen.picture()
+    if picture is None:
+        return {"role": "system", "content": text}
+    return {"role": "user", "content": [  # only a user message may carry a picture
+        {"type": "text", "text": text + "\nAnd this is the screenshot from look_at_screen:"},
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + picture}},
+    ]}
 
 
 def _trim_history(messages: list) -> None:
@@ -277,15 +345,21 @@ def _execute_tool_fn(name: str, arguments: str) -> str:
         return f"Error: invalid JSON arguments for {name}: {e}"
     if not isinstance(kwargs, dict):
         return f"Error: arguments for {name} must be a JSON object, got {type(kwargs).__name__}."
+    if name in _FINISHING_TOOLS:
+        kwargs.pop("finishes", None)  # for _finished(), not for the tool
     if name not in _READ_ONLY_TOOLS:
         # This tool may change the screen, so the screenshot from your key
         # press is out of date: later looks must take a fresh one.
-        forget_press_capture()
+        screen.forget_press_capture()
+        screen.forget_picture()
     try:
         return str(fn(**kwargs))
     except Exception as e:  # report the failure to the model, so it can tell you
         print(f"[jarvis] tool {name} failed: {e}")
         return f"Error running {name}: {e}"
+    finally:
+        if name not in _READ_ONLY_TOOLS:
+            eyes.changed()  # after the action, so the next round reads the window it led to
 
 
 def _run_tool(name: str, arguments: str) -> str:
@@ -450,7 +524,7 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clo
     stream = _open_stream(
         session_id,  # same id per conversation = cheaper prompt caching
         model=config.JARVIS_MODEL,
-        messages=messages,
+        messages=[*messages, _right_now()],
         tools=tools,
         **extra,
     )
@@ -596,6 +670,8 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
         messages.append({"role": "user", "content": text})
 
     stop.clear()  # a stop pressed earlier doesn't cancel this new request
+    eyes.new_request()
+    screen.forget_picture()  # taken for the last request; the screen has moved on
     # Was this a "yes" to the question that ended the last request? And is
     # there outside text (a web page, an email) to be careful about? See approval.py.
     approved, outside = approval.begin(session_id, text)
@@ -732,8 +808,11 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                     guard.pause()  # Jarvis's own cursor moves during the action must not count as yours
                     jarvis_cursor.claim()  # your pointer turns cyan: Jarvis has the mouse and keys
                 started = time.monotonic()
-                with approval.approving(running_approved.question if running_approved else None):
-                    result = _run_tool(name, arguments)
+                if name == "remember" and not _ASKED_TO_REMEMBER.search(text):
+                    result = _NOT_ASKED
+                else:
+                    with approval.approving(running_approved.question if running_approved else None):
+                        result = _run_tool(name, arguments)
                 if clock is not None:
                     clock.tool(name, started, time.monotonic())
                 # Written down at once: whatever fails after this line, the
@@ -764,7 +843,8 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
                 return asking.question
             # A shortcut knows its own success message; any other request is
             # judged by the quick-command table.
-            line = round_shortcut.confirmation(results[0]) if round_shortcut else _quick_finish(calls, results)
+            line = round_shortcut.confirmation(results[0]) if round_shortcut else (
+                _quick_finish(calls, results) or _finished(calls, results))
             if line is not None:
                 # Quick command done: say its confirmation ourselves instead of
                 # a second model round. If the model already said something

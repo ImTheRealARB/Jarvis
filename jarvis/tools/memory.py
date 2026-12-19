@@ -86,8 +86,8 @@ TOOLS = [
     (
         tool(
             "remember",
-            "Save a lasting fact about the user (preference, habit, person, plan) to long-term memory. "
-            "Use when the user says 'remember that...' or shares something clearly worth keeping.",
+            "Save a lasting fact to long-term memory. ONLY when the user asks you to remember something "
+            "('remember that...', 'note that I...'). Never for something you guessed or worked out.",
             {"fact": {"type": "string", "description": f"The fact, short, in third person: '{config.OWNER_NAME} ...'"}},
             ["fact"],
         ),

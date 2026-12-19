@@ -74,7 +74,7 @@ Settings live in `.env`; only the key and your name are required. To change them
 | `OPENCODE_GO_API_KEY` | required | Key for the model provider |
 | `JARVIS_OWNER_NAME` | required | Your first name; Jarvis calls you by it |
 | `OPENCODE_GO_BASE_URL` | OpenCode Go | Any OpenAI-compatible endpoint |
-| `JARVIS_MODEL` | `muse-ember-1.1` | The model that plans and calls tools |
+| `JARVIS_MODEL` | `gpt-6-luna` | The model that plans, calls tools and looks at screenshots (must accept pictures) |
 | `JARVIS_HOTKEY` | `right_alt` | Hold to talk |
 | `JARVIS_TYPE_HOTKEY` | `right_ctrl` | Tap to type |
 | `JARVIS_VOICE_REPLIES` | `false` | Speak replies out loud instead of showing text |

@@ -51,7 +51,7 @@ GUARDED = frozenset({"click", "type_text", "press_keys", "use_browser", "claude_
 # send it"). "Yes but change the name" contains other words, so it is a new
 # request, not a yes: the stored action would be the wrong one.
 _YES = r"yes|yeah|yep|yup|sure|ok|okay|haan|go ahead|do it|do that|confirm|confirmed|approved|send it|click it|type it|run it|go for it"
-_FILLER = r"please|jarvis|now|thanks|thank you|and"
+_FILLER = r"please|jarvis|now|thanks|thank you|and|right|correct"  # "yes, right" was once taken for a no
 _CLEAR_YES = re.compile(rf"(?=.*\b(?:{_YES})\b)(?:\b(?:{_YES}|{_FILLER})\b[\s,.!]*)+", re.I)
 
 

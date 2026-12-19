@@ -168,6 +168,13 @@ class Found:
     control: uia.Control | None  # None when found by sight (no control to act on)
 
 
+def found_control(control: uia.Control, window: uia.Window) -> Found:
+    """A control from the window's list, as a Found."""
+    x, y = control.centre
+    return Found(x, y, short_label(control.name),
+                 f"'{control.name}' ({control.kind}), {uia.where((x, y), window.box)} of '{window.title}'", control)
+
+
 def read_window() -> uia.Window | None:
     """The front window's control list, or None when that window can't be read."""
     try:
@@ -187,10 +194,7 @@ def find_in(window: uia.Window | None, target: str) -> Found | None:
     """find(), with the control list already read (mark_screen reads it once for all its targets)."""
     control = _pick(target, window) if window and window.controls else None
     if control is not None:
-        x, y = control.centre
-        where_text = uia.where((x, y), window.box)
-        return Found(x, y, short_label(control.name),
-                     f"'{control.name}' ({control.kind}), {where_text} of '{window.title}'", control)
+        return found_control(control, window)
     if stop.requested():  # nobody is waiting for the answer any more: skip the screenshot and its model call
         return None
     spot = find_by_sight(target)

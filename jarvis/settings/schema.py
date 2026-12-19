@@ -89,11 +89,11 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_WHISPER_DEVICE", "Speech recognition runs on", "Hearing", "choice", "cuda",
             "cpu with base.en is lightest on battery.", ["cuda", "cpu"]),
     # --- Brain
-    Setting("JARVIS_MODEL", "Model", "Brain", default="muse-ember-1.1"),
+    Setting("JARVIS_MODEL", "Model", "Brain", default="gpt-6-luna",
+            hint="It must accept pictures: it looks at screenshots itself."),
     Setting("JARVIS_REASONING_EFFORT", "Thinking before answering", "Brain", "choice", "minimal",
             "minimal is fastest (Muse Ember rejects none); raise it if tools are chosen badly.",
             ["minimal", "none", "low", "medium", "high"]),
-    Setting("JARVIS_VISION_MODEL", "Screen-reading model", "Brain", default="muse-ember-1.1"),
     Setting("JARVIS_POINT_MODEL", "Pointing model", "Brain", default="gpt-6-luna",
             hint="Finds where things are on screen for the pointer and guide mode."),
     Setting("OPENCODE_GO_BASE_URL", "Model endpoint", "Brain", default="https://opencode.ai/inference/go/v1",

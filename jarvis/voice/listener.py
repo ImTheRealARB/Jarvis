@@ -53,7 +53,7 @@ import sounddevice as sd
 import urllib3
 
 from jarvis import approval, brain, config, decide, llm, net, stop, timing
-from jarvis.tools import laptop, screen
+from jarvis.tools import eyes, laptop, screen
 from jarvis.voice import audio, hotkey, indicator, pointer, whisper
 
 # converse()'s trigger names as the timing log shows them ("start" reads oddly there).
@@ -127,11 +127,13 @@ def is_whisper_junk(text: str) -> bool:
         rest = rest.replace(f" {phrase} ", " ")  # twice: "bye bye bye" overlaps itself
     return all(w in _JUNK_GLUE for w in rest.split())
 
-# Proper-noun hint passed to Whisper (zero extra latency, big accuracy boost).
-# The owner's name and city come from .env, so Whisper spells them right.
+# Words Whisper should expect (no extra time, fewer mistakes): apps and sites
+# you name often, written the way they are spelled. Your own name is NOT here
+# on purpose (2026-12-19): nobody asks their assistant to open themselves, and
+# expecting it turned a similar name, "Niket", into yours.
 _INITIAL_PROMPT = (
-    f"Jarvis, {config.OWNER_NAME}, {config.CITY}, Nifty, Sensex, GridCraft, Brave, "
-    "Instagram Reels, YouTube Shorts, Spotify, WhatsApp."
+    f"Jarvis, {config.CITY}, Nifty, Sensex, GridCraft, Brave, Instagram Reels, YouTube Shorts, Spotify, "
+    "WhatsApp, LinkedIn, Lichess, Excalidraw, Gmail, Google Docs, GitHub, Claude, ChatGPT, Figma, Substack."
 )
 
 # Global mic pause toggle (controlled from the system tray menu).
@@ -499,6 +501,18 @@ class Listener:
         if not keep_queued:
             self._drain()
         self.vad.reset_states()
+        # Whisper runs while you pause, not after: the recording only ends
+        # after END_SILENCE_SECONDS (0.65 s) of quiet, and a pass takes ~0.25 s,
+        # so the words are usually ready the moment it ends (2026-12-19; the
+        # talk key already worked this way).
+        live = _LiveTranscript(self._transcribe, indicator.set_caption)
+        try:
+            return self._record_until_quiet(start_timeout, watch_key, live)
+        finally:
+            live.close()
+
+    def _record_until_quiet(self, start_timeout: float, watch_key: bool, live: _LiveTranscript) -> str | None:
+        """record_utterance's loop."""
         chunks, started, silent_for, waited = [], False, 0.0, 0.0
         while True:
             if watch_key and not started:
@@ -517,7 +531,8 @@ class Listener:
                     continue
                 return None
             seconds = len(chunk) / RATE
-            is_speech = self.vad.predict(chunk) > 0.35
+            speech = self.vad.predict(chunk)
+            is_speech = speech > 0.35
             if not started:
                 waited += seconds
                 chunks = (chunks + [chunk])[-4:]  # keep ~0.3 s before speech starts
@@ -527,11 +542,14 @@ class Listener:
                     return None
                 continue
             chunks.append(chunk)
-            silent_for = 0.0 if is_speech else silent_for + seconds
+            live.heard(chunks, speech > VOICED)
+            was_quiet, silent_for = silent_for > 0.3, 0.0 if is_speech else silent_for + seconds
+            if silent_for > 0.3 and not was_quiet:
+                eyes.prefetch()  # you may be done: read the window now, so the brain needn't wait for it
             if silent_for > END_SILENCE_SECONDS or len(chunks) * seconds > MAX_UTTERANCE_SECONDS:
                 break
         self.heard_at = time.monotonic()  # you just stopped talking (timing log)
-        return self._transcribe(chunks)
+        return live.final(chunks)[0]
 
     def _record_held(self) -> str | None:
         """
@@ -572,6 +590,7 @@ class Listener:
                 indicator.set_status("Hands-free")
             elif event == "send":
                 released_at = time.monotonic()
+                eyes.prefetch()  # the window in front, read while Whisper finishes (tools/eyes.py)
                 # Keep listening a moment after the key comes up. People let go
                 # as they finish the last word, and the mic's newest ~80 ms
                 # block is not delivered yet, so stopping at once could clip it.
@@ -799,6 +818,7 @@ class Listener:
         if held_key or trigger in ("click", "typed"):
             self._grab_screen()  # what you're looking at as you ask
         if typed:
+            eyes.prefetch()
             self.heard_at = time.monotonic()  # for the timing log line
 
         stopped = False
