@@ -49,6 +49,20 @@ if ctypes.windll.kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
         sys.stdout.write(message)
     sys.exit(1)
 
+# --- priority while starting --------------------------------------------------
+# Right after login dozens of programs start at once and share the processor, so
+# Jarvis took 60-98 s to get ready. One step above normal, Windows serves it
+# before them. Measured 2026-12-19 with every core busy: ready in 2.0-2.4 s
+# instead of 8.4-9.9 s. Only for the start: _back_to_normal_priority() below
+# ends it once Whisper is loaded, so Jarvis never slows your other apps later.
+psutil.Process().nice(psutil.ABOVE_NORMAL_PRIORITY_CLASS)
+
+
+def _back_to_normal_priority() -> None:
+    psutil.Process().nice(psutil.NORMAL_PRIORITY_CLASS)
+    print("[jarvis] start finished: back to normal priority")
+
+
 # --- log file ---------------------------------------------------------------
 class _RotatingLog:
     """
@@ -234,6 +248,7 @@ if args.server:
 
 if args.no_voice:
     _start_helpers()
+    _back_to_normal_priority()
     threading.Event().wait()  # keep the program alive for reminders/server
 else:
     from jarvis.voice import indicator, listener as listener_mod  # noqa: E402
@@ -267,4 +282,12 @@ else:
         f"voice imports {_t_voice_imports - _t_imports:.1f}s, models and mic {_now - _t_voice_imports:.1f}s"
     )
     _start_helpers()  # only now, so they don't slow the start (see _start_helpers)
+
+    def _when_whisper_is_in() -> None:
+        try:
+            whisper.get()  # waits for the load; a failed load raises (and is reported when you speak)
+        finally:
+            _back_to_normal_priority()
+
+    threading.Thread(target=_when_whisper_is_in, daemon=True, name="start-priority").start()
     listener.run()  # prints "[voice] ready"
