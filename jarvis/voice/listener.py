@@ -336,10 +336,14 @@ class Listener:
         # loaded at all: less GPU memory.
         # A broken voice model is still loud: the helper logs the error, and
         # the first spoken answer raises the same error (audio._get_kokoro).
-        # main.py started loading it at launch (jarvis/voice/whisper.py), so
-        # this usually finds it ready; the time is what was still left.
-        whisper_s = _timed(lambda: setattr(self, "whisper", whisper.get()))
-        print(f"[timing] models: waited {whisper_s:.1f}s for Whisper")
+        # main.py started loading it at launch (jarvis/voice/whisper.py).
+        # Jarvis does NOT wait for it here any more (2026-12-19): loading it
+        # took 4-42 s (reading ~1 GB of model and GPU libraries from disk when
+        # RAM is full), and nothing else needs it. So "ready" comes as soon as
+        # the mic is open: you can press and talk at once, your audio is kept,
+        # and the words are written down the moment Whisper is there
+        # (_speech_model). The start no longer waits for it to be ready.
+        self.whisper = None  # the model, once loaded (tests put a fake here)
         if config.VOICE_REPLIES:
             threading.Thread(target=self._load_voice, daemon=True, name="voice-load").start()
 
@@ -568,7 +572,7 @@ class Listener:
                 break
         self.vad.reset_states()
         live = _LiveTranscript(self._transcribe, indicator.set_caption)
-        live.wake_gpu(lambda: whisper.warm(self.whisper))  # GPU back to full speed while you talk
+        live.wake_gpu(lambda: whisper.warm(self._speech_model(show=False)))  # GPU back to full speed while you talk
         typed: list[tuple] = []
         try:
             return self._record_until_released(chunks, live, typed)
@@ -628,6 +632,22 @@ class Listener:
             print(f"[timing] transcript {time.monotonic() - released_at:.2f}s after release ({how})")
         return text
 
+    def _speech_model(self, show: bool = True):
+        """
+        Whisper, waiting for it if Jarvis started moments ago (see __init__).
+        show: say on the orb why the words take a moment (the wake-up pass,
+        which runs while you talk, doesn't).
+        """
+        if self.whisper is None:
+            if not whisper.ready():
+                if show:
+                    indicator.set_status("Loading speech...")
+                print("[voice] you spoke before Whisper finished loading: waiting for it")
+            waited = _timed(lambda: setattr(self, "whisper", whisper.get()))
+            if waited > 0.05:
+                print(f"[timing] waited {waited:.1f}s for Whisper to finish loading")
+        return self.whisper
+
     def _transcribe(
         self,
         chunks: list,
@@ -644,7 +664,7 @@ class Listener:
         kwargs = {"language": "en", "beam_size": beam, "vad_filter": False, "hotwords": hotwords}
         if use_prompt:
             kwargs["initial_prompt"] = _INITIAL_PROMPT
-        segments, _ = self.whisper.transcribe(samples, **kwargs)
+        segments, _ = self._speech_model().transcribe(samples, **kwargs)
         text = " ".join(s.text for s in segments).strip()
         if len(text) < 2 or is_whisper_junk(text):
             if text:

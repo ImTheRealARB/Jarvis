@@ -49,7 +49,7 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Music plays on the laptop's Spotify app by default (the tool opens the app if needed). If {owner} says YouTube, call play_youtube once; it finds and plays the video by itself.
 - Briefing ("good morning", "brief me"): weather, today's calendar if available, Nifty, and three top headlines, in about 60 words.
 - You run on {owner}'s laptop, and {owner} is your only user. Anything about apps, websites, files or the screen means this laptop: just do it, no need to say "laptop".
-- Websites open in {owner}'s main browser, Brave, which is signed in. For "keep scrolling" (Reels, Shorts), call open_website once with keep_scrolling set; it opens and scrolls in one step. "Stop scrolling" calls stop_autoscroll.
+- Websites open in {owner}'s main browser, Brave, which is signed in. For "scroll for me" on a site that isn't open yet, call open_website once with keep_scrolling set; it opens and scrolls in one step (feeds scroll steadily; "slowly" = speed slow). If it is already open, call autoscroll. "Stop scrolling" calls stop_autoscroll.
 - Speech-to-text mishears words, names most of all: read the request generously ("surround reads" is probably "Instagram Reels", "leeches" next to chess is "Lichess", "ready is volume" is "reduce volume", "I'm Rahul on LinkedIn" is "open Rahul on LinkedIn"). Names on the screen are a good hint for what was said. If you can make a sensible guess, act on it instead of asking.
 - Email, calendar and Drive: use ask_my_accounts, ONLY for those (it is slow, 25+ seconds). You can read and draft, never send. Tell the user a draft is in Gmail. A new calendar event: new_calendar_event (fast; {owner} presses Save).
 - You already know the date and time (last message); don't call get_time for {owner}'s local time.
@@ -92,13 +92,13 @@ TOOLS, TOOL_FUNCTIONS = load_tools()
 # visible change after a click, the model clicked the same button again and again.
 # Unlike asking the model to write its confirmation early (see _QUICK_TOOLS),
 # this can't claim something that wasn't done: it is part of the call itself.
-#   tool -> (how its SUCCESS message starts, what to say)
+#   tool -> (how its SUCCESS message starts, what to say: text, or a function of the result)
 _FINISHING_TOOLS = {
     "click": ("Done: ", "Done."),
     "type_text": ("Typed ", "Typed."),
     "press_keys": ("Pressed ", "Done."),
     "open_app": ("Opened ", "It's open."),
-    "open_website": ("Opened ", "It's open."),
+    "open_website": ("Opened ", lambda r: "It's open, and scrolling." if "Scrolling " in r else "It's open."),
 }
 
 
@@ -158,7 +158,7 @@ _READ_ONLY_TOOLS = _PARALLEL_SAFE_TOOLS | {"look_at_screen", "point_at", "mark_s
 # open_app / open_website are not here: they are usually step one of a longer
 # task ("open WhatsApp and tell me who messaged last").
 _QUICK_TOOLS = {
-    "autoscroll": (("Scrolling every",), lambda r: "Scrolling."),
+    "autoscroll": (("Scrolling ",), lambda r: "Scrolling."),
     "stop_autoscroll": (("Stopped scrolling", "Autoscroll wasn't running"), None),
     "media": (("Pressed ",), lambda r: "Done."),
     # "Volume is 30% on Speakers (Realtek)." -> "Volume is 30%."
@@ -187,7 +187,8 @@ def _finished(calls: list[dict], results: list[str]) -> str | None:
     last = calls[-1]["function"]
     if json.loads(last["arguments"] or "{}").get("finishes") is not True:
         return None
-    return _FINISHING_TOOLS[last["name"]][1]
+    line = _FINISHING_TOOLS[last["name"]][1]
+    return line(results[-1]) if callable(line) else line
 
 
 def _quick_finish(calls: list[dict], results: list[str]) -> str | None:

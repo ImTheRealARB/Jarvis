@@ -10,6 +10,7 @@ the very thing this load should run alongside.
 
     start_loading()  main.py, at once; returns immediately
     get()            Listener, when it needs the model; waits if still loading
+    ready()          is it there yet? (never waits)
 """
 
 import threading
@@ -114,6 +115,11 @@ def start_loading() -> None:
         _started = True
     print(f"[voice] loading Whisper {config.WHISPER_MODEL} on {config.WHISPER_DEVICE}...")
     threading.Thread(target=_run, daemon=True, name="whisper-load").start()
+
+
+def ready() -> bool:
+    """Has the load finished (or failed)? Never waits."""
+    return _done.is_set()
 
 
 def get():

@@ -95,3 +95,73 @@ def test_remember_needs_your_own_words():
     asked = brain._ASKED_TO_REMEMBER.search
     assert asked("Remember that I like window seats") and asked("don't forget my flight is at 7")
     assert not asked("I'm Niket Nambiar on LinkedIn")  # "open Niket Nambiar", misheard
+
+
+# --- scrolling (2026-12-19: "open Twitter and scroll" pressed Down once every 10 s and looked dead) ---
+def scrolling(monkeypatch, titles, pictures=None):
+    """Runs the scroll loop at once against fake windows. Returns (presses, warnings)."""
+    from jarvis.tools import desktop
+    presses, warned = [], []
+    monkeypatch.setattr(desktop, "_press", lambda key: presses.append(key))
+    monkeypatch.setattr(desktop, "_front_window_title", lambda: titles.pop(0) if len(titles) > 1 else titles[0])
+    monkeypatch.setattr(desktop, "_page_picture", lambda: pictures.pop(0) if pictures else b"same")
+    monkeypatch.setattr(desktop, "_say_not_moving", lambda window: warned.append(window))
+    monkeypatch.setattr(desktop._scroll_stop, "wait", lambda seconds: len(presses) >= 20)
+    return desktop, presses, warned
+
+
+def test_feeds_scroll_steadily_and_reels_one_video_at_a_time(monkeypatch):
+    from jarvis.tools import desktop
+    started = []
+    monkeypatch.setattr(desktop.threading, "Thread", lambda target, args, daemon: started.append(args) or
+                        type("T", (), {"start": lambda self: None, "is_alive": lambda self: False})())
+    monkeypatch.setattr(desktop, "webbrowser", type("W", (), {"open": staticmethod(lambda url: None)}))
+    monkeypatch.setattr(desktop, "_find_window", lambda *a, **k: 1)
+    monkeypatch.setattr(desktop, "_bring_to_front", lambda hwnd: None)
+    monkeypatch.setattr(desktop, "front_window_title", lambda: "Home / X - Brave")
+    assert "normal reading speed" in desktop.open_website("https://x.com/home", keep_scrolling=True)
+    assert started[-1][1] == 0.3 and started[-1][4] is True  # a press every 0.3 s, and checked
+    desktop.open_website("https://x.com/home", keep_scrolling=True, speed="slow")
+    assert started[-1][1] == 0.6
+    assert "every 10 seconds" in desktop.open_website("https://www.instagram.com/reels/", keep_scrolling=True)
+    assert started[-1][1] == 10 and started[-1][4] is False
+
+
+def test_a_page_that_does_not_move_is_reported(monkeypatch):
+    desktop, presses, warned = scrolling(monkeypatch, ["Home / X - Brave"])
+    desktop._scroll_loop("x", 0, 0x28, 30, check=True)
+    assert warned == ["x"] and len(presses) == desktop._CHECK_AFTER  # stops instead of pressing on
+
+
+def test_a_moving_page_is_not_reported(monkeypatch):
+    desktop, presses, warned = scrolling(monkeypatch, ["Home / X - Brave"], [b"top", b"further down"])
+    desktop._scroll_loop("x", 0, 0x28, 30, check=True)
+    assert warned == [] and len(presses) == 20
+
+
+def test_x_does_not_scroll_excel(monkeypatch):
+    desktop, presses, warned = scrolling(monkeypatch, ["Budget.xlsx - Excel"] * 5 + ["Home / X - Brave"])
+    desktop._scroll_loop("x", 0, 0x28, 30)
+    assert len(presses) == 20  # only once X was in front...
+    desktop2, presses2, _ = scrolling(monkeypatch, ["Budget.xlsx - Excel", "File Explorer"])
+    monkeypatch.setattr(desktop2._scroll_stop, "wait", lambda seconds, n=iter(range(30)): next(n, None) is None)
+    desktop2._scroll_loop("x", 0, 0x28, 30)
+    assert presses2 == []  # ...and never in Excel or Explorer
+
+
+def test_you_can_talk_before_whisper_has_loaded(monkeypatch):
+    # 2026-12-19: "ready" no longer waits for Whisper; the first words wait instead.
+    import threading
+    from jarvis.voice import indicator, listener, whisper
+    monkeypatch.setattr(whisper, "_done", threading.Event())
+    monkeypatch.setattr(whisper, "_loaded", {})
+    monkeypatch.setattr(whisper, "start_loading", lambda: None)
+    status = []
+    monkeypatch.setattr(indicator, "set_status", status.append)
+    lis = listener.Listener.__new__(listener.Listener)
+    lis.whisper = None
+    fake = object()
+    threading.Timer(0.2, lambda: (whisper._loaded.update(model=fake), whisper._done.set())).start()
+    assert lis._speech_model() is fake  # waited for the load, then used it
+    assert status == ["Loading speech..."]
+    assert lis._speech_model() is fake and status == ["Loading speech..."]  # once loaded: no waiting, no message
