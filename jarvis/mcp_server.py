@@ -124,7 +124,7 @@ def announcer(listener):
     """
     How approval.ask_owner asks: wait until Jarvis is idle (never interrupt a
     conversation), show a toast, say the question if spoken replies are on,
-    then open the microphone as if you had clicked the orb, so you can just
+    then open the microphone as if you had clicked the dial, so you can just
     say "yes".
     """
 
@@ -139,9 +139,10 @@ def announcer(listener):
                 raise TimeoutError("Jarvis stayed busy for 30 s, so the owner wasn't asked. Try again.")
             time.sleep(0.2)
         Notification(app_id="Jarvis", title="Another program asks", msg=question).show()
+        indicator.set_reply(question)  # on the display too, with its Yes and No buttons
         if config.VOICE_REPLIES:
             audio.speak(question)
-        listener.request_talk()  # chime + listen, exactly like a click on the orb
+        listener.request_talk()  # chime + listen, exactly like a click on the dial
 
     return announce
 

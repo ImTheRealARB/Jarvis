@@ -19,6 +19,7 @@ Only one window at a time: a second launch brings the open one to the front.
 import csv
 import ctypes
 import os
+import secrets
 import subprocess
 import sys
 import winsound
@@ -28,6 +29,7 @@ import psutil
 import sounddevice as sd
 import webview
 
+from jarvis import running
 from jarvis.settings import store
 from jarvis.stop import KEEP_OPEN
 from jarvis.settings.schema import SECTION_GROUPS, SECTIONS, SETTINGS
@@ -91,6 +93,7 @@ class Api:
                     "env": s.env, "label": s.label, "kind": s.kind, "hint": s.hint,
                     "default": s.default, "choices": s.choices, "required": s.required,
                     "min": s.minimum, "max": s.maximum, "set": s.env in values,
+                    "needs": s.needs, "advanced": s.advanced,
                 }
                 # Secrets never go to the page unless you press Reveal.
                 row["value"] = None if s.kind == "secret" else values.get(s.env)
@@ -102,12 +105,20 @@ class Api:
         return {
             "sections": sections,
             "task": _task_state(),
-            "running": bool(_jarvis_processes()),
+            "status": running.status(),
             "voice_samples": sorted(voices),
         }
 
+    def status(self) -> str:
+        """ "off", "starting" or "ready": the page asks this every second or so."""
+        return running.status()
+
     def save(self, changes: dict) -> dict:
         return store.save(changes)
+
+    def new_token(self) -> str:
+        """A strong random password for the MCP server (43 characters)."""
+        return secrets.token_urlsafe(32)
 
     def reveal(self, env: str) -> str:
         return store.read().get(env, "")
@@ -118,8 +129,8 @@ class Api:
             raise FileNotFoundError(f"No sample for {voice}")
         winsound.PlaySound(str(sample), winsound.SND_FILENAME | winsound.SND_ASYNC)
 
-    def restart(self) -> str:
-        """Quit the running Jarvis and start it again through the login task."""
+    def restart(self) -> None:
+        """Quit the running Jarvis (if it runs) and start it through the login task."""
         if _task_state() is None:
             raise RuntimeError(f"No '{TASK}' login task found. Start Jarvis by hand with: python main.py")
         me = os.getpid()
@@ -142,7 +153,6 @@ class Api:
         # still closing, and the new Jarvis would see it and refuse to start.
         psutil.wait_procs(old, timeout=5)
         subprocess.run(["schtasks", "/Run", "/TN", TASK], check=True, capture_output=True, creationflags=_NO_WINDOW)
-        return "Jarvis is restarting. It's ready in about 30 seconds."
 
     def set_run_at_login(self, on: bool) -> str | None:
         flag = "/ENABLE" if on else "/DISABLE"
@@ -150,7 +160,7 @@ class Api:
         return _task_state()
 
     def reset_pill(self) -> None:
-        """Forget where the overlay's orb was dragged to (data/orb.json)."""
+        """Forget where the overlay's dial was dragged to (data/orb.json)."""
         (DATA / "orb.json").unlink(missing_ok=True)
 
     def open_log(self) -> None:
@@ -192,6 +202,18 @@ def _brand_taskbar_button(window) -> None:
     props.Commit()
 
 
+def _dark_apps() -> bool:
+    """Is Windows set to dark apps? (The page itself follows this through CSS.)"""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+    except FileNotFoundError:
+        return False  # never changed: Windows' default is light
+
+
 def _focus_existing() -> None:
     hwnd = ctypes.windll.user32.FindWindowW(None, TITLE)
     if hwnd:
@@ -210,7 +232,10 @@ def main() -> None:
     # window would join python.exe's group and show Python's icon there.
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     window = webview.create_window(TITLE, html=page, js_api=Api(), width=960, height=700,
-                                   min_size=(780, 540), background_color="#0f1115")
+                                   min_size=(780, 540),
+                                   # What shows for the moment before the page is drawn: the
+                                   # page's own background, so nothing flashes.
+                                   background_color="#0B1318" if _dark_apps() else "#F4F7F8")
     # before_show runs once the native window exists but before Windows
     # makes its taskbar button, which is when the taskbar reads these.
     window.events.before_show += _brand_taskbar_button

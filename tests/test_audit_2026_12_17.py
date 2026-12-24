@@ -350,10 +350,9 @@ class _FakeRoot(_FakeWidget):
 class _FakeSurface:
     """Stands in for indicator._LayeredSurface: counts frames; can fail on chosen calls."""
 
-    def __init__(self, hwnd) -> None:
+    def __init__(self, hwnd, w, h) -> None:
         self.shows = 0
         self.fail_shows: set | str = set()  # call numbers that fail, or "all after the first"
-        self.fail_capture = False
         _FakeSurface.made = self
 
     def show(self, frame, x, y) -> None:
@@ -362,26 +361,17 @@ class _FakeSurface:
         if every_frame or (isinstance(self.fail_shows, set) and self.shows in self.fail_shows):
             raise OSError("UpdateLayeredWindow failed (screen locked)")
 
-    def capture_behind(self, x, y):
-        if self.fail_capture:
-            raise OSError("BitBlt failed (secure desktop)")
-        import numpy as np
-
-        from jarvis.voice import indicator
-
-        return np.zeros((indicator._CH, indicator._CW, 3), np.uint8)  # what the real one returns
-
 
 @pytest.fixture
 def fake_overlay(monkeypatch):
     """indicator._run with fake tkinter, fake user32 and a fake layered surface."""
     from jarvis.voice import indicator
 
-    settings = types.SimpleNamespace(fail_shows=set(), fail_capture=False)
+    settings = types.SimpleNamespace(fail_shows=set())
 
-    def surface(hwnd):
-        s = _FakeSurface(hwnd)
-        s.fail_shows, s.fail_capture = settings.fail_shows, settings.fail_capture
+    def surface(hwnd, w, h):
+        s = _FakeSurface(hwnd, w, h)
+        s.fail_shows = settings.fail_shows
         return s
 
     monkeypatch.setitem(sys.modules, "tkinter", types.SimpleNamespace(Tk=_FakeRoot, Toplevel=_FakeWidget,
@@ -403,13 +393,6 @@ def test_h4_overlay_keeps_drawing_after_a_failed_frame(fake_overlay):
     fake_overlay.settings.fail_shows = {2}  # 1 = the blank at startup, 2 = the first real frame
     fake_overlay.module._run(show_hud=True, show_idle_orb=True)  # old code: the OSError escaped
     assert _FakeSurface.made.shows >= 3, "the overlay stopped drawing after one failed frame"
-
-
-def test_h4_overlay_survives_a_failed_glass_capture(fake_overlay):
-    fake_overlay.settings.fail_capture = True  # every capture fails
-    fake_overlay.module.set_state("thinking")  # the pill is out, so the glass is captured
-    fake_overlay.module._run(show_hud=True, show_idle_orb=True)
-    assert _FakeSurface.made.shows >= 10
 
 
 def test_h4_overlay_logs_a_repeating_failure_once(fake_overlay, capsys):
@@ -1637,9 +1620,9 @@ def test_l3_no_owner_name_in_the_code():
     assert [p.name for p in files if name in p.read_text(encoding="utf-8")] == []
 
 
-def test_l3_ready_line_names_the_orb():
+def test_l3_ready_line_names_the_dial():
     source = (ROOT / "jarvis" / "voice" / "listener.py").read_text(encoding="utf-8")
-    assert "click the orb to talk" in source
+    assert "click the dial to talk" in source
     assert "pill's mic" not in source
 
 
@@ -1705,8 +1688,8 @@ def test_rollback_keeps_a_step_when_what_follows_it_fails(chat, monkeypatch):
 
 
 def test_rollback_does_not_keep_outside_text(chat, monkeypatch):
-    # Jarvis is careful about a page's text only during the request that read
-    # it. Kept after an error, "try again" would run beside it unguarded (H1).
+    # While a page's text is in the conversation Jarvis asks before it acts, so
+    # text nobody will use again is not kept after an error (H1).
     monkeypatch.setitem(brain.TOOL_FUNCTIONS, "add_note", lambda **a: "Noted.")
     with pytest.raises(ConnectionError):
         chat.ask("note this page", [("read_webpage", {})], [("add_note", {"text": "x"}), ("look_at_screen", {})],

@@ -76,3 +76,55 @@ def test_every_section_has_a_menu_group():
     # The settings window's left menu groups sections under headings; a section
     # added to SECTIONS without a group would crash state() with a KeyError.
     assert set(SECTION_GROUPS) == set(SECTIONS)
+
+
+GOOD_TOKEN = "t" * 40
+
+
+def test_save_refuses_combinations_jarvis_would_not_start_with(tmp_path):
+    """config.py stops at these; the window must say so while it is still open."""
+    env = tmp_path / ".env"
+    # MCP on without a token, then with a short one, then right.
+    assert set(store.save({"JARVIS_MCP": "true"}, env)) == {"JARVIS_MCP_TOKEN"}
+    assert set(store.save({"JARVIS_MCP": "true", "JARVIS_MCP_TOKEN": "short"}, env)) == {"JARVIS_MCP_TOKEN"}
+    assert not env.exists()  # nothing was written on the way
+    assert store.save({"JARVIS_MCP": "true", "JARVIS_MCP_TOKEN": GOOD_TOKEN}, env) == {}
+    # The same key twice (right_ctrl is the default Type key), and no way in at all.
+    assert set(store.save({"JARVIS_HOTKEY": "right_ctrl"}, env)) == {"JARVIS_TYPE_HOTKEY"}
+    assert set(store.save({"JARVIS_HOTKEY": "", "JARVIS_TYPE_HOTKEY": "", "JARVIS_PILL": "false"}, env)) == {"JARVIS_HOTKEY"}
+
+
+def test_an_old_problem_does_not_block_other_changes(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("JARVIS_MCP=true\n", encoding="utf-8")  # already broken by hand
+    assert store.save({"JARVIS_CITY": "Pune"}, env) == {}
+    assert store.read(env)["JARVIS_CITY"] == "Pune"
+
+
+def test_what_a_setting_needs_is_a_switch_that_comes_before_it():
+    # The page hides a setting until its switch is on, so the switch must be
+    # an on/off setting in the same section, above it, and not folded away.
+    order = [s.env for s in SETTINGS]
+    for s in SETTINGS:
+        if s.needs:
+            switch = BY_ENV[s.needs]
+            assert switch.kind == "bool" and switch.section == s.section and not switch.advanced
+            assert order.index(s.needs) < order.index(s.env)
+        assert not (s.required and (s.needs or s.advanced)), f"{s.env} is required, so it must always show"
+
+
+def test_running_status_follows_the_windows_objects(monkeypatch):
+    from jarvis import running
+
+    # Names of our own, so a Jarvis that really runs can't change the answer.
+    monkeypatch.setattr(running, "MUTEX", "Local\\JarvisTestMutex")
+    monkeypatch.setattr(running, "_READY", "Local\\JarvisTestReady")
+    assert running.status() == "off"
+    handle = running._k32.CreateMutexW(None, False, running.MUTEX)
+    try:
+        assert running.status() == "starting"
+        running.mark_ready()
+        assert running.status() == "ready"
+    finally:
+        running._k32.CloseHandle(running.wintypes.HANDLE(handle))
+    assert running.status() == "off"  # Windows forgets it when Jarvis ends

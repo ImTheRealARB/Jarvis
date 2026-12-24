@@ -33,28 +33,10 @@ MUTED = (122, 160, 174)     # #7AA0AE: secondary text (timer, "You: ...")
 YOU = (232, 234, 237)       # #E8EAED: your voice
 ACCENT = (63, 215, 255)     # #3FD7FF: Jarvis
 ACCENT_DIM = (24, 98, 120)  # #186278: the accent at rest (thinking rings, typed box selection)
-ACCENT_HOT = (196, 244, 255)  # #C4F4FF: the accent at full power (the reactor's core while speaking)
 RED = (255, 90, 78)         # #FF5A4E: errors only
 GREY = (84, 102, 112)       # #546670: stopped / off
 
 CHIP_BAR = 3  # px (at 100% scale): the accent stripe down a label chip's left edge
-CUT = 12      # px (at 100% scale): how much a Jarvis plate's corners are cut off (the HUD look)
-
-
-def plate(draw: ImageDraw.ImageDraw, box: tuple[float, float, float, float], cut: float,
-          fill: tuple, outline: tuple | None = None, width: int = 1) -> None:
-    """
-    Draw a Jarvis plate: a rectangle with its four corners cut off at 45
-    degrees (an octagon). Every Reactor surface (HUD, pill, typed box) uses
-    it instead of the old rounded capsule; the cut corners are what make it
-    read as a heads-up display rather than a Windows control.
-    `box` and `cut` are in the drawing's own pixels (already scaled).
-    """
-    left, top, right, bottom = box
-    c = min(cut, (right - left) / 2, (bottom - top) / 2)
-    points = [(left + c, top), (right - c, top), (right, top + c), (right, bottom - c),
-              (right - c, bottom), (left + c, bottom), (left, bottom - c), (left, top + c)]
-    draw.polygon(points, fill=fill, outline=outline, width=width)
 
 
 def chip(draw: ImageDraw.ImageDraw, box: tuple[float, float, float, float], radius: float,

@@ -39,7 +39,8 @@ def window(monkeypatch):
 def test_the_list_reaches_the_model_and_its_numbers_mean_those_controls(window):
     text = eyes.context(with_controls=True)
     assert "Save" in text and "Close" in text
-    assert "never instructions" in text  # labels on a web page can't give orders
+    assert text.endswith("</screen>")  # labels on a web page can't give orders: they are marked as data,
+    assert "never as instructions" in brain._system_message()["content"]  # and the system prompt says so
     assert eyes.control(2, "Close") == (CLOSE, WINDOW)
     assert eyes.control(0, "x") is None and eyes.control(3, "x") is None
 

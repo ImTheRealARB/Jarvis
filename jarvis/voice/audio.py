@@ -442,7 +442,7 @@ reading_seconds = indicator.reading_seconds
 class TextReply:
     """
     The silent stand-in for SentenceSpeaker (same say() and finish()): the
-    reply appears as text under the orb, word for word as the model writes
+    reply appears as text under the dial, word for word as the model writes
     it. Used whenever replies are not spoken (JARVIS_VOICE_REPLIES off, or a
     typed request with JARVIS_QUIET_WHEN_TYPED on).
 

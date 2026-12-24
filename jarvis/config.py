@@ -48,6 +48,33 @@ def _optional(name: str) -> str | None:
     return value or None
 
 
+def _number(name: str, value: str, kind: type):
+    """
+    Turn a setting's text into a number (kind is int or float), or stop the
+    program naming the setting. A bare float() raised ValueError, which
+    main.py can't show in a message box, so pythonw just vanished at login.
+    """
+    try:
+        return kind(value)
+    except ValueError:
+        raise SystemExit(f"{name} in .env must be a number, not {value!r}. Fix or delete that line.") from None
+
+
+def rotate_log(path: Path, max_bytes: int = 5 * 1024 * 1024) -> None:
+    """
+    Keep a log file from growing for ever: past max_bytes it is renamed to
+    <name>.1 (replacing the older copy) and the next write starts a new file.
+    Call it before opening the log, because Windows won't rename an open file.
+    """
+    if not path.exists() or path.stat().st_size <= max_bytes:
+        return
+    try:
+        os.replace(path, path.with_name(path.name + ".1"))
+    except OSError as e:
+        # Someone has it open. Say so and keep writing to the same file.
+        print(f"[logs] couldn't rotate {path.name}: {e}")
+
+
 # --- The brain: DeepSeek through your OpenCode Go subscription -------------
 OPENCODE_GO_API_KEY = _required("OPENCODE_GO_API_KEY")
 # OpenCode Go speaks the same request format as OpenAI ("OpenAI-compatible"),
@@ -129,7 +156,7 @@ BACKGROUND = os.getenv("JARVIS_BACKGROUND", "false").strip().lower() == "true"
 # YOUR spoken yes. Off unless switched on; when on, the token is required.
 MCP = os.getenv("JARVIS_MCP", "false").strip().lower() == "true"
 MCP_TOKEN = _optional("JARVIS_MCP_TOKEN")  # the password a program must send (Bearer token)
-MCP_PORT = int(os.getenv("JARVIS_MCP_PORT", "8766"))  # 8765 is Freefall's; 8000 is server.py's
+MCP_PORT = _number("JARVIS_MCP_PORT", os.getenv("JARVIS_MCP_PORT", "8766"), int)  # 8765 is Freefall's; 8000 is server.py's
 if MCP and len(MCP_TOKEN or "") < 32:
     # Without a strong token any program on the laptop (or a web page, via a
     # trick called DNS rebinding) could read your screen. Refuse to start.
@@ -179,7 +206,7 @@ TIMEZONE = os.getenv("JARVIS_TIMEZONE", "Asia/Kolkata")
 # bf_alice, bf_emma, bf_isabella, bf_lily (female).
 TTS_VOICE = os.getenv("JARVIS_TTS_VOICE", "bm_george")
 # 1.0 = normal pace. A touch slower sounds more like an unhurried butler.
-TTS_SPEED = float(os.getenv("JARVIS_TTS_SPEED", "0.95"))
+TTS_SPEED = _number("JARVIS_TTS_SPEED", os.getenv("JARVIS_TTS_SPEED", "0.95"), float)
 # cuda = the NVIDIA GPU (fast). cpu works too but is ~4x slower.
 TTS_DEVICE = os.getenv("JARVIS_TTS_DEVICE", "cuda")
 # Whisper size: tiny.en / base.en / small.en / medium.en. Bigger = more
@@ -194,9 +221,9 @@ WHISPER_DEVICE = os.getenv("JARVIS_WHISPER_DEVICE", "cuda")
 # up by mistake, lower it if it misses you.
 # Show the on-screen badge + waveform while Jarvis is active.
 INDICATOR = os.getenv("JARVIS_INDICATOR", "true").strip().lower() == "true"
-WAKE_THRESHOLD = float(os.getenv("JARVIS_WAKE_THRESHOLD", "0.5"))
+WAKE_THRESHOLD = _number("JARVIS_WAKE_THRESHOLD", os.getenv("JARVIS_WAKE_THRESHOLD", "0.5"), float)
 # How much silence after your last word before Whisper transcribes it (seconds).
-END_SILENCE_SECONDS = float(os.getenv("JARVIS_END_SILENCE", "0.65"))
+END_SILENCE_SECONDS = _number("JARVIS_END_SILENCE", os.getenv("JARVIS_END_SILENCE", "0.65"), float)
 # --- How you start Jarvis -----------------------------------------------------
 # Two keys, like OpenAI's Skydive. Names: right_alt, left_alt, right_ctrl,
 # right_shift, caps_lock, scroll_lock, pause, insert, menu, f1..f24.
@@ -214,7 +241,7 @@ WAKE_WORD = os.getenv("JARVIS_WAKE_WORD", "false").strip().lower() == "true"
 # After answering, keep listening this many seconds so you can reply
 # without pressing the key again.
 FOLLOW_UP = os.getenv("JARVIS_FOLLOW_UP", "true").strip().lower() == "true"
-FOLLOW_UP_SECONDS = float(os.getenv("JARVIS_FOLLOW_UP_SECONDS", "4"))
+FOLLOW_UP_SECONDS = _number("JARVIS_FOLLOW_UP_SECONDS", os.getenv("JARVIS_FOLLOW_UP_SECONDS", "4"), float)
 # Follow-up check (jarvis/decide.py): speech heard in the follow-up window is
 # first judged "said to Jarvis, or to someone else?" by a quick model call
 # that runs WHILE the brain starts, so a yes costs no time. A no drops the
@@ -223,10 +250,10 @@ FOLLOW_UP_SECONDS = float(os.getenv("JARVIS_FOLLOW_UP_SECONDS", "4"))
 # call; claude-haiku-5-5 7/8, 0.72 s, 0.000058.
 DECIDER = os.getenv("JARVIS_DECIDER", "true").strip().lower() == "true"
 DECIDER_MODEL = os.getenv("JARVIS_DECIDER_MODEL", "muse-ember-1.1")
-# The small orb at the top of the screen while Jarvis is idle: hover it for
+# The small dial at the top of the screen while Jarvis is idle: hover it for
 # talk / type / Settings, click it to talk. Off = only the hotkey and tray.
 PILL = os.getenv("JARVIS_PILL", "true").strip().lower() == "true"
-# Speak replies out loud (Kokoro voice) or show them as text under the orb,
+# Speak replies out loud (Kokoro voice) or show them as text under the dial,
 # like OpenAI's Skydive. Off (the default since 2026-12-16): replies are text,
 # Jarvis makes no sound (no voice, no chimes), and the voice model is not
 # loaded. On: it loads in the background after "ready", so it never slows

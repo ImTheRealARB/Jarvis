@@ -41,6 +41,7 @@ import ctypes
 import queue
 import threading
 import time
+import traceback
 from ctypes import wintypes
 
 from jarvis import stop
@@ -70,6 +71,11 @@ _KEYS = {
     **{f"f{n}": 0x70 + n - 1 for n in range(1, 25)},  # f1..f24 (0x70..0x87)
 }
 _ALT_KEYS = {0xA4, 0xA5}
+
+
+def key_label(name: str) -> str:
+    """How a key setting is written on screen: "right_alt" is "Right Alt", "" stays ""."""
+    return name.strip().replace("_", " ").title()
 
 
 def key_code(name: str) -> int:
@@ -342,5 +348,16 @@ def start(talk_key: str, type_key: str, is_busy, on_event, on_type) -> None:
                 else:
                     on_event(event)
 
+    def keep_working() -> None:
+        # One failed action (a refused keybd_event, an error inside a stop
+        # callback) used to end this thread, and the talk key was then dead
+        # until Jarvis restarted. Now it is logged in full and the next key
+        # press works. A key that was held at that moment counts as released.
+        while True:
+            try:
+                worker()
+            except Exception:
+                print(f"[hotkey] a key press failed:\n{traceback.format_exc()}")
+
     threading.Thread(target=hook_thread, daemon=True, name="hotkey-hook").start()
-    threading.Thread(target=worker, daemon=True, name="hotkey").start()
+    threading.Thread(target=keep_working, daemon=True, name="hotkey").start()

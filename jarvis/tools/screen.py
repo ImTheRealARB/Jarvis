@@ -12,7 +12,7 @@ words, which the brain then read: one extra model call (2-3 s) for every look,
 and the brain only knew what that description happened to mention.
 
 Screenshots are taken only when the model asks or when you press the
-hotkey / click the orb (never on a timer), and they are not saved to disk.
+hotkey / click the dial (never on a timer), and they are not saved to disk.
 
 The screenshot at the press: when you start talking, capture_at_press()
 grabs the screen (about 50 ms) and keeps it in memory. That is the screen

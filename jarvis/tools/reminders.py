@@ -198,15 +198,30 @@ def _fire(item: dict, missed: bool) -> None:
 
 def _loop() -> None:
     first_pass = True
+    unsaved = False  # something fired but the file couldn't be written yet
+    complained = float("-inf")  # when the last file error was logged
     while True:
-        with _lock:
-            items = _load()
-            now = _now()
-            due = [i for i in items if not i["done"] and _parse_local(i["due"]) <= now]
-            for i in due:
-                i["done"] = True
-            if due:
-                _save(items)
+        due = []
+        try:
+            with _lock:
+                items = _load()
+                now = _now()
+                due = [i for i in items if not i["done"] and _parse_local(i["due"]) <= now]
+                for i in due:
+                    i["done"] = True
+                if due or unsaved:
+                    # Set before trying: if _save raises, the next pass retries.
+                    unsaved = True
+                    _save(items)
+                    unsaved = False
+        except OSError as e:
+            # A locked file (antivirus, sync tool) is temporary. Before this, it
+            # ended this thread and nothing ever rang again. `due` is kept, so an
+            # alarm whose save failed still rings below. Logged once a minute,
+            # not every second.
+            if time.monotonic() - complained >= 60:
+                complained = time.monotonic()
+                print(f"[reminders] can't use {_FILE.name}: {e} (trying again every second)")
         for item in due:
             late = (_now() - _parse_local(item["due"])).total_seconds() > 60
             try:
@@ -225,7 +240,10 @@ def _loop() -> None:
 
                 if indicator.get_state() == "idle":
                     stop.clear()
-        first_pass = False
+        # Stays True until the list has been read once, so reminders missed
+        # while Jarvis was off are still announced as missed.
+        if _items is not None or due:
+            first_pass = False
         time.sleep(1)
 
 

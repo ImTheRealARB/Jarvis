@@ -15,7 +15,7 @@ measured from the same starting moment.
 
 The starting moment ("origin") depends on how you asked:
   * push-to-talk: the moment the key came up (key release)
-  * wake word, orb click or a follow-up: the moment you stopped talking
+  * wake word, dial click or a follow-up: the moment you stopped talking
   * typed: the moment you pressed Enter
 
 The stages (milliseconds after the origin; each is the FIRST time it happened):
@@ -24,7 +24,7 @@ The stages (milliseconds after the origin; each is the FIRST time it happened):
   tool_start   the first tool started   } a request with no tool has neither
   tool_end     the first tool finished  }
   first_audio  the first sound of the spoken reply went to the speaker
-  first_text   the first words of a text reply showed under the orb
+  first_text   the first words of a text reply showed under the dial
   done         the whole reply was spoken or shown
 
 `path` says how the request was answered: "instant" (no model, see

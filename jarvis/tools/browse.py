@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-from jarvis import stop
+from jarvis import config, stop
 from jarvis.tools.schema import tool
 
 _BROWSE_EXE = Path.home() / ".local" / "bin" / "browse.exe"
@@ -39,6 +39,8 @@ _JS_ERR_PREFIX = "__BROWSE_JS_ERROR__:"
 # other threads ask it to with call_soon_threadsafe. With one thread doing all
 # the changes, no two can collide, so no lock is needed (AUDIT-2026-12-17 M6).
 _pending: set[concurrent.futures.Future] = set()
+_REPLY_MARGIN = 15  # seconds allowed on top of a script's own timeout for the answer to come back
+_QUEUE_LIMIT = 600  # seconds a script may wait for its turn; only reached if something is badly stuck
 _STOPPED = "Stopped by the user; the script may have run part way."
 _NEVER_STARTED = "Browse lost its connection before this script started. It never started, so it is safe to try again."
 
@@ -116,6 +118,7 @@ async def _serve(ready: asyncio.Future) -> None:
     env = get_default_environment() | {"OPENCODE_BROWSER_ALLOW_FOREGROUND": "1"}
     params = StdioServerParameters(command=str(_BROWSE_EXE), args=["mcp"], env=env)
     log_path = Path(__file__).resolve().parents[2] / "data" / "browse.log"
+    config.rotate_log(log_path)
     with open(log_path, "a", encoding="utf-8") as errlog:
         try:
             async with stdio_client(params, errlog=errlog) as (read, write), ClientSession(read, write) as session:
@@ -125,6 +128,7 @@ async def _serve(ready: asyncio.Future) -> None:
                     code, timeout_ms, reply, tab = await scripts.get()
                     if reply.cancelled():
                         continue  # stopped while it waited its turn: never start it
+                    reply.started.set()  # its turn: the caller's timeout clock starts now
                     try:
                         await _call(session, code, timeout_ms, reply, tab)
                     except BaseException as e:  # also when _reset_connection cancels this task
@@ -158,6 +162,15 @@ async def _ensure_connected() -> None:
             return
         ready = asyncio.get_running_loop().create_future()
         _server_task = asyncio.get_running_loop().create_task(_serve(ready))
+
+        def ended(task: asyncio.Task) -> None:
+            # It ended before it was ever ready (a missing library, a log file
+            # it can't open): say so now instead of after the 30 s timeout.
+            if not ready.done():
+                error = None if task.cancelled() else task.exception()
+                ready.set_exception(error if isinstance(error, Exception) else ConnectionError("Browse did not start"))
+
+        _server_task.add_done_callback(ended)
         await ready
 
 
@@ -192,8 +205,16 @@ def _enqueue(code: str, timeout_ms: int, reply: concurrent.futures.Future, tab: 
 
 
 def _run_once(code: str, timeout_s: float, reply: concurrent.futures.Future, tab: str | None = None) -> str:
+    # Only one script runs at a time, so this one may wait in the queue. That wait
+    # must not count against its timeout: it used to, and timing out drops the
+    # connection, which killed the script that WAS running.
+    reply.started = threading.Event()
+    reply.add_done_callback(lambda done: done.started.set())  # failed or stopped while queued: wake up too
     _loop.call_soon_threadsafe(_enqueue, code, int(timeout_s * 1000), reply, tab)
-    result = reply.result(timeout=timeout_s + 15)
+    if not reply.started.wait(_QUEUE_LIMIT):
+        reply.cancel()  # so it never runs later; the connection and the running script are left alone
+        raise RuntimeError(_NEVER_STARTED)
+    result = reply.result(timeout=timeout_s + _REPLY_MARGIN)
     text = "\n".join(getattr(part, "text", "") for part in result.content)
     if result.isError:
         raise RuntimeError(f"Browse: {text[:600]}")

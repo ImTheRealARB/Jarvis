@@ -133,6 +133,16 @@ def trim(raw: list[tuple], window_box, limit: int = MAX_CONTROLS) -> list[Contro
             continue
         seen.add(key)
         kept.append(Control(name, kind, box, tier, element[0] if element else None))
+    # Windows often reports the words on a button or link a second time, as a
+    # "text" element inside it. Clicking either does the same thing, so the
+    # inner one only costs tokens. Text elsewhere with the same name stays.
+    buttons: dict[str, list] = {}
+    for c in kept:
+        if c.tier == 1:
+            buttons.setdefault(c.name.casefold(), []).append(c.box)
+    kept = [c for c in kept if c.tier == 1 or not any(
+        left <= c.centre[0] <= right and top <= c.centre[1] <= bottom
+        for left, top, right, bottom in buttons.get(c.name.casefold(), ()))]
     # Over the cap: keep tier 1 before tier 2; sorted() is stable, so UIA's own
     # order (roughly reading order) decides within a tier.
     kept = sorted(kept, key=lambda c: c.tier)[:limit]
@@ -153,8 +163,24 @@ def where(point: tuple[int, int], window_box) -> str:
     return f"{rows[row]} {cols[col]}" if col != 1 else rows[row]
 
 
-def format_list(window: Window) -> str:
-    """The numbered list the model reads: '12. Save [button] top left'."""
+_SHORT_PLACES = {
+    "top left": "tl", "top": "t", "top right": "tr", "middle left": "ml", "middle": "m",
+    "middle right": "mr", "bottom left": "bl", "bottom": "b", "bottom right": "br",
+}
+
+
+def format_list(window: Window, compact: bool = False) -> str:
+    """
+    The numbered list the model reads: '12. Save [button] top left'.
+    compact=True ('12 Save [button] tl') is for the list sent with every round
+    (eyes.py), where each character is paid for again and again. There, plain
+    text carries no [kind] at all (the message says so).
+    """
+    if compact:
+        return "\n".join(
+            f"{i} {c.name}{'' if c.kind == 'text' else f' [{c.kind}]'} {_SHORT_PLACES[where(c.centre, window.box)]}"
+            for i, c in enumerate(window.controls, 1)
+        )
     return "\n".join(
         f"{i}. {c.name} [{c.kind}] {where(c.centre, window.box)}" for i, c in enumerate(window.controls, 1)
     )
