@@ -10,6 +10,7 @@ from pathlib import Path
 
 import psutil
 
+from jarvis.tools.claude_connectors import _slim_settings
 from jarvis.tools.schema import tool
 
 _EXE = shutil.which("claude")
@@ -32,15 +33,28 @@ def _run_job(job_id: int) -> None:
 
     env = dict(os.environ)
     env.pop("CLAUDE_CODE_DESKTOP_APP_VERSION", None)
-    process = subprocess.Popen(
-        [_EXE, "-p", "--model", model, "--permission-mode", "acceptEdits", "--output-format", "text"],
-        cwd=folder,
-        env=env,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        creationflags=_NO_WINDOW,
-    )
+    try:
+        process = subprocess.Popen(
+            [_EXE, "-p", "--model", model, "--permission-mode", "acceptEdits", "--output-format", "text",
+             # The same trimmed settings the account helper uses: no hooks, and
+             # none of the other tool servers it has learned to skip. Without
+             # this every job loaded all of them (measured there: 2.5 GB).
+             "--settings", _slim_settings()],
+            cwd=folder,
+            env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            creationflags=_NO_WINDOW,
+        )
+    except OSError as e:
+        # Nothing started, so say why. Unhandled, this thread died and the job
+        # showed "running" for ever.
+        with _lock:
+            if job["status"] == "running":
+                job["status"], job["result"] = "failed", f"Claude Code could not start: {e}"
+        print(f"[jarvis] Claude Code job {job_id} could not start: {e}")
+        return
     with _lock:
         job["process"] = process
         already_stopped = job["status"] == "stopped"

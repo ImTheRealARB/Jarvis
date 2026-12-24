@@ -13,9 +13,15 @@ from jarvis.tools import reminders
 reminders.start_scheduler()  # so timers set while chatting still ring
 session = str(uuid.uuid4())  # one conversation for this whole run
 print("Jarvis ready. Type a message, or 'quit'.")
-while True:
-    text = input("you> ").strip()
-    if text.lower() in {"quit", "exit"}:
-        break
-    if text:
-        print("jarvis>", ask(text, session))
+try:
+    while True:
+        text = input("you> ").strip()
+        if text.lower() in {"quit", "exit"}:
+            break
+        if text:
+            try:
+                print("jarvis>", ask(text, session))
+            except Exception as e:  # no network, a bad key, the model refusing: say it and carry on
+                print(f"Error: {type(e).__name__}: {e}")
+except (KeyboardInterrupt, EOFError):
+    print()  # Ctrl+C or Ctrl+Z: leave quietly, without a traceback

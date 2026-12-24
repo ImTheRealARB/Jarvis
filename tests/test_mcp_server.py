@@ -28,7 +28,7 @@ TOKEN = "t" * 40
 @pytest.fixture(autouse=True)
 def clean_approval(monkeypatch):
     """Each test starts with no open question and no announcer."""
-    monkeypatch.setattr(approval, "_waiting", None)
+    monkeypatch.setattr(approval, "_waiting", {})
     monkeypatch.setattr(approval, "_requested", None)
     monkeypatch.setattr(approval, "_owner_question", None)
     monkeypatch.setattr(approval, "_announce", None)

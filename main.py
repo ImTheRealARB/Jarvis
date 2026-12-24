@@ -1,7 +1,7 @@
 """
 main.py: starts everything. This is what runs at login.
 
-  python main.py            voice (hotkey, orb, optional wake word) + reminders clock
+  python main.py            voice (hotkey, dial, optional wake word) + reminders clock
   python main.py --server   also the web API (server.py) on 127.0.0.1:8000
   python main.py --no-voice reminders (+ server) only, no microphone
 
@@ -23,6 +23,8 @@ from pathlib import Path
 
 import psutil
 
+from jarvis import running  # light: it reads no settings, so it can't fail on a bad .env
+
 # The log path is built from this file's own folder, NOT from jarvis.config:
 # importing config can fail (a missing .env key), and under pythonw (the login
 # task) there is no window, so that failure must land in the log to be seen.
@@ -40,7 +42,7 @@ LOG_MAX_BYTES = 5 * 1024 * 1024
 # "already exists" (error 183), and that copy quits. Windows removes the
 # lock by itself when the first copy exits, even if it crashes.
 _ERROR_ALREADY_EXISTS = 183
-_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\JarvisVoiceAssistant")
+_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, running.MUTEX)
 if ctypes.windll.kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
     message = "[jarvis] another copy is already running; this one exits.\n"
     with open(LOG_PATH, "a", encoding="utf-8") as f:
@@ -179,6 +181,16 @@ if not args.no_voice:
 
     whisper.start_loading()
 
+    if config.INDICATOR or config.PILL:
+        # The display opens first, so you see at once that Jarvis is starting:
+        # the dial's six arcs light up one by one (set_boot below) until it is
+        # ready. Before, nothing showed for the whole start.
+        from jarvis.voice import hotkey, indicator  # noqa: E402
+
+        indicator.set_boot(0.2)
+        indicator.start(show_hud=config.INDICATOR, show_pill=config.PILL,
+                        keys=(hotkey.key_label(config.HOTKEY), hotkey.key_label(config.TYPE_HOTKEY)))
+
 from jarvis import brain, tray  # noqa: E402  (brain loads tools; prints which are on)
 from jarvis.tools import reminders  # noqa: E402
 
@@ -247,11 +259,16 @@ if args.server:
     ).start()
 
 if args.no_voice:
+    running.mark_ready()
     _start_helpers()
     _back_to_normal_priority()
     threading.Event().wait()  # keep the program alive for reminders/server
 else:
-    from jarvis.voice import indicator, listener as listener_mod  # noqa: E402
+    from jarvis import approval  # noqa: E402
+    from jarvis.voice import indicator  # noqa: E402
+
+    indicator.set_boot(0.6)
+    from jarvis.voice import listener as listener_mod  # noqa: E402
     from jarvis.voice.listener import Listener  # noqa: E402
 
     _t_voice_imports = time.monotonic()
@@ -259,18 +276,23 @@ else:
     # Let the tray menu pause/resume microphone listening without importing
     # listener.py from tray.py (avoids circular imports and GPU init in --no-voice).
     tray.set_pause_toggle(listener_mod.is_paused, listener_mod.set_paused)
-    if config.INDICATOR or config.PILL:
-        indicator.start(show_hud=config.INDICATOR, show_pill=config.PILL)  # the orb overlay
+    # The display shows Yes and No buttons while a question waits for you, and
+    # a hollow dial while listening is paused.
+    indicator.set_sources(question=approval.waiting, paused=listener_mod.is_paused,
+                          resume=lambda: listener_mod.set_paused(False))
+    indicator.set_boot(0.85)
     listener = Listener()
-    # The orb (or its mic) and a left-click on the tray icon: talk, or stop if busy.
+    # The dial (or its mic) and a left-click on the tray icon: talk, or stop if busy.
     indicator.set_talk_handler(listener.request_talk)
-    indicator.set_type_handler(listener.request_typed)  # Enter in the overlay's typing pill
+    indicator.set_type_handler(listener.request_typed)  # Enter in the typing box, and the display's buttons
     tray.set_talk_action(listener.request_talk)
     if config.MCP:
-        from jarvis import approval, mcp_server  # noqa: E402 (light: the server's libraries load later)
+        from jarvis import mcp_server  # noqa: E402 (light: the server's libraries load later)
 
         # How a program's request is put to you: out loud, then the mic opens.
         approval.set_announcer(mcp_server.announcer(listener))
+    indicator.set_boot(None)  # ready: all arcs lit
+    running.mark_ready()  # and the settings window can say so
     # One line per start in data/jarvis.log, so a slow start shows WHERE the
     # time went. "python" is from the moment Windows created the process
     # (psutil reads that), which covers starting the interpreter itself.

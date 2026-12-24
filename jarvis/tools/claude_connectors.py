@@ -180,6 +180,7 @@ class _ClaudeSession:
     def _launch(self) -> None:
         env = dict(os.environ)
         env.pop("CLAUDE_CODE_DESKTOP_APP_VERSION", None)
+        config.rotate_log(_ERR_LOG)
         self._errlog = open(_ERR_LOG, "a", encoding="utf-8")
         self._errlog.write(f"--- connector session started {datetime.now():%Y-%m-%d %H:%M:%S}\n")
         self._errlog.flush()

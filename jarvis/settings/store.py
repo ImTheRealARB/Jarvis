@@ -13,7 +13,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values, set_key, unset_key
 
-from jarvis.settings.schema import BY_ENV, Setting, validate
+from jarvis.settings.schema import BY_ENV, Setting, validate, validate_together
 
 ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
 
@@ -59,9 +59,17 @@ def save(changes: dict[str, str | None], path: Path = ENV_PATH) -> dict[str, str
             cleaned[env] = value
     if errors:
         return errors
+    present = read(path)
+    after = {**present, **{env: value for env, value in cleaned.items() if value is not None}}
+    for env, value in cleaned.items():
+        if value is None:
+            after.pop(env, None)
+    # Only complain about a combination this save is part of: an old problem in
+    # .env must not stop you from changing your city.
+    if (together := validate_together(after)) and together != validate_together(present):
+        return together
     if not path.exists():
         path.write_text("", encoding="utf-8")
-    present = read(path)
     for env, value in cleaned.items():
         if value is None:
             if env in present:

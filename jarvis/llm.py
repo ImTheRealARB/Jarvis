@@ -51,7 +51,15 @@ _pool_lock = threading.Lock()
 
 
 class ModelError(RuntimeError):
-    """The model server refused or failed the request (after any retries)."""
+    """
+    The model server refused or failed the request (after any retries).
+    status: the HTTP code it answered with, or None if there was no answer at
+    all. voice/trouble.py uses it to tell you what is actually wrong.
+    """
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def _headers(session: str) -> dict:
@@ -120,7 +128,7 @@ def _post(session: str, body: dict, stream: bool,
             message = f"HTTP {response.status} from the model server: {_error_text(raw)}"
             if response.status not in _RETRY_STATUSES or attempt == _MAX_RETRIES:
                 print(f"[llm] {message}")
-                raise ModelError(message)
+                raise ModelError(message, response.status)
             wait = _retry_wait(attempt, response.headers.get("retry-after"))
             print(f"[llm] HTTP {response.status} from {path}; retry {attempt + 1} of {_MAX_RETRIES} in {wait:.1f}s")
         if cancelled is None:
@@ -140,7 +148,7 @@ def complete(session: str, **body) -> str:
     response = _post(session, body, stream=False)
     data = json.loads(response.data)
     if "error" in data:
-        raise ModelError(f"model server error: {_error_text(response.data)}")
+        raise ModelError(f"model server error: {_error_text(response.data)}", response.status)
     return data["choices"][0]["message"].get("content") or ""
 
 
@@ -174,7 +182,7 @@ class Stream:
                     return
                 chunk = json.loads(payload)
                 if "error" in chunk:  # an error that arrives after the stream began
-                    raise ModelError(f"model server error mid-reply: {_error_text(payload)}")
+                    raise ModelError(f"model server error mid-reply: {_error_text(payload)}", 200)
                 yield chunk
 
     def close(self) -> None:

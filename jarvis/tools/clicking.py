@@ -45,7 +45,11 @@ from jarvis.voice import pointer
 # could do something hard to undo. Matched as whole words.
 RISKY = re.compile(
     r"\b(send|buy|pay|purchase|order|checkout|check out|delete|remove|erase|discard|post|submit|publish|"
-    r"transfer|uninstall|sign out|log out|overwrite|replace|confirm|approve)\b",
+    r"transfer|uninstall|sign out|log out|overwrite|replace|confirm|approve|"
+    # Added 2026-12-25 (audit, security 4). "empty" only counts with what it
+    # empties; "order" above already covers "place order".
+    r"trash|empty (?:the )?(?:recycle bin|trash)|format|factory reset|reset|deactivate|unsubscribe|subscribe|"
+    r"book now)\b",
     re.I,
 )
 
@@ -182,6 +186,7 @@ def click(target: str, number: int | None = None) -> str:
 
     if config.CURSOR_SHOW_ACTIONS:
         pointer.point(found.x, found.y, found.label).wait(1.0)  # you see where, then it clicks
+    title_before = front_window_title()  # read BEFORE the click, so _settle can see it change
     how = uia.act(found.control) if found.control else None
     if how is None:
         if config.BACKGROUND:
@@ -194,7 +199,7 @@ def click(target: str, number: int | None = None) -> str:
                     "or turn background mode off in Settings.")
         _mouse_click(found.x, found.y)
         how = "clicked (with the mouse)"
-    _settle(front_window_title())  # so the report below names the window the click led to
+    _settle(title_before)  # so the report below names the window the click led to
     print(f"[click] {target!r} -> {how} {found.description} in {time.monotonic() - started:.1f}s")
     return f"Done: {how} {found.description}. Window in front now: '{front_window_title()}'."
 

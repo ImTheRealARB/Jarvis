@@ -35,12 +35,14 @@ class Setting:
     minimum: float | None = None  # for kind="number"
     maximum: float | None = None
     required: bool = False   # config.py refuses to start without it
+    needs: str = ""          # only shown while this on/off setting is on: it does nothing otherwise
+    advanced: bool = False   # rarely changed: folded away under "Advanced"
 
 
 SECTIONS = ["You", "Activation", "Voice", "Hearing", "Brain", "Cursor", "Permissions", "Keys and integrations", "App"]
-# The heading each section sits under in the settings window's left menu
-# ("" = no heading). Groups make nine sections scannable: how you talk to
-# Jarvis, what it may do on your screen, and the plumbing.
+# The group each section belongs to in the settings window's left menu
+# (a gap in the menu between groups). Groups make nine sections scannable: how
+# you talk to Jarvis, what it may do on your screen, and the plumbing.
 SECTION_GROUPS = {
     "You": "",
     "Activation": "Talking", "Voice": "Talking", "Hearing": "Talking", "Brain": "Talking",
@@ -62,32 +64,32 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_WAKE_WORD", "Wake word \"Jarvis\"", "Activation", "bool", "false",
             "Keeps the microphone open all the time."),
     Setting("JARVIS_WAKE_THRESHOLD", "Wake word sensitivity", "Activation", "number", "0.5",
-            "Higher wakes less often by mistake.", minimum=0.1, maximum=0.95),
+            "Higher wakes less often by mistake.", minimum=0.1, maximum=0.95, needs="JARVIS_WAKE_WORD"),
     Setting("JARVIS_FOLLOW_UP", "Listen for a follow-up", "Activation", "bool", "true",
             "Reply after an answer without pressing the key."),
     Setting("JARVIS_FOLLOW_UP_SECONDS", "Follow-up window (seconds)", "Activation", "number", "4",
-            minimum=1, maximum=30),
+            minimum=1, maximum=30, needs="JARVIS_FOLLOW_UP"),
     Setting("JARVIS_DECIDER", "Ignore follow-up talk not meant for Jarvis", "Activation", "bool", "true",
-            "A quick model check: was it said to Jarvis? Runs alongside the answer, so it adds no wait."),
-    Setting("JARVIS_DECIDER_MODEL", "Follow-up check model", "Activation", default="muse-ember-1.1"),
+            "A quick model check: was it said to Jarvis? Runs alongside the answer, so it adds no wait.", needs="JARVIS_FOLLOW_UP"),
+    Setting("JARVIS_DECIDER_MODEL", "Follow-up check model", "Activation", default="muse-ember-1.1", advanced=True),
     Setting("JARVIS_END_SILENCE", "Pause that ends a sentence (seconds)", "Activation", "number", "0.65",
-            "After clicking the orb, the wake word and follow-ups.", minimum=0.3, maximum=3),
-    Setting("JARVIS_WAKE_WEBHOOK", "Wake webhook URL", "Activation", hint="Called each time Jarvis starts listening."),
+            "Only without the talk key: after a click, the wake word or an answer.", minimum=0.3, maximum=3, advanced=True),
+    Setting("JARVIS_WAKE_WEBHOOK", "Wake webhook URL", "Activation", hint="Called each time Jarvis starts listening.", advanced=True),
     # --- Voice
-    Setting("JARVIS_TTS_VOICE", "Voice", "Voice", "choice", "bm_george", choices=VOICE_CHOICES),
-    Setting("JARVIS_TTS_SPEED", "Speed", "Voice", "number", "0.95", "1.0 is normal pace.", minimum=0.5, maximum=1.6),
-    Setting("JARVIS_TTS_DEVICE", "Voice runs on", "Voice", "choice", "cuda", "cuda is the NVIDIA GPU (fast).",
-            ["cuda", "cpu"]),
-    Setting("JARVIS_MIC_DEVICE", "Microphone", "Voice", "mic", None),
     Setting("JARVIS_VOICE_REPLIES", "Speak replies out loud", "Voice", "bool", "false",
-            "Off: replies show as text under the orb and Jarvis makes no sound."),
+            "Off: you read the answers and Jarvis makes no sound."),
+    Setting("JARVIS_TTS_VOICE", "Voice", "Voice", "choice", "bm_george", choices=VOICE_CHOICES, needs="JARVIS_VOICE_REPLIES"),
+    Setting("JARVIS_TTS_SPEED", "Speed", "Voice", "number", "0.95", "1.0 is normal pace.", minimum=0.5, maximum=1.6, needs="JARVIS_VOICE_REPLIES"),
+    Setting("JARVIS_TTS_DEVICE", "Voice runs on", "Voice", "choice", "cuda", "The graphics card is about 4 times faster.",
+            ["cuda", "cpu"], needs="JARVIS_VOICE_REPLIES"),
     Setting("JARVIS_QUIET_WHEN_TYPED", "Answer typed requests silently", "Voice", "bool", "false",
-            "Only matters when replies are spoken."),
+            "For libraries, meetings and late nights.", needs="JARVIS_VOICE_REPLIES"),
     # --- Hearing
+    Setting("JARVIS_MIC_DEVICE", "Microphone", "Hearing", "mic", None),
     Setting("JARVIS_WHISPER_MODEL", "Speech recognition model", "Hearing", "choice", "small.en",
             "Bigger is more accurate and slower.", ["tiny.en", "base.en", "small.en", "medium.en"]),
     Setting("JARVIS_WHISPER_DEVICE", "Speech recognition runs on", "Hearing", "choice", "cuda",
-            "cpu with base.en is lightest on battery.", ["cuda", "cpu"]),
+            "Processor with base.en is lightest on battery.", ["cuda", "cpu"], advanced=True),
     # --- Brain
     Setting("JARVIS_MODEL", "Model", "Brain", default="gpt-6-luna",
             hint="It must accept pictures: it looks at screenshots itself."),
@@ -95,9 +97,9 @@ SETTINGS: list[Setting] = [
             "minimal is fastest (Muse Ember rejects none); raise it if tools are chosen badly.",
             ["minimal", "none", "low", "medium", "high"]),
     Setting("JARVIS_POINT_MODEL", "Pointing model", "Brain", default="gpt-6-luna",
-            hint="Finds where things are on screen for the pointer and guide mode."),
+            hint="Finds where things are on screen for the pointer and guide mode.", advanced=True),
     Setting("OPENCODE_GO_BASE_URL", "Model endpoint", "Brain", default="https://opencode.ai/inference/go/v1",
-            hint="Any OpenAI-compatible endpoint."),
+            hint="Any OpenAI-compatible endpoint.", advanced=True),
     # --- Cursor
     Setting("JARVIS_POINTER", "Point at things on screen", "Cursor", "bool", "true",
             "\"Where's the save button?\" A cyan cursor shows you."),
@@ -108,14 +110,14 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_ALLOW_DESKTOP", "Control apps and the browser", "Permissions", "bool", "false",
             "Open apps, type, click, use your signed-in browser."),
     Setting("JARVIS_DRY_RUN", "Dry run: show clicks and typing, do nothing", "Permissions", "bool", "false",
-            "The cursor shows where; nothing is clicked, typed or pressed."),
+            "The cursor shows where; nothing is clicked, typed or pressed.", needs="JARVIS_ALLOW_DESKTOP"),
     Setting("JARVIS_BACKGROUND", "Background mode: never take my mouse", "Permissions", "bool", "false",
-            "Clicks go through UI Automation only; a click that needs the mouse is skipped."),
+            "Clicks go through UI Automation only; a click that needs the mouse is skipped.", needs="JARVIS_ALLOW_DESKTOP"),
     Setting("JARVIS_MCP", "Let other programs use Jarvis (MCP server)", "Permissions", "bool", "false",
             "Claude Code and other agents can read the screen; every click asks you out loud."),
     Setting("JARVIS_MCP_TOKEN", "MCP server token", "Permissions", "secret",
-            hint="A long random password (32+ characters) the program must send."),
-    Setting("JARVIS_MCP_PORT", "MCP server port", "Permissions", "number", "8766", minimum=1024, maximum=65535),
+            hint="The password the program must send, at least 32 characters.", needs="JARVIS_MCP"),
+    Setting("JARVIS_MCP_PORT", "MCP server port", "Permissions", "number", "8766", minimum=1024, maximum=65535, needs="JARVIS_MCP"),
     Setting("JARVIS_CLAUDE_CONNECTORS", "Gmail, Calendar and Drive via Claude Code", "Permissions", "bool", "false",
             "Reads and drafts; never sends."),
     # --- Keys and integrations
@@ -125,17 +127,17 @@ SETTINGS: list[Setting] = [
     Setting("SPOTIFY_CLIENT_ID", "Spotify client ID", "Keys and integrations"),
     Setting("SPOTIFY_CLIENT_SECRET", "Spotify client secret", "Keys and integrations", "secret"),
     Setting("SPOTIFY_REDIRECT_URI", "Spotify redirect URI", "Keys and integrations",
-            default="http://127.0.0.1:8888/callback"),
+            default="http://127.0.0.1:8888/callback", advanced=True),
     Setting("COMPOSIO_API_KEY", "Composio API key", "Keys and integrations", "secret"),
     Setting("COMPOSIO_USER_ID", "Composio user ID", "Keys and integrations"),
     Setting("JARVIS_VAULT", "Obsidian vault folder", "Keys and integrations", "path",
             hint="Memory lives in <vault>/Jarvis/."),
     Setting("JARVIS_GRIDCRAFT_CLI", "GridCraft command-line tool", "Keys and integrations", "path",
-            r"C:\Program Files\GridCraft\gridcraft-cli.exe"),
-    Setting("JARVIS_SECRET", "Alexa bridge secret", "Keys and integrations", "secret", hint="Unused unless you run server.py."),
+            r"C:\Program Files\GridCraft\gridcraft-cli.exe", advanced=True),
+    Setting("JARVIS_SECRET", "Alexa bridge secret", "Keys and integrations", "secret", hint="Unused unless you run server.py.", advanced=True),
     # --- App
-    Setting("JARVIS_INDICATOR", "Show the HUD while Jarvis works", "App", "bool", "true"),
-    Setting("JARVIS_PILL", "Show the small orb while Jarvis is idle", "App", "bool", "true",
+    Setting("JARVIS_INDICATOR", "Show what Jarvis hears, does and answers", "App", "bool", "true"),
+    Setting("JARVIS_PILL", "Keep the dial on screen while Jarvis waits", "App", "bool", "true",
             "Hover it to talk, type or open Settings."),
 ]
 
@@ -171,3 +173,26 @@ def validate(setting: Setting, value: str) -> str | None:
         except (ZoneInfoNotFoundError, ValueError):
             return "Unknown timezone (try Asia/Kolkata or Europe/London)."
     return None
+
+
+def validate_together(values: dict[str, str]) -> dict[str, str]:
+    """
+    Combinations config.py refuses to start with, as {NAME: message}. `values`
+    is what .env would hold after saving. Checked here so you hear about it
+    while the window is open, not when Jarvis fails to start.
+    """
+    def value(env: str) -> str:
+        return (values.get(env, BY_ENV[env].default) or "").strip()
+
+    def on(env: str) -> bool:
+        return value(env).lower() == "true"
+
+    problems: dict[str, str] = {}
+    talk, typed = value("JARVIS_HOTKEY").lower(), value("JARVIS_TYPE_HOTKEY").lower()
+    if talk and talk == typed:
+        problems["JARVIS_TYPE_HOTKEY"] = "Talk and Type need two different keys."
+    if on("JARVIS_MCP") and len(value("JARVIS_MCP_TOKEN")) < 32:
+        problems["JARVIS_MCP_TOKEN"] = "Needs at least 32 characters while other programs may use Jarvis."
+    if not (talk or typed or on("JARVIS_WAKE_WORD") or on("JARVIS_PILL")):
+        problems["JARVIS_HOTKEY"] = "With both keys, the wake word and the dial off, you couldn't start Jarvis at all."
+    return problems

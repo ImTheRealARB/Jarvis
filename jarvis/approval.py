@@ -43,6 +43,11 @@ OUTSIDE_TEXT = {
     "read_webpage": "a web page",
     "use_browser": "a web page",
     "ask_my_accounts": "your email, calendar or files",
+    # Mail, calendar invitations and pasted text are written by other people.
+    "alfred_pending": "your mail or calendar",
+    "alfred_calendar": "your calendar",
+    "alfred_mail": "your mail",
+    "alfred_notes": "your notes",
 }
 # Tools that can do damage with it.
 GUARDED = frozenset({"click", "type_text", "press_keys", "use_browser", "claude_code_start"})
@@ -53,6 +58,12 @@ GUARDED = frozenset({"click", "type_text", "press_keys", "use_browser", "claude_
 _YES = r"yes|yeah|yep|yup|sure|ok|okay|haan|go ahead|do it|do that|confirm|confirmed|approved|send it|click it|type it|run it|go for it"
 _FILLER = r"please|jarvis|now|thanks|thank you|and|right|correct"  # "yes, right" was once taken for a no
 _CLEAR_YES = re.compile(rf"(?=.*\b(?:{_YES})\b)(?:\b(?:{_YES}|{_FILLER})\b[\s,.!]*)+", re.I)
+# "okay thanks" is how you wave something off, not how you approve it. So with
+# a thank-you in it, "ok", "okay" and "sure" alone don't count: it needs a
+# stronger word ("yes thanks", "go ahead, thanks").
+_THANKS = re.compile(r"\bthank(?:s| you)\b", re.I)
+_WEAK_YES = re.compile(r"\b(?:ok|okay|sure)\b", re.I)
+_ANY_YES = re.compile(rf"\b(?:{_YES})\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -64,43 +75,80 @@ class Pending:
     source: str | None  # the outside text read before it, or None (a risky click on its own)
 
 
-# Only the newest question can be answered, so one slot is enough. The
-# conversation's id is kept with it: a yes in chat.py can't approve a question
-# asked by voice.
-_waiting: tuple[str, Pending] | None = None
+# One open question per conversation: conversation id -> (the action, was it
+# asked by voice). So a web request (server.py) can't throw away the question
+# you are about to answer out loud, and a yes in chat.py can't approve it.
+# Guarded by _waiting_lock because the on-screen display reads it from its own
+# thread (see waiting()).
+_waiting: dict[str, tuple[Pending, bool]] = {}
+_waiting_lock = threading.Lock()
 _requested: str | None = None  # a question a tool raised while it ran (see request)
 _approved: str | None = None  # the question you said yes to, while its action runs
 
 
 def is_yes(text: str) -> bool:
-    return _CLEAR_YES.fullmatch(text.strip()) is not None
+    text = text.strip()
+    if _CLEAR_YES.fullmatch(text) is None:
+        return False
+    if _THANKS.search(text):  # needs a yes that is more than "ok"/"sure"
+        return _ANY_YES.search(_WEAK_YES.sub("", text)) is not None
+    return True
 
 
-def begin(session_id: str, text: str) -> tuple[Pending | None, str | None]:
+def _drop_old_voice(session_id: str) -> None:
+    """
+    There is one voice conversation at a time, and it gets a new id after a few
+    quiet minutes: a question the old one left open can never be answered, so
+    drop it. Call with _waiting_lock held.
+    """
+    for other, (_pending, voice) in list(_waiting.items()):
+        if voice and other != session_id:
+            del _waiting[other]
+
+
+def begin(session_id: str, text: str, voice: bool = False) -> tuple[Pending | None, str | None]:
     """
     A new request starts. Returns (the stored action you just approved or None,
     the outside text to be careful about from the start or None).
     """
-    global _waiting, _requested
+    global _requested
     _requested = None  # left over from a request that was stopped
-    waiting, _waiting = _waiting, None  # a question can be answered once, by the very next message
-    if waiting is None or waiting[0] != session_id:
+    with _waiting_lock:
+        if voice:
+            _drop_old_voice(session_id)
+        # A question can be answered once, by the very next message.
+        entry = _waiting.pop(session_id, None)
+    if entry is None:
         return None, None
-    pending = waiting[1]
+    pending = entry[0]
     return (pending if is_yes(text) else None), pending.source
 
 
-def wait_for(session_id: str, pending: Pending) -> None:
-    global _waiting
-    _waiting = (session_id, pending)
+def wait_for(session_id: str, pending: Pending, voice: bool = False) -> None:
+    with _waiting_lock:
+        if voice:
+            _drop_old_voice(session_id)
+        _waiting[session_id] = (pending, voice)
     print(f"[approval] asked: {pending.question} ({pending.name} {pending.arguments})")  # in full, for the log
 
 
 def drop(session_id: str) -> None:
     """That conversation was forgotten: its open question goes with it."""
-    global _waiting
-    if _waiting is not None and _waiting[0] == session_id:
-        _waiting = None
+    with _waiting_lock:
+        _waiting.pop(session_id, None)
+
+
+def waiting() -> str | None:
+    """
+    The question the voice session is waiting on a yes for, or None. For the
+    on-screen display; safe to call from any thread. Includes another program's
+    question (ask_owner), since that one is answered by voice too.
+    """
+    asking = _owner_question
+    if asking is not None and not asking.answered.is_set():
+        return asking.question
+    with _waiting_lock:
+        return next((pending.question for pending, voice in _waiting.values() if voice), None)
 
 
 # --- asked by a tool itself (a risky click) -----------------------------------
@@ -235,13 +283,13 @@ def answer_owner(text: str) -> str | None:
     in which case the message is handled as a normal request (and the
     question counts as a no, exactly like begin() does for Jarvis's own).
     """
-    global _waiting
     asking = _owner_question
     if asking is None or asking.answered.is_set():
         return None
     asking.yes = is_yes(text)
     # Only the newest question can be answered (see _waiting): a question
     # Jarvis itself left open before this one is gone too.
-    _waiting = None
+    with _waiting_lock:
+        _waiting.clear()
     asking.answered.set()
     return "Okay." if asking.yes else None

@@ -23,6 +23,7 @@ import subprocess
 import threading
 import time
 import webbrowser
+import winreg
 from datetime import date, datetime, timedelta
 from urllib.parse import urlencode, urlparse
 
@@ -43,7 +44,10 @@ def _find(name: str) -> str:
 
 
 _DESKTOP_EXE = _find("agent-desktop")
-_BROWSER_PROGRAM = "brave.exe"
+# Program name -> the word its window titles carry. Used only when Windows won't
+# say which browser is the default.
+_BROWSERS = {"brave.exe": "Brave", "chrome.exe": "Chrome", "msedge.exe": "Edge", "firefox.exe": "Firefox",
+             "opera.exe": "Opera", "vivaldi.exe": "Vivaldi"}
 _STOPPED_WAITING = "Stopped by the user while waiting for the window."
 _MAX_OUTPUT_CHARS = 6000
 
@@ -171,9 +175,31 @@ def _site_hint(url: str) -> str:
     return _SITE_ALIASES.get(token, token)
 
 
+def _default_browser() -> str | None:
+    """
+    The program Windows opens https links with ("chrome.exe"), or None when the
+    registry doesn't say (some Store browsers register no command line).
+    """
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\Shell\Associations"
+                                                      r"\UrlAssociations\https\UserChoice") as key:
+            prog_id = winreg.QueryValueEx(key, "ProgId")[0]
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, prog_id + r"\shell\open\command") as key:
+            command = winreg.QueryValueEx(key, "")[0]
+    except OSError as e:
+        print(f"[jarvis] can't read the default browser from the registry ({e}): looking for any known browser")
+        return None
+    # '"C:\...\chrome.exe" --single-argument %1' (the path is sometimes unquoted)
+    found = re.match(r'\s*"([^"]+\.exe)"|\s*(.+?\.exe)', command, re.I)
+    if not found:
+        print(f"[jarvis] no program in the default browser's command {command!r}: looking for any known browser")
+        return None
+    return os.path.basename(found.group(1) or found.group(2)).lower()
+
+
 def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10, speed: str | None = None) -> str:
     """
-    Open a web page in your default browser (Brave), bring it to the front,
+    Open a web page in your default browser, bring it to the front,
     and optionally start autoscroll in the same call (see autoscroll for
     `seconds` and `speed`).
     """
@@ -181,14 +207,16 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10, sp
         url = "https://" + url
     webbrowser.open(url)
     site = _site_hint(url)
+    default = _default_browser()
+    programs = {default} if default else set(_BROWSERS)
 
-    # First try matching a Brave window whose title includes the site name (4 s).
+    # First try matching a browser window whose title includes the site name (4 s).
     # If the page title omits the domain (e.g. GitHub repos, Google Docs, or
-    # web apps), fall back to the topmost visible Brave window (up to 2 s more).
+    # web apps), fall back to the topmost visible browser window (up to 2 s more).
     deadline = time.monotonic() + 4.0
     hwnd = None
     while time.monotonic() < deadline and not stop.requested():
-        hwnd = _find_window(site, program=_BROWSER_PROGRAM) if site else None
+        hwnd = _find_window(site, program=programs) if site else None
         if hwnd:
             break
         time.sleep(0.05)  # poll often: the page counts as soon as its window shows
@@ -196,7 +224,7 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10, sp
     if hwnd is None:
         fallback_deadline = time.monotonic() + 2.0
         while time.monotonic() < fallback_deadline and not stop.requested():
-            hwnd = _find_window("", program=_BROWSER_PROGRAM)
+            hwnd = _find_window("", program=programs)
             if hwnd:
                 break
             time.sleep(0.05)
@@ -206,15 +234,21 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10, sp
     if stop.requested():
         return _STOPPED_WAITING
     if hwnd is None:
-        raise RuntimeError(f"Opened {url}, but no Brave window appeared within 6 s.")
+        # The page did open, so this is not an error. It deliberately does not
+        # start with "Opened ", so the model takes over and tells you.
+        return (f"Sent {url} to the browser, but its window didn't show up within 6 s, so it was not brought to the "
+                "front" + (" and not scrolled." if keep_scrolling else "."))
 
     _bring_to_front(hwnd)
     if not keep_scrolling:
-        return f"Opened {url}; its Brave window ('{front_window_title()}') is in front."
+        return f"Opened {url}; its browser window ('{front_window_title()}') is in front."
 
-    # Use the site hint if it appears in the active window title; else 'brave'.
+    # Autoscroll runs while this word is in the front window's title: the site's
+    # name if it is there, else the browser's.
     title = front_window_title()
-    scroll_token = site if (site and site in title.lower()) else "brave"
+    program = _program_name(hwnd)
+    browser_word = _BROWSERS.get(program, program.removesuffix(".exe"))
+    scroll_token = site if (site and site in title.lower()) else browser_word
     # Reels and Shorts move one video per press; every other page (a feed,
     # an article) is read, so it scrolls steadily. Decided here from the
     # address, not left to the model: on 2026-12-19 "open Twitter and scroll"
@@ -351,7 +385,7 @@ def _page_picture() -> bytes:
 
 
 def _say_not_moving(window: str) -> None:
-    """Scrolling runs after the request has ended, so this is shown on the orb, not spoken by the model."""
+    """Scrolling runs after the request has ended, so this is shown on the dial, not spoken by the model."""
     text = f"Scrolling isn't moving the {window} page. Click on the page once, then ask me again."
     print(f"[jarvis] autoscroll: {text}")
     from jarvis.voice import indicator
@@ -505,14 +539,24 @@ def _program_name(hwnd: int) -> str:
         return ""
 
 
-def _find_window(word: str, program: str | None = None, prefer_new: set[int] | None = None) -> int | None:
+def _find_window(word: str, program: str | set[str] | None = None, prefer_new: set[int] | None = None,
+                 accept_old: bool = True, front_before: int | None = None) -> int | None:
     """
     Find a visible top-level window matching `word` (in title or executable name)
-    or belonging to `program` (empty `word` matches any visible window of `program`).
-    If `prefer_new` (existing HWNDs before launch) is passed, newly opened
-    matching windows win over older ones.
+    or belonging to `program`, one executable name or several (empty `word`
+    matches any visible window of them). Words match whole: "word" is not in
+    "Password".
+
+    If `prefer_new` (the windows there were before a launch) is passed, a new
+    matching window wins. An old one is taken at once only if its program is
+    exactly the word (code.exe for "code"), or Windows itself has just brought
+    it forward (the front window is no longer front_before). A browser tab that
+    merely has the word in its title counts only when accept_old is True.
     """
     needle = word.lower()
+    # Not next to a letter or digit on either side.
+    whole = re.compile(rf"(?<!\w){re.escape(needle)}(?!\w)")
+    programs = {program} if isinstance(program, str) else program
     matches: list[int] = []
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
@@ -522,10 +566,10 @@ def _find_window(word: str, program: str | None = None, prefer_new: set[int] | N
             buffer = ctypes.create_unicode_buffer(length + 1)
             _user32.GetWindowTextW(hwnd, buffer, length + 1)
             title = buffer.value.lower()
-            if program:
-                hit = _program_name(hwnd) == program and (not needle or needle in title)
+            if programs:
+                hit = _program_name(hwnd) in programs and (not needle or bool(whole.search(title)))
             else:
-                hit = needle in title or needle in _program_name(hwnd)
+                hit = bool(whole.search(title) or whole.search(_program_name(hwnd).removesuffix(".exe")))
             if hit:
                 matches.append(int(hwnd))
         return True
@@ -533,11 +577,18 @@ def _find_window(word: str, program: str | None = None, prefer_new: set[int] | N
     _user32.EnumWindows(check, 0)
     if not matches:
         return None
-    if prefer_new is not None:
-        for h in matches:
-            if h not in prefer_new:
-                return h
-    return matches[0]
+    if prefer_new is None:
+        return matches[0]
+    for h in matches:
+        if h not in prefer_new:
+            return h
+    for h in matches:
+        if _program_name(h).removesuffix(".exe") == needle:
+            return h
+    if accept_old:
+        return matches[0]
+    front = _user32.GetForegroundWindow()
+    return front if front != front_before and front in matches else None
 
 
 _SW_RESTORE = 9
@@ -569,6 +620,7 @@ def open_app(name: str) -> str:
         return f"No app called '{name}' in the Start menu."
 
     before = _visible_windows()
+    front_before = _user32.GetForegroundWindow()
     os.startfile("shell:AppsFolder\\" + _apps[match])
 
     tokens = [w for w in match.split() if w not in _GENERIC_APP_WORDS]
@@ -576,7 +628,10 @@ def open_app(name: str) -> str:
 
     deadline = time.monotonic() + 6.0
     while time.monotonic() < deadline:
-        hwnd = _find_window(word, prefer_new=before)
+        # The new window takes a moment to appear. Only in the last 1.5 s is an
+        # older window that just mentions the word good enough.
+        hwnd = _find_window(word, prefer_new=before, front_before=front_before,
+                            accept_old=time.monotonic() > deadline - 1.5)
         if stop.requested():  # checked after the search, right before taking the front
             return _STOPPED_WAITING
         if hwnd:
