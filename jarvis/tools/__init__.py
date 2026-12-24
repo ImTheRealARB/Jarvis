@@ -40,6 +40,14 @@ def load_tools():
 
         modules.append(memory)
         enabled.append("memory (Obsidian)")
+    # Alfred (the notes, tasks and calendar app). Its own switch is the only
+    # setting: "Let Jarvis in" makes a token, and the token turns this on.
+    from jarvis.tools import alfred
+
+    if alfred.token():
+        modules.append(alfred)
+        enabled.append("Alfred (tasks, calendar, mail, notes)")
+
     if config.CLAUDE_CONNECTORS:
         from jarvis.tools import claude_connectors
 

@@ -137,6 +137,10 @@ _PARALLEL_SAFE_TOOLS = frozenset({
     "get_volume",
     "read_notes",
     "list_reminders",
+    "alfred_pending",
+    "alfred_calendar",
+    "alfred_mail",
+    "alfred_notes",
     "claude_code_status",
     "ask_claude",
 })
@@ -225,6 +229,11 @@ _TOOL_LABELS = {
     "click": "Clicking",
     "build_spreadsheet": "Building sheet",
     "ask_my_accounts": "Checking accounts",
+    "alfred_pending": "Asking Alfred",
+    "alfred_calendar": "Asking Alfred",
+    "alfred_mail": "Asking Alfred",
+    "alfred_notes": "Asking Alfred",
+    "alfred_add_task": "Leaving a card with Alfred",
     "open_app": "Opening app",
     "open_website": "Opening site",
     "press_keys": "Pressing keys",
@@ -281,12 +290,24 @@ _conversations: dict[str, list] = {}
 _conv_lock = threading.Lock()
 
 
+# Only sent when Alfred has let Jarvis in (tools/alfred.py). It comes after the
+# rule that sends calendar questions to ask_my_accounts, and overrules it.
+_ALFRED_RULE = (
+    "- Alfred, {owner}'s butler app, has the tasks, the calendar, the notes, the job hunt and one line about each letter, "
+    "and answers at once. For anything pending, to-dos, the calendar, what mail matters and briefings call "
+    "alfred_pending first; ask_my_accounts is then only for the full text of an email, Drive and what Alfred can't "
+    "answer. Say how many things are pending, then name the late and today's ones."
+)
+
+
 def _system_message(spoken: bool = True) -> dict:
     rules = (_SPOKEN_RULES if spoken else _TEXT_RULES).format(owner=config.OWNER_NAME)
     content = SYSTEM_PROMPT.format(owner=config.OWNER_NAME, city=config.CITY, country=config.COUNTRY,
                                    reply_rules=rules)
     # Nothing that changes from one request to the next belongs here (the time,
     # the window in front): see _right_now and tools/eyes.py.
+    if "alfred_pending" in TOOL_FUNCTIONS:
+        content += "\n" + _ALFRED_RULE.format(owner=config.OWNER_NAME)
     if config.OBSIDIAN_VAULT:
         # Read fresh every turn, so edits in Obsidian count immediately.
         from jarvis.tools import memory

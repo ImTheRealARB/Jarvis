@@ -43,6 +43,11 @@ OUTSIDE_TEXT = {
     "read_webpage": "a web page",
     "use_browser": "a web page",
     "ask_my_accounts": "your email, calendar or files",
+    # Mail, calendar invitations and pasted text are written by other people.
+    "alfred_pending": "your mail or calendar",
+    "alfred_calendar": "your calendar",
+    "alfred_mail": "your mail",
+    "alfred_notes": "your notes",
 }
 # Tools that can do damage with it.
 GUARDED = frozenset({"click", "type_text", "press_keys", "use_browser", "claude_code_start"})
