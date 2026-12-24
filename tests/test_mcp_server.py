@@ -78,13 +78,13 @@ def test_without_a_voice_loop_nobody_can_answer_so_it_fails_loudly():
 
 
 def test_answering_a_program_drops_an_older_question_of_jarvis():
-    approval.wait_for("voice", approval.Pending("Shall I type hi?", "type_text", "{}", "a web page"))
+    approval.wait_for("voice", approval.Pending("Shall I type hi?", "type_text", "{}", settles=True))
     worker, _ = _ask_in_thread()
     approval.answer_owner("yes")
     worker.join(1)
     # Only the newest question can be answered: that "yes" must not ALSO
     # approve the stored type_text on Jarvis's next message.
-    assert approval.begin("voice", "yes") == (None, None)
+    assert approval.begin("voice", "yes") is None
 
 
 def test_the_listener_answers_a_programs_question_without_the_model(tmp_path, monkeypatch):

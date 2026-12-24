@@ -1688,8 +1688,8 @@ def test_rollback_keeps_a_step_when_what_follows_it_fails(chat, monkeypatch):
 
 
 def test_rollback_does_not_keep_outside_text(chat, monkeypatch):
-    # Jarvis is careful about a page's text only during the request that read
-    # it. Kept after an error, "try again" would run beside it unguarded (H1).
+    # While a page's text is in the conversation Jarvis asks before it acts, so
+    # text nobody will use again is not kept after an error (H1).
     monkeypatch.setitem(brain.TOOL_FUNCTIONS, "add_note", lambda **a: "Noted.")
     with pytest.raises(ConnectionError):
         chat.ask("note this page", [("read_webpage", {})], [("add_note", {"text": "x"}), ("look_at_screen", {})],

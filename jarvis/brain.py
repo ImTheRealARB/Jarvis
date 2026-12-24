@@ -369,7 +369,7 @@ def _trim_history(messages: list) -> None:
         del messages[1:cut]
 
 
-_STOPPED = "Not finished: the user pressed stop."
+_STOPPED = approval.STOPPED
 
 
 def _execute_tool_fn(name: str, arguments: str) -> str:
@@ -659,15 +659,14 @@ def _record_after_error(turn: list[dict]) -> list[dict]:
         if message["role"] == "tool":
             name = unanswered.pop(message["tool_call_id"])
             if name in approval.OUTSIDE_TEXT:
-                # Jarvis is careful about outside text only during the request
-                # that read it (approval.py). Kept here, the next request would
-                # run beside it without that care, so the text itself goes.
-                message = message | {"content": "It ran, but its text was not kept after the error. Read it again if needed."}
+                # The request that wanted this text is over, and while it stays
+                # Jarvis must ask before it acts (approval.py). So the text goes.
+                message = message | {"content": approval.ERASED}
         kept.append(message)
         for call in message.get("tool_calls", ()):
             unanswered[call["id"]] = call["function"]["name"]
     for call_id in unanswered:
-        kept.append({"role": "tool", "tool_call_id": call_id, "content": "Not done: an error ended the request first."})
+        kept.append({"role": "tool", "tool_call_id": call_id, "content": approval.NEVER_RAN})
     kept.append({"role": "assistant", "content": (
         "(An error ended this request early. The steps above that have a result did run, so I must check before "
         "doing any of them again. A question that was waiting for a yes is cancelled.)")})
@@ -729,11 +728,13 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
     stop.clear()  # a stop pressed earlier doesn't cancel this new request
     eyes.new_request()
     screen.forget_picture()  # taken for the last request; the screen has moved on
-    # Was this a "yes" to the question that ended the last request? And is
-    # there outside text (a web page, an email) to be careful about? See approval.py.
+    # Was this a "yes" to the question that ended the last request? See approval.py.
     voice = on_sentence is not None  # only the voice loop passes one
-    approved, outside = approval.begin(session_id, text, voice=voice)
-    careful = approved is None or approved.source is None  # a yes settles it for this request
+    approved = approval.begin(session_id, text, voice=voice)
+    settled = approved is not None and approved.settles  # that yes covers the rest of this request
+    # The sites you know about: named in your own words, or in the action you said yes to.
+    said = "\n".join(m["content"] for m in messages if m["role"] == "user")
+    agreed = {approval.site_of(a) for a in approval.addresses(approved.name, approved.arguments)} if approved else set()
     # You take over: between Jarvis's clicks and keystrokes, your own mouse or
     # keyboard stops it (voice/takeover.py). Only for voice requests: chat.py
     # has no HUD to say why it stopped.
@@ -798,6 +799,10 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
             if reply is None:  # stopped while the model was writing
                 messages.append({"role": "assistant", "content": "(Stopped by the user.)"})
                 return "Stopped."
+            # What the model could see when it wrote this reply. A tool in this
+            # same round can't have influenced it, so this comes before them.
+            outside = approval.read_earlier(messages, approval.OUTSIDE_TEXT)
+            private = approval.read_earlier(messages, approval.PRIVATE_TEXT)
             messages.append(reply)
 
             if "tool_calls" not in reply:  # plain answer: we are done
@@ -805,20 +810,18 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
 
             calls = reply["tool_calls"]
             wait_for_gate()  # nothing is done before the follow-up check is in
-            # `outside` as it was when the model wrote these calls: what a tool
-            # in this same round brings in can't have influenced them.
-            seen = outside if careful and running_approved is None else None
-            outside = outside or next(
-                (approval.OUTSIDE_TEXT[c["function"]["name"]] for c in calls
-                 if c["function"]["name"] in approval.OUTSIDE_TEXT), None)
+            # Which of these need your yes first. None when they are not the
+            # model's idea: you said yes to this one, or it is your exact command.
+            yours = running_approved is not None or round_shortcut is not None
+            questions = [None if yours else approval.must_ask(
+                c["function"]["name"], c["function"]["arguments"], outside, private, said, agreed, settled) for c in calls]
             announced_wait = False
             if on_sentence and spoken and not reply["content"].strip():
-                if any(c["function"]["name"] in _SLOW_TOOLS and not (seen and c["function"]["name"] in approval.GUARDED)
-                       for c in calls):
+                if any(c["function"]["name"] in _SLOW_TOOLS and question is None for c, question in zip(calls, questions)):
                     on_sentence("One moment, checking.")
                     announced_wait = True
 
-            can_parallel = len(calls) > 1 and all(
+            can_parallel = len(calls) > 1 and not any(questions) and all(
                 c["function"]["name"] in _PARALLEL_SAFE_TOOLS for c in calls
             )
             if can_parallel:
@@ -838,7 +841,7 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
 
             results = []
             asking = None  # the action that waits for your yes
-            for call in calls:
+            for call, question in zip(calls, questions):
                 name, arguments = call["function"]["name"], call["function"]["arguments"]
                 # Every tool call needs a result in the conversation, or the next
                 # request is rejected; after a stop the rest get "not finished".
@@ -846,14 +849,14 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": _STOPPED})
                     results.append(_STOPPED)
                     continue
-                if asking is None and seen and name in approval.GUARDED:
-                    asking = approval.Pending(approval.question_for(name, arguments, seen), name, arguments, seen)
+                if asking is None and question is not None:
+                    asking = question
                     messages.append({"role": "tool", "tool_call_id": call["id"],
                                      "content": approval.not_done(asking.question)})
                     continue
                 if asking is not None:  # later steps may build on the one that waits
                     messages.append({"role": "tool", "tool_call_id": call["id"],
-                                     "content": "Not done: an earlier step waits for the user's yes."})
+                                     "content": approval.WAITS})
                     continue
                 if on_sentence and spoken and name in _SLOW_TOOLS and not reply["content"].strip() and not announced_wait:
                     on_sentence("One moment, checking.")
@@ -877,10 +880,10 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                 # conversation already says that this step ran.
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                 results.append(result)
-                if (question := approval.take_request()) is None:
+                if (risky := approval.take_request()) is None:
                     acted = acted or name not in _READ_ONLY_TOOLS
                 else:  # a risky click: it did not happen, it waits for your yes
-                    asking = approval.Pending(question, name, arguments, outside if careful else None)
+                    asking = approval.Pending(risky, name, arguments, settles=settled or outside is not None)
                 print(f"[timing] tool {name} {time.monotonic() - started:.1f}s")
                 if acting:
                     try:

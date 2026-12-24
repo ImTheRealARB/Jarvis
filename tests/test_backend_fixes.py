@@ -275,17 +275,17 @@ def test_browse_reports_a_failed_start_at_once(monkeypatch):
 
 
 def test_another_conversation_does_not_drop_the_voice_question():
-    pending = approval.Pending("Shall I click Send?", "click", "{}", None)
+    pending = approval.Pending("Shall I click Send?", "click", "{}", settles=False)
     approval.wait_for("voice", pending, voice=True)
     assert approval.waiting() == "Shall I click Send?"
-    assert approval.begin("web", "yes") == (None, None)
+    assert approval.begin("web", "yes") is None
     assert approval.waiting() == "Shall I click Send?"
-    assert approval.begin("voice", "yes", voice=True) == (pending, None)
+    assert approval.begin("voice", "yes", voice=True) == pending
     assert approval.waiting() is None
 
 
 def test_a_new_voice_conversation_drops_the_old_question():
-    approval.wait_for("old", approval.Pending("Shall I?", "click", "{}", None), voice=True)
+    approval.wait_for("old", approval.Pending("Shall I?", "click", "{}", settles=False), voice=True)
     approval.begin("new", "hello", voice=True)
     assert approval.waiting() is None
 
