@@ -33,18 +33,48 @@ _user32.keybd_event.restype = None
 
 
 def _endpoint():
+    """
+    The default speaker and its volume control.
+
+    Not pycaw's AudioUtilities.GetSpeakers(): that also reads every property
+    Windows keeps about the device, which took about 105 ms of the 110 ms
+    (measured 2026-12-25), and set_volume looks the speaker up twice. Asking
+    Windows for the device alone takes about 4 ms. It is still looked up
+    every time, so plugging in headphones is noticed.
+    """
     import comtypes
-    from pycaw.pycaw import AudioUtilities
+    from pycaw.api.endpointvolume import IAudioEndpointVolume
+    from pycaw.api.mmdeviceapi import IMMDeviceEnumerator
+    from pycaw.constants import CLSID_MMDeviceEnumerator, EDataFlow, ERole
 
     comtypes.CoInitialize()
-    speakers = AudioUtilities.GetSpeakers()
-    return speakers, speakers.EndpointVolume
+    enumerator = comtypes.CoCreateInstance(CLSID_MMDeviceEnumerator, IMMDeviceEnumerator, comtypes.CLSCTX_INPROC_SERVER)
+    # Raises if Windows has no speaker at all.
+    speaker = enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender.value, ERole.eMultimedia.value)
+    interface = speaker.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None)
+    return speaker, interface.QueryInterface(IAudioEndpointVolume)
+
+
+def _name(speaker) -> str:
+    """The speaker's name as Windows shows it: the one property we need."""
+    import comtypes
+    from pycaw.api.mmdeviceapi.depend import PROPERTYKEY
+
+    # Windows' fixed id for "friendly name" (PKEY_Device_FriendlyName).
+    key = PROPERTYKEY()
+    key.fmtid = comtypes.GUID("{a45c254e-df1c-4efd-8020-67d146a850e0}")
+    key.pid = 14
+    value = speaker.OpenPropertyStore(0).GetValue(comtypes.pointer(key))  # 0 = read only
+    try:
+        return value.GetValue()
+    finally:
+        value.clear()  # the text is Windows' memory; hand it back
 
 
 def get_volume() -> str:
-    speakers, vol = _endpoint()
+    speaker, vol = _endpoint()
     muted = " (muted)" if vol.GetMute() else ""
-    return f"Volume is {round(vol.GetMasterVolumeLevelScalar() * 100)}%{muted} on {speakers.FriendlyName}."
+    return f"Volume is {round(vol.GetMasterVolumeLevelScalar() * 100)}%{muted} on {_name(speaker)}."
 
 
 def set_volume(level: int | None = None, change: int | None = None, mute: bool | None = None) -> str:
