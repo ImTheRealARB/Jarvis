@@ -14,6 +14,7 @@ Only one thing may use the speaker at a time (a reminder must not talk
 over an answer), so everything goes through _speaker_lock.
 """
 
+import functools
 import queue
 import re
 import threading
@@ -273,22 +274,47 @@ def _trim_and_fade(samples: np.ndarray, rate: int) -> np.ndarray:
     return trimmed
 
 
+# Short sentences Jarvis says again and again ("Done.", "Volume is 40%.") are
+# made once and kept. Making "Done." takes about 0.23 s on the GPU (measured
+# 2026-12-25), and it was made afresh after every "next song" or "scroll down".
+# Short ones only, and only the last 64: a few MB at most, in memory only.
+_KEEP_UP_TO_CHARS = 40
+
+
 def _to_samples(text: str) -> tuple[np.ndarray, int]:
     """Turn text into trimmed audio samples (and their sample rate, 24,000 Hz)."""
     clean = sanitize_for_tts(text)
     if not clean:
         return np.zeros(0, dtype=np.float32), _RATE
+    if len(clean) <= _KEEP_UP_TO_CHARS:
+        return _kept(clean)
+    return _make_samples(clean)
+
+
+def _make_samples(clean: str) -> tuple[np.ndarray, int]:
+    """Make the audio for already-cleaned text with Kokoro."""
     kokoro = _get_kokoro()
     with _tts_lock:
         samples, rate = kokoro.create(clean, voice=config.TTS_VOICE, speed=config.TTS_SPEED, lang=_LANG)
     return _trim_and_fade(samples, rate), rate
 
 
+# lru_cache remembers a function's last results, dropping the least recently
+# used. An error is not remembered, so a failed attempt is tried again. The
+# voice and speed aren't part of the key: changing them restarts Jarvis.
+@functools.lru_cache(maxsize=64)
+def _kept(clean: str) -> tuple[np.ndarray, int]:
+    samples, rate = _make_samples(clean)
+    samples.setflags(write=False)  # shared by every later use: an edit would fail loudly
+    return samples, rate
+
+
 def warm_up() -> None:
     """
     Load Kokoro NOW, on the calling (startup) thread, then synthesize one
-    throwaway word in the background so the first real question skips the
-    ~2 s CUDA setup cost.
+    word in the background so the first real question skips the ~2 s CUDA
+    setup cost. The word is "Done.", the reply Jarvis says most, so it is
+    already made when first needed.
 
     Loading here, not in the background thread, means a missing model file,
     a bad voice name or a broken GPU setup stops Jarvis at startup with a
@@ -296,7 +322,7 @@ def warm_up() -> None:
     in the middle of your first answer.
     """
     _get_kokoro()
-    threading.Thread(target=_to_samples, args=("Ready.",), daemon=True, name="tts-warmup").start()
+    threading.Thread(target=_to_samples, args=("Done.",), daemon=True, name="tts-warmup").start()
 
 
 def speak(text: str) -> None:
