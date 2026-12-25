@@ -23,7 +23,7 @@ from pathlib import Path
 
 import psutil
 
-from jarvis import running  # light: it reads no settings, so it can't fail on a bad .env
+from jarvis import blas, running  # light: they read no settings, so they can't fail on a bad .env
 
 # The log path is built from this file's own folder, NOT from jarvis.config:
 # importing config can fail (a missing .env key), and under pythonw (the login
@@ -58,6 +58,10 @@ if ctypes.windll.kernel32.GetLastError() == _ERROR_ALREADY_EXISTS:
 # instead of 8.4-9.9 s. Only for the start: _back_to_normal_priority() below
 # ends it once Whisper is loaded, so Jarvis never slows your other apps later.
 psutil.Process().nice(psutil.ABOVE_NORMAL_PRIORITY_CLASS)
+
+# numpy first, with one maths thread: about 610 MB less committed memory (jarvis/blas.py).
+# It must come before the imports further down, which load numpy.
+blas.load_numpy()
 
 
 def _back_to_normal_priority() -> None:
