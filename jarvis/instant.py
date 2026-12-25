@@ -27,6 +27,7 @@ Rules that keep this safe:
 This module is pure logic (no Windows calls), so tests can run it anywhere.
 """
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Callable
@@ -101,6 +102,11 @@ def _media(action: str) -> Instant:
     return Instant("media", {"action": action}, ("Pressed ",), lambda r: "Done.")
 
 
+def _scroll(direction: str, little: bool = False) -> Instant:
+    args = {"direction": direction} | ({"little": True} if little else {})
+    return Instant("scroll", args, ("Scrolled ",), lambda r: "Done.")
+
+
 def _keys(combo: str) -> Instant:
     return Instant("press_keys", {"keys": combo}, ("Pressed ",), lambda r: "Done.")
 
@@ -144,6 +150,22 @@ _EXACT: dict[str, Callable[[], Instant]] = {
     "reload": lambda: _keys("f5"),
     "refresh the page": lambda: _keys("f5"),
     "reload the page": lambda: _keys("f5"),
+    "scroll down": lambda: _scroll("down"),
+    "page down": lambda: _scroll("down"),
+    "scroll down a little": lambda: _scroll("down", little=True),
+    "scroll down a bit": lambda: _scroll("down", little=True),
+    "scroll up": lambda: _scroll("up"),
+    "page up": lambda: _scroll("up"),
+    "scroll up a little": lambda: _scroll("up", little=True),
+    "scroll up a bit": lambda: _scroll("up", little=True),
+    # The scrolling Jarvis itself started. When nothing scrolls the result is
+    # another sentence, so the model takes over ("stop" may mean the music).
+    "stop": lambda: Instant("stop_autoscroll", {}, ("Stopped scrolling",)),
+    "stop scrolling": lambda: Instant("stop_autoscroll", {}, ("Stopped scrolling",)),
+    # What learn.py picked up from you by itself.
+    "what have you learned": lambda: Instant("learned_shortcuts", {}, ("Learned", "Nothing learned", "Learning is off")),
+    "what shortcuts have you learned": lambda: Instant("learned_shortcuts", {}, ("Learned", "Nothing learned", "Learning is off")),
+    "forget that shortcut": lambda: Instant("forget_shortcut", {}, ("Forgotten", "No learned shortcut")),
     "lock": lambda: Instant("lock_screen", {}, ("Locked",)),
     "lock the screen": lambda: Instant("lock_screen", {}, ("Locked",)),
     "lock my screen": lambda: Instant("lock_screen", {}, ("Locked",)),
@@ -163,10 +185,15 @@ _OPEN = re.compile(r"^(?:open|launch) (?:the )?([a-z0-9][a-z0-9 +#&'-]{0,30})$")
 #   "open instagram reels on my brave browser and auto scroll" -> open + autoscroll
 _REELS_URL = "https://www.instagram.com/reels/"
 _REELS = re.compile(
-    r"^(?:open|go to) (?:instagram )?reels"
+    r"^(?:open|go to) (?:(?:instagram|insta|ig) )?reels"
     r"(?: (?:on|in) (?:my )?brave(?: browser)?)?"  # Brave is the default browser anyway
     r"( and (?:keep )?(?:auto ?)?scroll(?:ing)?)?$"  # group 1: also scroll through them
 )
+# "open twitter and scroll": added 2026-12-25 from the log (2.4 s through the
+# model). Only feeds whose address is always the same.
+_FEEDS = {"twitter": "https://x.com/home", "x": "https://x.com/home", "linkedin": "https://www.linkedin.com/feed/",
+          "reddit": "https://www.reddit.com/", "instagram": "https://www.instagram.com/"}
+_FEED = re.compile(rf"^(?:open|go to) ({'|'.join(_FEEDS)}) and (?:keep )?(?:auto ?)?scroll(?:ing)?$")
 #   "play i wonder by kanye on youtube" / "go to youtube and play i wonder by kanye west"
 _YOUTUBE = re.compile(r"^(?:(?:go to|open) youtube and )?play (.+?) on youtube$"
                       r"|^(?:go to|open) youtube and play (.+)$")
@@ -179,6 +206,66 @@ _NOT_AN_APP = {"it", "that", "this", "them", "settings", "my settings", "jarvis 
                "a timer", "timer", "the app", "an app", "app", "website", "a website", "a new tab",
                "tab", "new tab"}
 _JOINERS = re.compile(r"\b(and|then|to|in|on|for|with|from|about|so)\b")
+
+
+# --- "again" and "a little more" (2026-12-25, idea from Freefall) ------------------
+_AGAIN = {"again", "do it again", "do that again", "once more", "one more time", "same again"}
+_LITTLE_MORE = {"a little more", "a little bit more", "a bit more", "little more", "slightly more"}
+_LITTLE_STEP = 5  # half a normal step. Fixed, so saying it five times doesn't fade to nothing
+_ZOOM = {"ctrl+=", "ctrl+-"}
+_TABS = {"ctrl+tab", "ctrl+shift+tab"}
+_PAGES = {"pagedown": "down", "pgdn": "down", "pageup": "up", "pgup": "up"}  # how the model scrolls a page
+
+
+def _repeated(tool: str, args: dict, little: bool) -> Instant | None:
+    """The same small adjustment once more, or None when this action isn't one."""
+    if tool in ("set_volume", "set_brightness"):
+        change = args.get("change")
+        # "Volume to 30" or "mute" has no "more": the model works out what was meant.
+        if not change or args.get("level") is not None or args.get("mute") is not None:
+            return None
+        if little:
+            change = _LITTLE_STEP if change > 0 else -_LITTLE_STEP
+        return (_volume if tool == "set_volume" else _brightness)(change=change)
+    if tool == "scroll":
+        return _scroll(args["direction"], little or args.get("little", False))
+    if tool == "press_keys":
+        combo = str(args.get("keys", "")).lower().replace(" ", "")
+        if combo in _PAGES:
+            return _scroll(_PAGES[combo], little)
+        # One zoom step is already little. "A little more" of a tab means nothing.
+        return _keys(combo) if combo in _ZOOM or (combo in _TABS and not little) else None
+    if tool == "media" and args.get("action") in ("next", "previous") and not little:
+        return _media(args["action"])
+    return None
+
+
+def repeat(text: str, earlier: list[dict], available: set[str] | frozenset[str] | dict) -> Instant | None:
+    """
+    "Again" / "a little more": your last request once more, if that request was
+    exactly one small adjustment that worked. `earlier` is the conversation
+    before this message. Read from there and not kept in a variable, so
+    anything you asked in between makes it a question for the model again.
+    """
+    t = _normalise(text)
+    if t not in _AGAIN and t not in _LITTLE_MORE:
+        return None
+    start = max((i for i, m in enumerate(earlier) if m["role"] == "user"), default=len(earlier))
+    turn = earlier[start:]
+    calls = [c["function"] for m in turn for c in m.get("tool_calls", ())]
+    results = [m["content"] for m in turn if m["role"] == "tool"]
+    if len(calls) != 1 or len(results) != 1:
+        return None
+    try:
+        arguments = json.loads(calls[0]["arguments"] or "{}")
+    except ValueError:  # the model sent something broken, so nothing was done either
+        return None
+    found = _repeated(calls[0]["name"], arguments, t in _LITTLE_MORE)
+    if found is None or found.tool not in available:
+        return None
+    # A page the model scrolled reports "Pressed ...", the scroll tool "Scrolled ...".
+    worked = results[0].startswith(("Pressed ", *found.ok_prefixes, DRY_RUN_PREFIX))
+    return found if worked else None
 
 
 def match(text: str, available: set[str] | frozenset[str] | dict) -> Instant | None:
@@ -211,6 +298,10 @@ def match(text: str, available: set[str] | frozenset[str] | dict) -> Instant | N
         else:
             found = Instant("open_website", {"url": _REELS_URL}, (f"Opened {_REELS_URL};",),
                             lambda r: "Opened Reels.")
+    elif m := _FEED.match(t):
+        url, name = _FEEDS[m.group(1)], m.group(1).capitalize()
+        found = Instant("open_website", {"url": url, "keep_scrolling": True}, (f"Opened {url} in front. Scrolling",),
+                        lambda r: f"Opened {name}, and scrolling.")
     elif (m := _YOUTUBE.match(t)) and not _YOUTUBE_NOT_A_QUERY.search(query := (m.group(1) or m.group(2))):
         found = Instant("play_youtube", {"query": query}, ("Playing on YouTube: ",))
     elif (m := _OPEN.match(t)) and not re.search(r"\w\.\w", text):  # "open github.com" is a website, not an app (checked before _normalise removes the dot)

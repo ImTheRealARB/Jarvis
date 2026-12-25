@@ -22,7 +22,7 @@ import time
 import uuid
 from urllib.parse import urlparse
 
-from jarvis import approval, config, instant, llm, narrate, stop, timing
+from jarvis import approval, config, instant, learn, llm, narrate, privacy, stop, timing
 from jarvis.tools import eyes, load_tools, screen
 from jarvis.voice import jarvis_cursor, takeover
 
@@ -83,6 +83,14 @@ _MAX_SESSIONS = 10
 _MAX_MESSAGES = 40
 
 TOOLS, TOOL_FUNCTIONS = load_tools()
+# "What have you learned" and "forget that shortcut" (instant.py names them).
+# Not in TOOLS on purpose: the model never needs them, and every tool in that
+# list makes every request longer.
+TOOL_FUNCTIONS |= {"learned_shortcuts": learn.describe, "forget_shortcut": learn.forget_last}
+if config.ALLOW_DESKTOP:  # "scroll down" and "again", for the same reason
+    from jarvis.tools import desktop
+
+    TOOL_FUNCTIONS["scroll"] = desktop.scroll
 
 # "That was the last step" (2026-12-19). These tools are sometimes the whole
 # request ("click New tab") and sometimes one step of it, and only the model
@@ -206,6 +214,40 @@ def _quick_finish(calls: list[dict], results: list[str]) -> str | None:
     return " ".join(lines) or None
 
 
+def _learned_shortcut(rule: learn.Rule) -> instant.Instant:
+    """A learned rule as an Instant, so it runs, fails and confirms exactly like a built-in phrase."""
+    # What counts as success, and what to say, is already in the two tables above.
+    prefixes, line = _QUICK_TOOLS.get(rule.tool) or _FINISHING_TOOLS[rule.tool]
+    return instant.Instant(rule.tool, rule.arguments, prefixes if isinstance(prefixes, tuple) else (prefixes,),
+                           (lambda r: line) if isinstance(line, str) else line)
+
+
+def _learn_from(session_id: str, text: str, clock) -> None:
+    """
+    After a request was answered: let learn.py see what it took. Runs when the
+    reply is already spoken or shown, so it adds no wait.
+    """
+    if clock.path == "learned" and stop.requested() and not stop.reason():
+        learn.stopped()  # you pressed Stop on it: the rule got you wrong
+    if clock.path != "model" or stop.requested():
+        return  # no model answered, or it was cut short: nothing to learn from
+    with _conv_lock:
+        messages = list(_conversations.get(session_id, ()))
+    start = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=None)
+    if start is None or approval.read_earlier(messages[:start], approval.OUTSIDE_TEXT) is not None:
+        return  # a web page or email in the conversation could have steered the model
+    turn = messages[start + 1:]
+    calls = [c["function"] for m in turn for c in m.get("tool_calls", ())]
+    if len(calls) == 1 and learn.learnable(calls[0]["name"], json.loads(calls[0]["arguments"] or "{}")):
+        # One action. It teaches something only if it worked and finished the
+        # job: then `turn` is the call, its result and our own confirmation.
+        result = next(m["content"] for m in turn if m["role"] == "tool")
+        rule = _learned_shortcut(learn.Rule(calls[0]["name"], {}, "", []))
+        if clock.rounds != 1 or result.startswith(instant.DRY_RUN_PREFIX) or rule.confirmation(result) is None:
+            return
+    learn.seen(text, [(c["name"], json.loads(c["arguments"] or "{}")) for c in calls])
+
+
 # Saving to memory is for things you ASK it to keep. The model was told so and
 # still saved facts it made up from misheard speech ("Open Niket Nambiar..."
 # heard as "I'm <owner> Nambiar..." became a "fact" about the owner's full name,
@@ -238,6 +280,7 @@ _TOOL_LABELS = {
     "open_website": "Opening site",
     "press_keys": "Pressing keys",
     "type_text": "Typing text",
+    "scroll": "Scrolling",
     "get_weather": "Checking weather",
     "get_market": "Checking markets",
     "get_news": "Fetching news",
@@ -687,7 +730,13 @@ def ask(text: str, session_id: str | None = None, on_sentence=None, spoken: bool
     try:
         if clock is not None:
             config.rotate_log(timing.LOG_FILE)  # the line for this request is written after the reply
-        return _ask(text, session_id, on_sentence, spoken, clock, gate)
+        reply = _ask(text, session_id, on_sentence, spoken, clock, gate)
+        if clock is not None and session_id:  # your own requests only, not chat.py or a web request
+            try:
+                _learn_from(session_id, text, clock)
+            except Exception as e:  # you already have your answer: a learning problem must not turn it into an error
+                print(f"[learn] couldn't learn from {text!r}: {type(e).__name__}: {e}")
+        return reply
     finally:
         _ask_lock.release()
 
@@ -767,11 +816,25 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
     acted = False  # has a tool that changes something run in this request?
     # Requests with one fixed meaning ("volume up", "next tab") skip the model:
     # see instant.py. Not when this message is a "yes" to a saved question.
-    shortcut = instant.match(text, TOOL_FUNCTIONS) if approved is None else None
+    shortcut = None
+    if approved is None:  # "again" looks at the conversation before this message
+        shortcut = instant.match(text, TOOL_FUNCTIONS) or instant.repeat(text, messages[:rollback_to], TOOL_FUNCTIONS)
     if shortcut is not None:
         print(f"[instant] {shortcut.tool}({shortcut.arguments}): no model call")
+    # ...and so do requests learned from you (learn.py), once they have proved right.
+    rule = None
+    if clock is not None and shortcut is None and approved is None:
+        learn.correction(text)  # "no, not that" switches off the one that just ran
+        rule = learn.match(text)
+        if rule is not None and rule.tool in TOOL_FUNCTIONS:
+            learn.used(rule)
+            shortcut = _learned_shortcut(rule)
+            print(f"[learned] {rule.tool}({rule.arguments}): no model call")
+        else:
+            rule = None
     if clock is not None:  # which way this request is answered, for the timing log
-        clock.path = "instant" if shortcut is not None else "approved" if approved is not None else "model"
+        clock.path = ("learned" if rule is not None else "instant" if shortcut is not None
+                      else "approved" if approved is not None else "model")
     if gate is not None and shortcut is None and approved is None:
         gates.append(gate)
     try:
@@ -863,7 +926,7 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                     announced_wait = True
                 if on_sentence:
                     _set_hud(status=task_title(name, arguments), state="thinking")
-                print(f"[jarvis] tool call: {name}({arguments})")
+                print(f"[jarvis] tool call: {name}({privacy.call_for_log(name, arguments)})")
                 acting = guard is not None and name in takeover.ACTING_TOOLS
                 if acting:
                     guard.pause()  # Jarvis's own cursor moves during the action must not count as yours

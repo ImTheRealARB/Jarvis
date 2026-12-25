@@ -174,7 +174,7 @@ def test_h2_stop_is_cleared_when_the_conversation_ends(monkeypatch):
 
     lis = object.__new__(listener.Listener)
     lis.last_talk, lis.session_id = 0.0, ""
-    lis._grab_screen = lambda: None
+    lis._grab_screen = lambda **_: None
     lis._listen_for_stop_while = lambda job: stop.stop_everything()  # Stop mid-answer
 
     class Quiet:
@@ -324,6 +324,11 @@ def test_m6_browse_retries_a_failed_connection(monkeypatch):
 def _browse_with_fake_session(monkeypatch):
     """The real queue and Stop code, talking to a stand-in for the Browse server."""
     import asyncio
+
+    # Connecting for real loads this library (about a second). The connection is
+    # faked below, so load it here: otherwise the first script would, and a test
+    # that times Stop would be timing the loading instead.
+    import mcp.types  # noqa: F401
 
     from jarvis.tools import browse
 

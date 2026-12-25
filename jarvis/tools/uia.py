@@ -38,6 +38,8 @@ import re
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 
+from jarvis import privacy
+
 # The list sent to the model is capped so the prompt stays small and fast.
 MAX_CONTROLS = 150
 MAX_NAME = 60  # characters of each control's name
@@ -264,8 +266,11 @@ def _read_front_window() -> Window:
     _user32.GetWindowTextW(hwnd, buffer, 512)
 
     root = _automation.ElementFromHandle(ctypes.c_void_p(hwnd))
+    private = privacy.is_private(hwnd)  # a password manager: say it is there, list nothing on it
     r = root.CurrentBoundingRectangle
     window_box = (r.left, r.top, r.right, r.bottom)
+    if private:
+        return Window(buffer.value, window_box, [], hwnd)
 
     cache = _automation.CreateCacheRequest()
     for prop in (uia.UIA_NamePropertyId, uia.UIA_ControlTypePropertyId, uia.UIA_BoundingRectanglePropertyId):
@@ -386,6 +391,11 @@ def act(control: Control) -> str | None:
 def _focused_box() -> tuple[int, int, int, int]:
     r = _automation.GetFocusedElement().CurrentBoundingRectangle
     return r.left, r.top, r.right, r.bottom
+
+
+def focus_is_password() -> bool:
+    """Is the field you'd type into a password box? (a few ms)"""
+    return _worker.submit(lambda: bool(_automation.GetFocusedElement().CurrentIsPassword)).result(timeout=10)
 
 
 def focused_box() -> tuple[int, int, int, int]:

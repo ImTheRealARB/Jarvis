@@ -52,8 +52,8 @@ import numpy as np
 import sounddevice as sd
 import urllib3
 
-from jarvis import approval, brain, config, decide, llm, net, stop, timing
-from jarvis.tools import eyes, laptop, screen
+from jarvis import approval, brain, config, decide, llm, net, privacy, stop, timing
+from jarvis.tools import eyes, laptop, screen, uia
 from jarvis.voice import audio, hotkey, indicator, pointer, trouble, whisper
 
 # converse()'s trigger names as the timing log shows them ("start" reads oddly there).
@@ -175,7 +175,10 @@ class _LiveTranscript:
          after it (`covers_everything`), that pass is the transcript, and the
          release skips Whisper altogether.
       3. Otherwise (you talked up to the release, or a pass was not done)
-         one final pass runs on the whole clip, exactly as before.
+         one final pass runs on the whole clip. It starts at the first quiet
+         block after the release instead of waiting for the end of the 0.2 s
+         tail (2026-12-25). If you do say something more in the tail, that
+         pass is thrown away and a new one runs on everything.
     A wrong reuse would drop your last words, so the rule leans towards a
     fresh pass: a low speech score (VOICED) counts as talking, and the tail
     after the release is checked too.
@@ -188,6 +191,7 @@ class _LiveTranscript:
         self._started = 0               # chunks the newest pass was given
         self.result: tuple[str | None, int] = (None, 0)  # (text, chunks it heard) of the newest finished pass
         self.last_voiced = -1           # index of the newest chunk that sounded like speech
+        self._released = False          # the key is up: only the 0.2 s tail is still coming
         self._closed = False            # the recording is over: show nothing more
         self._show_lock = threading.Lock()  # see close()
 
@@ -208,21 +212,33 @@ class _LiveTranscript:
 
     def covers_everything(self, heard: int) -> bool:
         """Did a pass that heard `heard` chunks hear your last word and the pause after it?"""
-        return self.last_voiced >= 0 and heard >= self.last_voiced + 1 + LIVE_QUIET_CHUNKS
+        # While you hold the key a short silence may be a gap inside a sentence,
+        # so a pause has to be 4 blocks. With the key up you are done: one will do.
+        quiet = 1 if self._released else LIVE_QUIET_CHUNKS
+        return self.last_voiced >= 0 and heard >= self.last_voiced + 1 + quiet
 
-    def heard(self, chunks: list, voiced: bool, start_pass: bool = True) -> None:
-        """Call after each new chunk. Starts a background pass when one is due and none is running."""
+    def settled(self, chunks: list) -> bool:
+        """Were you already quiet for a full pause? Then no word can still be on its way."""
+        return self.last_voiced >= 0 and len(chunks) - 1 - self.last_voiced >= LIVE_QUIET_CHUNKS
+
+    def heard(self, chunks: list, voiced: bool, released: bool = False) -> None:
+        """
+        Call after each new chunk. Starts a background pass when one is due and none is running.
+        released: this chunk came after the key went up (the tail).
+        """
+        self._released = released
         if voiced:
             self.last_voiced = len(chunks) - 1
         busy = self._thread is not None and self._thread.is_alive()
         if self.last_voiced < 0:
             return  # nothing said yet: nothing to transcribe
-        paused = len(chunks) - 1 - self.last_voiced >= LIVE_QUIET_CHUNKS
-        if paused:
+        if released:
+            due = not voiced and not self.covers_everything(self._started)
+        elif self.settled(chunks):
             due = not self.covers_everything(self._started)  # the newest pass (even a running one) lacks words
         else:
             due = voiced and len(chunks) - self._started >= LIVE_TALKING_CHUNKS
-        if start_pass and due and not busy and len(chunks) <= LIVE_MAX_CHUNKS:
+        if due and not busy and len(chunks) <= LIVE_MAX_CHUNKS:
             snapshot = list(chunks)  # a copy: the recording keeps growing while the pass runs
             self._started = len(snapshot)
             self._thread = threading.Thread(target=self._pass, args=(snapshot,), daemon=True, name="live-transcript")
@@ -462,8 +478,12 @@ class Listener:
 
     @staticmethod
     def _open_typing() -> None:
-        """The type key was tapped: show the typing box, and warm the model connection while you type."""
+        """The type key was tapped: show the typing box, and get the slow parts done while you type."""
         llm.preconnect()
+        # Wakes up the window you were in: the first read of a window is the slow
+        # one (254 ms, then ~75 ms, measured on 150 controls). Done on Enter,
+        # the request had to wait for it.
+        uia.warm_up()
         indicator.request_typing()
 
     def _next_event(self) -> str | None:
@@ -473,19 +493,21 @@ class Listener:
         except queue.Empty:
             return None
 
-    def _grab_screen(self) -> None:
-        """Remember the screen as it is when you press (look_at_screen uses it)."""
+    def _grab_screen(self, warm_up: bool = True) -> None:
+        """
+        Remember the screen as it is when you press (look_at_screen uses it).
+        warm_up=False: the caller reads the window itself right away, and reads
+        run one after the other, so a warm-up first would only delay that one.
+        """
         def grab() -> None:
             try:
                 screen.capture_at_press()
             except Exception as e:  # a failed grab must not block listening
                 print(f"[voice] screen capture at press failed: {e}")
         threading.Thread(target=grab, daemon=True, name="press-capture").start()
-        if config.POINTER:
+        if config.POINTER and warm_up:
             # Wakes up Chromium apps' accessibility now, so point_at can read
             # their pages a few seconds later (see tools/uia.py).
-            from jarvis.tools import uia
-
             uia.warm_up()
 
     # --- recording and transcription -------------------------------------
@@ -602,6 +624,7 @@ class Listener:
                 # as they finish the last word, and the mic's newest ~80 ms
                 # block is not delivered yet, so stopping at once could clip it.
                 tail_end = released_at + PTT_TAIL_SECONDS
+                was_quiet = live.settled(chunks)  # you had finished before you let go
                 while (left := tail_end - time.monotonic()) > 0:
                     try:
                         chunk = self.frames.get(timeout=left)
@@ -610,14 +633,19 @@ class Listener:
                     chunks.append(chunk)
                     # Still checked for speech: a word in the tail means the
                     # last background pass missed it, so a fresh pass runs.
-                    live.heard(chunks, self.vad.predict(chunk) > VOICED, start_pass=False)
+                    voiced = self.vad.predict(chunk) > VOICED
+                    live.heard(chunks, voiced, released=True)
+                    if was_quiet and not voiced:
+                        break  # the block that was being recorded at the release is quiet too: nothing to wait for
                 break
             elif event == "cancel":
                 print("[voice] push-to-talk: short tap, nothing sent")
                 return None
             elif isinstance(event, tuple):  # ("typed", text)
                 typed.append(event)
-            chunk = self._next_frame(timeout=0.05)
+            # A short wait: the key coming up is only noticed between two waits
+            # (it was 0.05 s, so on average 25 ms of every request).
+            chunk = self._next_frame(timeout=0.01)
             if chunk is not None:
                 chunks.append(chunk)
                 live.heard(chunks, self.vad.predict(chunk) > VOICED)
@@ -747,7 +775,7 @@ class Listener:
             reply = f"{title}. {why}"
             if isinstance(speaker, audio.SentenceSpeaker):
                 speaker.say(reply)  # in text mode the overlay already says it
-        print(f"jarvis> {reply}")
+        print(f"jarvis> {privacy.question_for_log(reply)}")
         speaker.finish()
 
     def _listen_for_stop_while(self, job) -> None:
@@ -842,7 +870,7 @@ class Listener:
         if time.monotonic() - self.last_talk > SESSION_GAP_SECONDS:
             self.session_id = str(uuid.uuid4())  # fresh conversation
         if held_key or trigger in ("click", "typed"):
-            self._grab_screen()  # what you're looking at as you ask
+            self._grab_screen(warm_up=not typed)  # what you're looking at as you ask
         if typed:
             eyes.prefetch()
             self.heard_at = time.monotonic()  # for the timing log line

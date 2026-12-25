@@ -29,9 +29,9 @@ from urllib.parse import urlencode, urlparse
 
 import psutil
 
-from jarvis import config, stop
+from jarvis import approval, config, stop
 from jarvis.instant import DRY_RUN_PREFIX  # dry-run results start with it (JARVIS_DRY_RUN)
-from jarvis.tools import clicking
+from jarvis.tools import clicking, uia
 from jarvis.tools.schema import tool
 from jarvis.tools.screen import front_window_title
 
@@ -694,6 +694,17 @@ def _build_type_events(text: str) -> list[_INPUT]:
     return events
 
 
+def _is_password_box() -> bool:
+    """Would typing land in a password box? Unknown counts as no: some apps don't say what has the focus."""
+    from _ctypes import COMError
+
+    try:
+        return uia.focus_is_password()
+    except (COMError, OSError, RuntimeError, TimeoutError, ValueError) as e:
+        print(f"[privacy] couldn't check whether this is a password box ({e})")
+        return False
+
+
 def type_text(text: str) -> str:
     """Type text into whichever window is in front (e.g. right after open_app)."""
     if not text:
@@ -702,6 +713,11 @@ def type_text(text: str) -> str:
     if config.DRY_RUN:  # the cursor showed where; type nothing (JARVIS_DRY_RUN)
         shown = text if len(text) <= 60 else text[:57] + "..."
         return f"{DRY_RUN_PREFIX}would type {shown!r} into '{_front_window_title()}'. Nothing was typed."
+    # A password box gets text only after your yes to exactly this question: a
+    # yes to anything else, or to a box in another window, doesn't count.
+    question = f"Shall I type {len(text)} characters into the password box in '{_front_window_title()}'?"
+    if _is_password_box() and not approval.said_yes_to(question):
+        return approval.request(question)
     events = _build_type_events(text)
     array = (_INPUT * len(events))(*events)
     sent = _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT))
@@ -755,6 +771,27 @@ def _build_combo_events(vks: list[int]) -> list[_INPUT]:
     for vk in reversed(mods):
         events.append(_INPUT(type=_INPUT_KEYBOARD, ki=_KEYBDINPUT(vk, 0, _KEYUP, 0, 0)))
     return events
+
+
+_LITTLE_SCROLL = 8  # Down or Up presses: about 40 px each in Brave, so roughly a third of a page
+
+
+def scroll(direction: str, little: bool = False) -> str:
+    """
+    One page down or up, or about a third of one, in the window in front. Only
+    for instant.py ("scroll down", "again"): the model isn't told about it,
+    because every tool in its list makes every request longer.
+    """
+    key = {"down": "down", "up": "up"}[direction] if little else {"down": "pagedown", "up": "pageup"}[direction]
+    amount = "a little" if little else "one page"
+    if config.DRY_RUN:  # JARVIS_DRY_RUN
+        return f"{DRY_RUN_PREFIX}would scroll {direction} {amount} in '{_front_window_title()}'. Nothing was pressed."
+    events = _build_combo_events(_parse_key_combo(key)) * (_LITTLE_SCROLL if little else 1)
+    array = (_INPUT * len(events))(*events)
+    sent = _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT))
+    if sent != len(events):
+        raise RuntimeError(f"Windows accepted only {sent} of {len(events)} key events.")
+    return f"Scrolled {direction} {amount} in '{_front_window_title()}'."
 
 
 def press_keys(keys: str) -> str:

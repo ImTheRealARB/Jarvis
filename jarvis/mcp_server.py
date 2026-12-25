@@ -66,13 +66,13 @@ def read_screen() -> str:
 
 def screenshot_jpeg() -> bytes:
     """The monitor with the window in front, as JPEG bytes (in memory only)."""
-    from PIL import Image, ImageGrab
+    from PIL import Image
 
     from jarvis.tools import screen
 
     # Not screen._screenshot_jpeg: that one may reuse the picture taken when
     # YOU last pressed the talk key, which could be minutes old here.
-    image = ImageGrab.grab(bbox=screen.front_monitor_box(), all_screens=True)
+    image = screen.grab_front_monitor()
     image.thumbnail((MAX_SIDE, MAX_SIDE), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     image.convert("RGB").save(buffer, "JPEG", quality=80, subsampling=0)  # same sharpness as look_at_screen

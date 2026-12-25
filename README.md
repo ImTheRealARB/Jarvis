@@ -59,6 +59,7 @@ Wait for `[voice] ready`, then:
 - **Talk:** hold **Right Alt**, ask "what's the weather?", and let go. Double-tap it to talk hands-free until you tap again.
 - **Type:** tap **Right Ctrl**, type, and press Enter.
 - **Stop:** tap Right Alt, or press Esc twice, while Jarvis is busy.
+- **Repeat yourself:** Jarvis learns harmless requests you make often (open a page or app, volume, music) and then runs them without asking the model. Press Stop on one, or say "no" right after, and it is switched off. Ask "what have you learned?", or run `python -m jarvis.learn` for the list.
 
 Both keys can be changed in Settings > Activation: click the key, then press the one you want. Replies are text; for spoken ones, turn on Settings > Voice > "Speak replies out loud". Your words appear next to the dial as you speak. You can also hover the dial for its mic, keyboard and Settings buttons, or left-click the tray icon. To hide the dial while Jarvis is idle, use Settings > App. Follow-ups within about 4 seconds need no key. Prefer a wake word? Set `JARVIS_WAKE_WORD=true` and say "Jarvis, what's the weather?". Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`. Each request also writes one line of stage times to `runs\timing.jsonl` (key release to transcript, first model word, tools and first sound); `python -m jarvis.timing` shows the median and 95th percentile of each over the last 50 requests (`-n 200`, `--path instant`).
 
@@ -118,7 +119,7 @@ pip install --no-deps kokoro-onnx==0.6.1
 - The prompts assume Brave is your browser. If it is not, edit the system prompt in `jarvis/brain.py` and `_BROWSER_PROGRAM` in `jarvis/tools/desktop.py`. Your name comes from `JARVIS_OWNER_NAME`.
 - Conversations are kept in memory and forgotten on restart (Obsidian memory persists).
 - With the MCP server on, any program holding the token can read your screen without asking (only actions are asked about).
-- Screenshots ("what's on my screen?") and memory notes are sent to your model provider. Pointing sends the names of the front window's buttons and tabs, and a screenshot only when those don't match.
+- Screenshots ("what's on my screen?") and memory notes are sent to your model provider. Pointing sends the names of the front window's buttons and tabs, and a screenshot only when those don't match. Password manager apps are blacked out and their contents are never listed, but a password manager inside the browser, or a secret shown in an ordinary window, is not hidden.
 - `server.py` and `alexa_skill/` are an unused Alexa relay, kept for reference.
 
 </details>

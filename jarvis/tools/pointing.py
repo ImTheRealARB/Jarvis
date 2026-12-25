@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from _ctypes import COMError
 from PIL import Image, ImageDraw, ImageFont, ImageGrab
 
-from jarvis import config, llm, stop
+from jarvis import config, llm, privacy, stop
 from jarvis.tools import uia
 from jarvis.tools.schema import tool
 from jarvis.tools.screen import front_monitor_box
@@ -126,7 +126,8 @@ def _pick(target: str, window: uia.Window) -> uia.Control | None:
 def find_by_sight(target: str) -> tuple[int, int] | None:
     """Ask the image model where it is on a gridded screenshot of the front monitor."""
     monitor = front_monitor_box()
-    image = ImageGrab.grab(bbox=monitor, all_screens=True)  # the pointer and HUD are hidden from this
+    # The pointer and HUD are hidden from this, and password managers are black (privacy.py).
+    image = privacy.hide(ImageGrab.grab(bbox=monitor, all_screens=True), monitor[:2])
     image.thumbnail((_SIGHT_SIDE, _SIGHT_SIDE), Image.Resampling.LANCZOS)
     width, height = image.size
     buffer = io.BytesIO()

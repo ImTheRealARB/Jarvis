@@ -159,9 +159,63 @@ def test_speech_in_the_tail_after_release_forces_a_fresh_pass():
     live, _, calls = live_with_log()
     chunks = hold(live, [SPEECH] * 10 + [SILENCE] * 6)
     chunks.append(SPEECH)  # a word in the 0.2 s after the key came up
-    live.heard(chunks, True, start_pass=False)
+    live.heard(chunks, True, released=True)
     text, reused = live.final(chunks)
     assert not reused and calls == [14, 17]
+
+
+def test_a_word_cut_off_by_the_release_is_transcribed_during_the_tail():
+    live, _, calls = live_with_log()
+    chunks = hold(live, [SPEECH] * 10)  # still talking as the key comes up
+    chunks.append(SILENCE)
+    live.heard(chunks, False, released=True)  # first quiet block of the tail: Whisper starts now
+    live._thread.join()
+    chunks.append(SILENCE)
+    live.heard(chunks, False, released=True)
+    assert live.final(chunks) == ("heard 11", True) and calls == [11]
+
+
+def test_a_word_after_the_early_pass_is_not_lost():
+    live, _, calls = live_with_log()
+    chunks = hold(live, [SPEECH] * 10)
+    for chunk in (SILENCE, SPEECH):  # a gap inside a word, then its end
+        chunks.append(chunk)
+        live.heard(chunks, bool(np.any(chunk)), released=True)
+        live._thread.join()
+    assert live.final(chunks) == ("heard 12", False) and calls == [11, 12]
+
+
+def test_a_pass_from_mid_sentence_never_counts_as_the_whole():
+    live, _, calls = live_with_log()
+    chunks = hold(live, [SPEECH] * (listener.LIVE_TALKING_CHUNKS + 2))  # a caption pass ran at 24
+    assert live.final(chunks) == (f"heard {len(chunks)}", False)
+
+
+def release_after(pattern, tail):
+    """Hold with `pattern`, let go, then deliver `tail` at the mic's pace. (chunks sent to Whisper, seconds taken)"""
+    lis, live = fake_listener(), live_with_log()[0]
+    chunks = hold(live, pattern)
+    lis.events.put("send")
+
+    def mic():
+        for chunk in tail:
+            time.sleep(0.05)
+            lis.frames.put(chunk)
+
+    threading.Thread(target=mic, daemon=True).start()
+    started = time.monotonic()
+    text = lis._record_until_released(chunks, live, [])
+    return text, time.monotonic() - started
+
+
+def test_letting_go_after_a_pause_does_not_wait_out_the_tail():
+    text, took = release_after([SPEECH] * 10 + [SILENCE] * 6, [SILENCE] * 5)
+    assert text == "heard 14" and took < 0.15  # one quiet block (~0.05 s here), not 0.2 s
+
+
+def test_a_word_started_right_at_the_release_still_gets_the_whole_tail():
+    text, took = release_after([SPEECH] * 10 + [SILENCE] * 6, [SPEECH] * 5)
+    assert took >= 0.19 and int(text.split()[1]) >= 18
 
 
 # --- waking the GPU when the key goes down (_LiveTranscript.wake_gpu) ---

@@ -81,6 +81,7 @@ REELS = "https://www.instagram.com/reels/"
      {"url": REELS, "keep_scrolling": True}),
     ("open instagram reels and scroll for me", "open_website", {"url": REELS, "keep_scrolling": True}),
     ("open reels", "open_website", {"url": REELS}),  # a page, not an app called "reels"
+    ("Open Twitter and scroll for me", "open_website", {"url": "https://x.com/home", "keep_scrolling": True}),
     ("play i wonder by kanye on youtube", "play_youtube", {"query": "i wonder by kanye"}),
     ("Could you go to YouTube and play I wonder by Kanye West?", "play_youtube",
      {"query": "i wonder by kanye west"}),

@@ -47,6 +47,7 @@ import threading
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from jarvis import privacy
 from jarvis.tools.screen import front_window_title
 
 # Tools that bring in text somebody else wrote -> what to call it in the question.
@@ -151,7 +152,9 @@ def wait_for(session_id: str, pending: Pending, voice: bool = False) -> None:
         if voice:
             _drop_old_voice(session_id)
         _waiting[session_id] = (pending, voice)
-    print(f"[approval] asked: {pending.question} ({pending.name} {pending.arguments})")  # in full, for the log
+    # In full, except text to be typed (see privacy.py).
+    print(f"[approval] asked: {privacy.question_for_log(pending.question)} "
+          f"({pending.name} {privacy.call_for_log(pending.name, pending.arguments)})")
 
 
 def drop(session_id: str) -> None:
@@ -202,6 +205,14 @@ def approving(question: str | None):
 def covers(label: str) -> bool:
     """Did the question you said yes to name this very control? (The screen may have changed since.)"""
     return _approved is not None and label.casefold() in _approved.casefold()
+
+
+def said_yes_to(question: str) -> bool:
+    """
+    Was exactly this the question you said yes to? Stricter than covers(): a
+    question can quote text from outside, and that text could name any control.
+    """
+    return _approved == question
 
 
 # --- asked by brain.py (acting after reading outside or private text) ---------
@@ -385,7 +396,7 @@ def ask_owner(question: str, timeout: float) -> bool:
     with _owner_lock:
         asking = _OwnerQuestion(question, threading.Event())
         _owner_question = asking
-        print(f"[approval] asked for another program: {question}")
+        print(f"[approval] asked for another program: {privacy.question_for_log(question)}")
         try:
             _announce(question)  # may raise (e.g. Jarvis stayed busy): the caller reports it
             asking.answered.wait(timeout)

@@ -32,6 +32,7 @@ import time
 
 from PIL import Image, ImageGrab
 
+from jarvis import privacy
 from jarvis.tools.schema import tool
 
 # Longest side of the image we send. 1920 keeps spreadsheet-sized text
@@ -112,13 +113,21 @@ def _desktop_origin() -> tuple[int, int]:
         _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous))
 
 
+def grab_front_monitor() -> Image.Image:
+    """The monitor with the window in front, as it may be sent: password managers are black (privacy.py)."""
+    box = front_monitor_box()
+    return privacy.hide(ImageGrab.grab(bbox=box, all_screens=True), box[:2])
+
+
 def capture_at_press() -> None:
     """Grab the whole desktop now and keep it for this request (memory only)."""
     global _press
     box = front_monitor_box()
-    image = ImageGrab.grab(all_screens=True)
+    origin = _desktop_origin()
+    # Hidden now, not when it is sent: by then the windows may have moved.
+    image = privacy.hide(ImageGrab.grab(all_screens=True), origin)
     with _press_lock:
-        _press = (image, box, _desktop_origin())
+        _press = (image, box, origin)
 
 
 def forget_press_capture() -> None:
@@ -148,9 +157,9 @@ def _screenshot_jpeg(all_monitors: bool) -> str:
     if image is not None:
         print("[screen] using the screenshot taken when you pressed")
     elif all_monitors:
-        image = ImageGrab.grab(all_screens=True)
+        image = privacy.hide(ImageGrab.grab(all_screens=True), _desktop_origin())
     else:
-        image = ImageGrab.grab(bbox=front_monitor_box(), all_screens=True)
+        image = grab_front_monitor()
     image.thumbnail((_MAX_SIDE, _MAX_SIDE), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     # Quality 80 + subsampling=0 (4:4:4 chroma) keeps coloured spreadsheet/UI text razor-sharp.

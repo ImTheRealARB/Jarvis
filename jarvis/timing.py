@@ -28,7 +28,8 @@ The stages (milliseconds after the origin; each is the FIRST time it happened):
   done         the whole reply was spoken or shown
 
 `path` says how the request was answered: "instant" (no model, see
-instant.py), "approved" (your yes ran a saved action) or "model".
+instant.py), "learned" (no model either, see learn.py), "approved" (your yes
+ran a saved action) or "model".
 `rounds` counts model calls, so an instant request that failed and fell back
 to the model shows path "instant" with rounds 1.
 
@@ -65,7 +66,7 @@ class Clock:
         self.trigger = trigger  # how you asked: key, wake, click, typed, follow-up
         self.text = text  # what you asked (this file is local and gitignored, like data/jarvis.log)
         self.at = datetime.now().isoformat(timespec="seconds")  # wall clock, for reading the file
-        self.path = "model"  # brain.ask() changes it to "instant" or "approved"
+        self.path = "model"  # brain.ask() changes it to "instant", "learned" or "approved"
         self.rounds = 0  # model calls made for this request
         self.error: str | None = None  # set when the request failed
         self._marks: dict[str, float] = {}
@@ -119,7 +120,7 @@ class Clock:
 
 # --- reading the log back ---------------------------------------------------
 def read(file: Path = LOG_FILE, last: int = 50, path: str | None = None) -> list[dict]:
-    """The newest `last` requests (optionally only one path: instant, model or approved)."""
+    """The newest `last` requests (optionally only one path: instant, learned, model or approved)."""
     if not file.exists():
         raise FileNotFoundError(f"{file} doesn't exist yet: it is written after each voice or typed request.")
     rows = [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -136,10 +137,10 @@ def percentile(values: list[int], p: float) -> int:
 
 def table(rows: list[dict]) -> str:
     """The p50/p95 table per stage, plus how many took each path."""
-    paths = {p: sum(r["path"] == p for r in rows) for p in ("instant", "approved", "model")}
-    fallbacks = sum(r["path"] == "instant" and r["rounds"] > 0 for r in rows)
+    paths = {p: sum(r["path"] == p for r in rows) for p in ("instant", "learned", "approved", "model")}
+    fallbacks = sum(r["path"] in ("instant", "learned") and r["rounds"] > 0 for r in rows)
     lines = [
-        f"{len(rows)} requests: {paths['instant']} instant ({fallbacks} fell back to the model), "
+        f"{len(rows)} requests: {paths['instant']} instant, {paths['learned']} learned ({fallbacks} fell back to the model), "
         f"{paths['approved']} approved, {paths['model']} model. "
         f"{sum(bool(r['error']) for r in rows)} failed.",
         "ms after key release (push-to-talk), end of speech (wake word, follow-up) or Enter (typed)",
@@ -160,7 +161,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m jarvis.timing",
                                      description="Where Jarvis's time goes, per stage, over recent requests.")
     parser.add_argument("-n", "--last", type=int, default=50, help="how many recent requests (default 50)")
-    parser.add_argument("--path", choices=["instant", "approved", "model"], help="only requests answered this way")
+    parser.add_argument("--path", choices=["instant", "learned", "approved", "model"], help="only requests answered this way")
     parser.add_argument("--file", type=Path, default=LOG_FILE, help=f"the log to read (default {LOG_FILE})")
     args = parser.parse_args(argv)
     rows = read(args.file, args.last, args.path)

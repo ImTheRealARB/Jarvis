@@ -61,7 +61,7 @@ def test_table_shows_p50_p95_and_the_paths(tmp_path):
     file.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
 
     text = timing.table(timing.read(file, last=50))
-    assert "5 requests: 4 instant (1 fell back to the model), 0 approved, 1 model" in text
+    assert "5 requests: 4 instant, 0 learned (1 fell back to the model), 0 approved, 1 model" in text
     first_audio = next(line for line in text.splitlines() if line.startswith("first_audio"))
     assert first_audio.split() == ["first_audio", "5", "302", "1800"]
     assert next(line for line in text.splitlines() if line.startswith("tool_start")).split()[1] == "0"
