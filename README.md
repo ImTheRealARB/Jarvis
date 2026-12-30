@@ -20,7 +20,7 @@
   <img src="docs/screenshots/jarvis-reply.png" alt="The answer as text in the capsule, with a ring round the Copy button that shows how long it stays" width="640">
 </p>
 
-You hold a key and talk, or tap another and type (or click the small capsule at the top of the screen, or turn on the "Jarvis" wake word). Jarvis turns speech into text with Whisper, lets a tool-calling language model do the task, and shows the answer as text in that capsule. It can also speak its answers with Kokoro if you switch that on. Speech recognition and voice run on your machine, and with the wake word off the microphone is closed while Jarvis is idle; only the text request goes to the model. Out of the box it handles timers, reminders, notes, weather, news, market quotes, volume, brightness, media keys, YouTube ("play I Wonder on YouTube" finds the song and opens it playing in one step), "what's on my screen?" and "where's the save button?" (a ring flies to it). "How do I insert a table?" starts guide mode: the cursor points at each step, Jarvis gives one short line, and waits for your own click before the next. "Highlight the plus and equals buttons" draws blue outlines, arrows or numbered steps on screen that fade when you click. Asked for a diagram, it writes one as Mermaid text, opens Excalidraw and inserts the drawing through Excalidraw's own "Mermaid to Excalidraw" import. With app control on, "click Save" presses it, and your pointer turns blue while Jarvis is using it; clicks that would send, buy, pay, delete, overwrite, post or submit wait for your yes, and touching your own mouse or keyboard between its steps stops it, so it never fights you for the computer. Optional integrations add Spotify, Obsidian memory, app and browser control, and Gmail, Calendar and Drive through Claude Code.
+Hold a key and talk, or tap another and type. Jarvis turns speech into text with Whisper, lets a tool-calling language model do the task, and shows the answer in a small capsule at the top of the screen, or speaks it with Kokoro if you switch that on. Speech recognition and voice run on your machine; the text of your request goes to the model you choose, along with a screenshot when it needs to see the screen and your memory notes if you use them.
 
 ## Installation
 
@@ -60,6 +60,23 @@ Wait for `[voice] ready`, then:
 - **Type:** tap **Right Ctrl**, type, and press Enter.
 - **Stop:** tap Right Alt, or press Esc twice, while Jarvis is busy.
 - **Repeat yourself:** Jarvis learns harmless requests you make often (open a page or app, volume, music) and then runs them without asking the model. Press Stop on one, or say "no" right after, and it is switched off. Ask "what have you learned?", or run `python -m jarvis.learn` for the list.
+
+<details>
+<summary><b>What you can ask</b></summary>
+
+| Ask | What happens |
+|---|---|
+| Timers, reminders, notes, weather, news, market quotes, volume, brightness, media keys | Works out of the box. |
+| "Play I Wonder on YouTube" | Finds the song and opens it playing, in one step. |
+| "What's on my screen?", "where's the save button?" | Describes the screen, or flies a ring to the button. |
+| "How do I insert a table?" | Guide mode: the cursor points at each step with one short line, and waits for your own click before the next. |
+| "Highlight the plus and equals buttons" | Draws blue outlines, arrows or numbered steps that fade when you click. |
+| "Draw a diagram of..." | Writes the diagram as text, opens Excalidraw and inserts it through Excalidraw's own import. |
+| "Click Save" (with app control on) | Presses it. Your pointer turns blue while Jarvis uses it. Clicks that would send, buy, pay, delete, overwrite, post or submit wait for your yes, and touching your mouse or keyboard between steps stops it. |
+
+Optional integrations add Spotify, Obsidian memory, app and browser control, and Gmail, Calendar and Drive through Claude Code. With the wake word off, the microphone is closed while Jarvis is idle.
+
+</details>
 
 Both keys can be changed in Settings > Activation: click the key, then press the one you want. Replies are text; for spoken ones, turn on Settings > Voice > "Speak replies out loud". Your words appear in the capsule as you speak. You can also hover the capsule for its Talk, Type and Settings buttons, or left-click the tray icon. To hide the capsule while Jarvis is idle, use Settings > App. Follow-ups within about 4 seconds need no key. Prefer a wake word? Set `JARVIS_WAKE_WORD=true` and say "Jarvis, what's the weather?". Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`. Each request also writes one line of stage times to `runs\timing.jsonl` (key release to transcript, first model word, tools and first sound); `python -m jarvis.timing` shows the median and 95th percentile of each over the last 50 requests (`-n 200`, `--path instant`).
 
@@ -126,7 +143,7 @@ pip install --no-deps kokoro-onnx==0.6.1
 
 ## Contributing
 
-Issues and pull requests are welcome. Run the tests (about 25 seconds) before sending a change; the config import needs a key, but any value works:
+Issues and pull requests are welcome. Run the tests (about a minute) before sending a change; the config import needs a key, but any value works:
 
 ```powershell
 $env:OPENCODE_GO_API_KEY = "test"; $env:JARVIS_OWNER_NAME = "Test"; python -m pytest
