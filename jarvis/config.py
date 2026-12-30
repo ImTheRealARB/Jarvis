@@ -234,11 +234,6 @@ TTS_DEVICE = os.getenv("JARVIS_TTS_DEVICE", "cuda")
 # Whisper size: tiny.en / base.en / small.en / medium.en. Bigger = more
 # accurate, slower. small.en handled Indian English well in testing.
 WHISPER_MODEL = os.getenv("JARVIS_WHISPER_MODEL", "small.en")
-# Names and places you say often, separated by commas. They join the list of
-# words Whisper expects (_INITIAL_PROMPT in voice/listener.py). Measured
-# 2026-12-31 on 96 generated clips: two names it kept getting wrong, once
-# listed, cut wrong words from 2.9% to 1.5%; 40 names cost 0.02 s.
-NAMES = _optional("JARVIS_NAMES")
 # Measured 2026-12-08 on this laptop, one 5-second sentence:
 #   cuda + small.en: 0.18 s, ~720 MB RAM, keeps the NVIDIA GPU awake
 #   cpu  + base.en : 1.0 s,  ~120 MB RAM (lightest; set both on battery)

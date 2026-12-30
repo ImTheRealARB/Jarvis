@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from jarvis import history as history_store
-from jarvis import learn, remote, routines, running, timing
+from jarvis import learn, remote, routines, running, timing, words
 
 DATA = Path(__file__).resolve().parents[2] / "data"
 REMINDERS = DATA / "reminders.json"
@@ -337,8 +337,13 @@ def shortcuts() -> dict:
         error = learn._broken
     except (AttributeError, TypeError) as e:  # JSON of the wrong shape inside a rule
         error = f"{learn.FILE.name} can't be read ({e})."
+    taught, words_error = [], ""
+    try:
+        taught = words.load()
+    except (OSError, RuntimeError) as e:
+        words_error = str(e)
     return {
-        "learned": learned, "error": error,
+        "learned": learned, "error": error, "words": taught, "words_error": words_error,
         # The running Jarvis holds its own copy and writes the whole file back,
         # which would undo any change made here. So: switches only while it is off.
         "editable": running.status() == "off",

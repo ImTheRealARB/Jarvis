@@ -2,7 +2,7 @@
 
 import pytest
 
-from jarvis import history, learn, remote, routines
+from jarvis import history, learn, remote, routines, words
 
 
 @pytest.fixture(autouse=True)
@@ -17,9 +17,11 @@ def learned_file(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def own_data(tmp_path, monkeypatch):
-    """The same for the history, the routines and the key other programs use."""
+    """The same for the history, the routines, the taught words and the key other programs use."""
     monkeypatch.setattr(history, "FILE", tmp_path / "history.jsonl")
     monkeypatch.setattr(routines, "FILE", tmp_path / "routines.json")
     monkeypatch.setattr(routines, "_cached", None)
+    monkeypatch.setattr(words, "FILE", tmp_path / "words.json")
+    monkeypatch.setattr(words, "_cached", None)
     monkeypatch.setattr(remote, "KEY_FILE", tmp_path / "remote.key")
     return tmp_path

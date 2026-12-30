@@ -87,7 +87,7 @@ Optional integrations add Spotify, Obsidian memory, app and browser control, and
 
 </details>
 
-The Jarvis window (right-click the tray icon and choose **Settings...**) also has your running timers, a searchable history, your routines and the list of phrases that skip the model. To start a request from a shortcut or a Stream Deck button, run `python -m jarvis.remote "open notepad"`.
+The Jarvis window (right-click the tray icon and choose **Settings...**) also has your running timers, a searchable history (press the pencil on a request to teach Jarvis a word it misheard), your routines and the list of phrases that skip the model. To start a request from a shortcut or a Stream Deck button, run `python -m jarvis.remote "open notepad"`.
 
 Both keys can be changed in Settings > Activation: click the key, then press the one you want. Replies are text; for spoken ones, turn on Settings > Voice > "Speak replies out loud". Your words appear in the notch as you speak. You can also hover the notch for its Talk, Type and Settings buttons, or left-click the tray icon. To hide the notch while Jarvis is idle, use Settings > App. Follow-ups within about 4 seconds need no key. Prefer a wake word? Set `JARVIS_WAKE_WORD=true` and say "Jarvis, what's the weather?". Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`. Each request also writes one line of stage times to `runs\timing.jsonl` (key release to transcript, first model word, tools and first sound); `python -m jarvis.timing` shows the median and 95th percentile of each over the last 50 requests (`-n 200`, `--path instant`).
 
@@ -111,7 +111,6 @@ Settings live in `.env`; only the key and your name are required. To change them
 | `JARVIS_VOICE_REPLIES` | `false` | Speak replies out loud instead of showing text |
 | `JARVIS_TTS_VOICE` | `bm_george` | Kokoro voice (`bm_daniel`, `bf_emma`, ...) |
 | `JARVIS_WHISPER_DEVICE`, `JARVIS_TTS_DEVICE` | `cuda` | `cpu` without an NVIDIA GPU |
-| `JARVIS_NAMES` | empty | Names and places you say often, with commas between, so speech recognition spells them right |
 | `JARVIS_MIC_DEVICE` | system default | Part of a microphone's name |
 | `JARVIS_CITY`, `JARVIS_TIMEZONE` | `Bengaluru`, `Asia/Kolkata` | Location for weather, news and time |
 | `JARVIS_DECIDER` | `true` | In the follow-up window, ignore speech meant for someone else (a quick model check that runs while the answer starts) |

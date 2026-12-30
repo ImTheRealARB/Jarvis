@@ -32,7 +32,7 @@ import psutil
 import sounddevice as sd
 import webview
 
-from jarvis import running
+from jarvis import running, words
 from jarvis.settings import pages, store
 from jarvis.stop import KEEP_OPEN
 from jarvis.settings.schema import SECTION_GROUPS, SECTIONS, SETTINGS
@@ -119,6 +119,12 @@ class Api:
 
     def set_shortcut(self, n: int, example: str, on: bool) -> None:
         pages.set_shortcut(n, example, on)
+
+    def teach_word(self, word: str) -> str:
+        return words.add(word)
+
+    def forget_word(self, word: str) -> None:
+        words.remove(word)
 
     def run(self, text: str) -> None:
         pages.run(text)

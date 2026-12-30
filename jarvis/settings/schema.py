@@ -22,11 +22,6 @@ HOTKEY_CHOICES = [
 # British Kokoro voices (models/voices file). Samples: data/voice_samples/kokoro_<voice>.wav
 VOICE_CHOICES = ["bm_george", "bm_daniel", "bm_fable", "bm_lewis", "bf_alice", "bf_emma", "bf_isabella", "bf_lily"]
 
-# Whisper reads at most 223 tokens (pieces of words) of hints and silently drops
-# the START of a longer list. The built-in words take 58; 364 characters of
-# names took 145 more (measured 2026-12-31), so 400 is about where it is full.
-MAX_NAMES = 400
-
 
 @dataclass
 class Setting:
@@ -92,8 +87,6 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_QUIET_WHEN_TYPED", "Answer typed requests silently", "Voice", "bool", "false",
             "For libraries, meetings and late nights.", needs="JARVIS_VOICE_REPLIES"),
     # --- Hearing
-    Setting("JARVIS_NAMES", "Names and places you say", "Hearing",
-            hint="People, areas, apps. Spelled right, with commas between."),
     Setting("JARVIS_MIC_DEVICE", "Microphone", "Hearing", "mic", None),
     Setting("JARVIS_WHISPER_MODEL", "Speech recognition model", "Hearing", "choice", "small.en",
             "Bigger is more accurate and slower.", ["tiny.en", "base.en", "small.en", "medium.en"]),
@@ -178,8 +171,6 @@ def validate(setting: Setting, value: str) -> str | None:
             return f"At least {setting.minimum:g}."
         if setting.maximum is not None and number > setting.maximum:
             return f"At most {setting.maximum:g}."
-    if setting.env == "JARVIS_NAMES" and len(value) > MAX_NAMES:
-        return f"Too long: {len(value)} characters, at most {MAX_NAMES}."
     if setting.env == "JARVIS_TIMEZONE":
         from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 

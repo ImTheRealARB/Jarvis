@@ -172,7 +172,7 @@
   .head .search .field { width: 220px; }
   .day { margin: 18px 4px 8px; }
   .day:first-child { margin-top: 4px; }
-  .entry { position: relative; display: flex; gap: 8px; padding: 0 10px 0 0; }
+  .entry { position: relative; display: flex; flex-wrap: wrap; gap: 0 8px; padding: 0 10px 0 0; }
   .entry + .entry::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: 1px; background: var(--line); }
   .said { flex: 1; min-width: 0; text-align: left; padding: 12px 0 12px 16px; border-radius: 10px; }
   .said > span { display: block; overflow-wrap: anywhere; }
@@ -181,7 +181,7 @@
     -webkit-line-clamp: 2; overflow: hidden; }
   .said[aria-expanded=true] .reply { -webkit-line-clamp: unset; }
   .reply.failed { color: var(--bad); }
-  .meta { position: relative; flex: none; width: 118px; display: flex; flex-direction: column; align-items: flex-end; padding: 13px 4px 10px 0;
+  .meta { position: relative; flex: none; width: 126px; display: flex; flex-direction: column; align-items: flex-end; padding: 13px 4px 10px 0;
     text-align: right; }
   .meta .soft { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; transition: opacity .12s; }
   /* The row's buttons take the place of the time while you point at it, so a row
@@ -195,6 +195,10 @@
   .tool:hover { background: var(--field-hover); color: var(--text); }
   .tool:active { background: var(--press); transform: scale(.92); }
   .tool:disabled { opacity: .35; background: none; transform: none; }
+  .fix { flex: 0 0 100%; display: flex; gap: 8px; padding: 0 0 12px 16px; }
+  .fix .field { flex: 0 1 280px; min-width: 0; }
+  .taught { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; }
+  .taught .token { background: var(--field); box-shadow: none; }
   .entry:first-child { border-radius: 12px 12px 0 0; }
   .entry:last-child { border-radius: 0 0 12px 12px; }
   .entry:only-child { border-radius: 12px; }
@@ -965,6 +969,27 @@ async function copy(text) {
   await api().copy(text);
   say("Copied");
 }
+// "Fix a word": type the word Jarvis misheard the right way, once, and it listens for it from then on.
+let fixing = null;           // the request being fixed: { id, text }. Kept here, so a redraw keeps what you typed.
+const SPOKEN = ["key", "click", "wake", "follow-up"];   // typed requests can't be misheard
+function fixWord(id) {
+  fixing = id ? { id, text: "" } : null;
+  drawHistory();
+}
+async function teach() {
+  const word = await api().teach_word(fixing.text);
+  fixWord(null);
+  say(`Jarvis now listens for “${word}”`);
+}
+function fixRow() {
+  const box = el("input", { className: "field", placeholder: "The word it should have heard", value: fixing.text, maxLength: 60,
+    spellcheck: false, autocomplete: "off", oninput: () => { fixing.text = box.value; } });
+  box.setAttribute("aria-label", "The word Jarvis should have heard");
+  const row = el("form", { className: "fix", onsubmit: ev => { ev.preventDefault(); attempt(teach); } },
+    box, el("button", { className: "btn", type: "submit" }, "Teach"));
+  row.onkeydown = ev => { if (ev.key === "Escape") { ev.stopPropagation(); fixWord(null); } };
+  return row;
+}
 function entryNode(e) {
   const said = el("button", { className: "said" }, el("span", { className: "name" }, e.text),
     el("span", { className: "reply" + (e.error ? " failed" : "") }, e.error || e.reply || "No reply"));
@@ -977,9 +1002,10 @@ function entryNode(e) {
     el("span", { className: "soft" }, timeOf(new Date(e.at))),
     el("span", { className: "soft" }, HOW[e.path] ?? ""),
     el("div", { className: "acts" },
+      SPOKEN.includes(e.trigger) && tool("\uE70F", "Fix a word", () => fixWord(fixing?.id === e.id ? null : e.id)),
       tool("\uE72C", "Ask again", () => send(e.text)),
       tool("\uE8C8", "Copy", () => attempt(() => copy(e.error || e.reply || e.text))),
-      tool("\uE74D", "Delete", () => deleteEntry(e)))));
+      tool("\uE74D", "Delete", () => deleteEntry(e)))), fixing?.id === e.id && fixRow());
 }
 function drawHistory() {
   const query = $("hfind").value.trim();
@@ -1001,10 +1027,12 @@ function drawHistory() {
     card.append(node);
   }
   $("history").replaceChildren(...nodes);
+  $("history").querySelector(".fix .field")?.focus({ preventScroll: true });
 }
 let typing = 0;
 $("hfind").oninput = () => {
   clearTimeout(typing);
+  fixing = null;             // or its box would take the focus from the search
   typing = setTimeout(() => attempt(async () => { await loadHistory(true); $("v-history").scrollTop = 0; }), 120);
 };
 
@@ -1272,6 +1300,12 @@ function learnedRow(r) {
     el("span", { className: "soft" }, r.action + (r.why ? `. Off because ${r.why}` : ""))),
     el("span", { className: "badge" }, badge), flip || null);
 }
+function taughtBlock() {
+  if (shortcuts.words_error) return block("Words you taught it", null, el("p", { className: "problem" }, shortcuts.words_error));
+  if (!shortcuts.words.length) return "";
+  return block("Words you taught it", null, el("div", { className: "card taught" }, ...shortcuts.words.map(w =>
+    el("span", { className: "token" }, w, tool("\uE711", `Forget ${w}`, () => attempt(async () => { await api().forget_word(w); await loadShortcuts(); }))))));
+}
 function drawShortcuts() {
   if (!shortcuts) return;
   const desktop = value(setting("JARVIS_ALLOW_DESKTOP")) === "true";
@@ -1288,6 +1322,7 @@ function drawShortcuts() {
     block("Learned from you", null, learned,
       !shortcuts.editable && shortcuts.learned.length
         ? note("To switch one off, press Stop while it runs, or say “forget that shortcut” right after.") : ""),
+    taughtBlock(),
     ...shortcuts.builtin.map(group => block(group.topic, null, el("div", { className: "card" }, ...group.rows.map(r =>
       el("div", { className: "item phrase" },
         el("span", { className: "quote" }, `“${r.say[0]}”`,

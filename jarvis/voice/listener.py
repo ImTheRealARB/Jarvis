@@ -52,7 +52,7 @@ import numpy as np
 import sounddevice as sd
 import urllib3
 
-from jarvis import approval, brain, config, decide, history, instant, llm, net, privacy, stop, timing
+from jarvis import approval, brain, config, decide, history, instant, llm, net, privacy, stop, timing, words
 from jarvis.tools import eyes, info, laptop, screen, uia
 from jarvis.voice import audio, hotkey, indicator, pointer, trouble, whisper
 
@@ -133,11 +133,19 @@ def is_whisper_junk(text: str) -> bool:
 # expecting it turned a similar name, "Niket", into yours.
 _INITIAL_PROMPT = (
     f"Jarvis, {config.CITY}, Nifty, Sensex, GridCraft, Brave, Instagram Reels, YouTube Shorts, Spotify, "
-    "WhatsApp, LinkedIn, Lichess, Excalidraw, Gmail, Google Docs, GitHub, Claude, ChatGPT, Figma, Substack"
-    # Your own names and places (Settings > Hearing) go last: if the list is
-    # ever too long, Whisper drops words from the front, so yours are kept.
-    + (f", {config.NAMES.strip(' ,.')}" if config.NAMES else "") + "."
+    "WhatsApp, LinkedIn, Lichess, Excalidraw, Gmail, Google Docs, GitHub, Claude, ChatGPT, Figma, Substack."
 )
+
+
+def _expected_words() -> str:
+    """The list above plus the words you taught Jarvis (jarvis/words.py), read fresh so a new one works at once."""
+    try:
+        taught = words.load()
+    except (OSError, RuntimeError) as e:  # said, but a damaged file must not make Jarvis deaf
+        print(f"[voice] your taught words are NOT in use: {e}")
+        taught = []
+    # Yours go last: if the text is ever too long, Whisper drops its start.
+    return f"{_INITIAL_PROMPT[:-1]}, {', '.join(taught)}." if taught else _INITIAL_PROMPT
 
 # Global mic pause toggle (controlled from the system tray menu).
 _paused = threading.Event()
@@ -770,7 +778,7 @@ class Listener:
         # from being silently discarded.
         kwargs = {"language": "en", "beam_size": beam, "vad_filter": False, "hotwords": hotwords}
         if use_prompt:
-            kwargs["initial_prompt"] = _INITIAL_PROMPT
+            kwargs["initial_prompt"] = _expected_words()
         segments, _ = self._speech_model().transcribe(samples, **kwargs)
         text = " ".join(s.text for s in segments).strip()
         if len(text) < 2 or is_whisper_junk(text):
