@@ -197,6 +197,23 @@ def _default_browser() -> str | None:
     return os.path.basename(found.group(1) or found.group(2)).lower()
 
 
+def _titles(programs: set[str]) -> dict[int, str]:
+    """The title of every visible window of these programs, by handle."""
+    found: dict[int, str] = {}
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def look(hwnd, _):
+        length = _user32.GetWindowTextLengthW(hwnd)
+        if length and _user32.IsWindowVisible(hwnd) and _program_name(hwnd) in programs:
+            buffer = ctypes.create_unicode_buffer(length + 1)
+            _user32.GetWindowTextW(hwnd, buffer, length + 1)
+            found[int(hwnd)] = buffer.value
+        return True
+
+    _user32.EnumWindows(look, 0)
+    return found
+
+
 def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10, speed: str | None = None) -> str:
     """
     Open a web page in your default browser, bring it to the front,
@@ -205,20 +222,32 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10, sp
     """
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
-    webbrowser.open(url)
     site = _site_hint(url)
     default = _default_browser()
     programs = {default} if default else set(_BROWSERS)
+    titles = _titles(programs)  # as they are BEFORE, so the new tab shows as a change
+    webbrowser.open(url)
 
     # First try matching a browser window whose title includes the site name (4 s).
     # If the page title omits the domain (e.g. GitHub repos, Google Docs, or
     # web apps), fall back to the topmost visible browser window (up to 2 s more).
     deadline = time.monotonic() + 4.0
     hwnd = None
+    turned_at = None  # when the browser came to the front with a new tab in it
     while time.monotonic() < deadline and not stop.requested():
         hwnd = _find_window(site, program=programs) if site else None
         if hwnd:
             break
+        # The new tab is there, only its title hasn't loaded. On a slow
+        # connection that took all 4 s of this wait (2026-12-30). Scrolling needs
+        # no more than the tab. Otherwise the page gets another second, because
+        # the model may want to read it next.
+        front = _user32.GetForegroundWindow()
+        if front and _program_name(front) in programs and _titles(programs).get(front) != titles.get(front):
+            turned_at = turned_at or time.monotonic()
+            if keep_scrolling or time.monotonic() - turned_at > 1.0:
+                hwnd = front
+                break
         time.sleep(0.05)  # poll often: the page counts as soon as its window shows
 
     if hwnd is None:
@@ -248,14 +277,17 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10, sp
     title = front_window_title()
     program = _program_name(hwnd)
     browser_word = _BROWSERS.get(program, program.removesuffix(".exe"))
-    scroll_token = site if (site and site in title.lower()) else browser_word
+    # No site name in the title yet: scroll_loop waits for it, and settles for the
+    # browser's name if it never comes.
+    known = not site or re.search(rf"\b{re.escape(site)}\b", title, re.I)
+    scroll_token, other = (site or browser_word), (None if known else browser_word)
     # Reels and Shorts move one video per press; every other page (a feed,
     # an article) is read, so it scrolls steadily. Decided here from the
     # address, not left to the model: on 2026-12-19 "open Twitter and scroll"
     # got the Reels pace (one press every 10 s, ~40 px) and looked dead.
     if speed is None and not _one_at_a_time(url):
         speed = "normal"
-    return f"Opened {url} in front. " + autoscroll(window=scroll_token, seconds=seconds, speed=speed)
+    return f"Opened {url} in front. " + autoscroll(window=scroll_token, seconds=seconds, speed=speed, other=other)
 
 
 # --- A calendar event, filled in for you ---------------------------------------
@@ -373,15 +405,14 @@ def _press(key_code: int) -> None:
 
 def _page_picture() -> bytes:
     """A small grey copy of the middle of the window in front, to see whether the page moved."""
-    from PIL import ImageGrab
-
+    from jarvis.tools import grab  # not ImageGrab, which froze every thread meanwhile
     from jarvis.tools.screen import _desktop_origin, front_monitor_box
 
     left, top, right, bottom = front_monitor_box()
     x0, y0 = _desktop_origin()  # the grab below starts at the desktop's top-left, which can be negative
     w, h = right - left, bottom - top
     box = (left - x0 + w // 4, top - y0 + h // 4, right - x0 - w // 4, bottom - y0 - h // 8)  # the middle: the page, not the tab bar
-    return ImageGrab.grab(all_screens=True).crop(box).convert("L").resize((64, 64)).tobytes()
+    return grab.true_colours(grab.desktop().crop(box)).convert("L").resize((64, 64)).tobytes()
 
 
 def _say_not_moving(window: str) -> None:
@@ -397,18 +428,25 @@ def _say_not_moving(window: str) -> None:
 _CHECK_AFTER = 8
 
 
-def _scroll_loop(window: str, seconds: float, key_code: int, minutes: float, check: bool = False) -> None:
+def _scroll_loop(window: str, seconds: float, key_code: int, minutes: float, check: bool = False,
+                 other: str | None = None) -> None:
     """
     Press the key every `seconds` while the window is in front. check=True
     (reading mode): after the first few presses, make sure the page moved, and
-    say so if it didn't, instead of pressing on in silence.
+    say so if it didn't, instead of pressing on in silence. other: the word to
+    look for instead if no window with `window` in its title turns up in 8 s.
     """
-    deadline = time.monotonic() + minutes * 60
+    started = time.monotonic()
+    deadline = started + minutes * 60
     presses = 0
     paused = False
     before = None
     while not _scroll_stop.wait(seconds) and time.monotonic() < deadline:
         front = _front_window_title()
+        if other and time.monotonic() - started > 8:
+            if not presses:
+                window = other
+            other = None
         # Whole words only: X's token is just "x", which is inside "Excel" and "Explorer" too.
         if re.search(rf"\b{re.escape(window)}\b", front, re.I):
             if check and before is None:
@@ -428,13 +466,14 @@ def _scroll_loop(window: str, seconds: float, key_code: int, minutes: float, che
 
 
 def autoscroll(window: str = "Instagram", seconds: float = 10, key: str = "down", minutes: float = 30,
-               speed: str | None = None) -> str:
+               speed: str | None = None, other: str | None = None) -> str:
     """
     Two ways to scroll while a window is in front:
       speed set ("slow", "normal", "fast"): reading mode, a steady scroll
         through a feed or an article (Down every 0.15-0.6 s).
       speed None: one press every `seconds` (at least 2), for Reels and
         Shorts, where each press is the next video.
+    other: see _scroll_loop (open_website uses it; the model isn't told).
     """
     global _scroll_thread
     stop_autoscroll()
@@ -445,7 +484,7 @@ def autoscroll(window: str = "Instagram", seconds: float = 10, key: str = "down"
     interval = _READ_SPEEDS[speed] if speed else max(2.0, seconds)
     _scroll_stop.clear()
     _scroll_thread = threading.Thread(
-        target=_scroll_loop, args=(window, interval, _KEYS[key], minutes, speed is not None), daemon=True
+        target=_scroll_loop, args=(window, interval, _KEYS[key], minutes, speed is not None, other), daemon=True
     )
     _scroll_thread.start()
     pace = f"Scrolling at {speed} reading speed" if speed else f"Scrolling every {seconds:g} seconds"

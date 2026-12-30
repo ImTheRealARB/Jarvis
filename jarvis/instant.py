@@ -91,8 +91,17 @@ def _normalise(text: str) -> str:
     t = re.sub(r"\b(hey |ok |okay )?jarvis\b", " ", t)
     t = re.sub(r"\b(could you|can you|would you|will you|please|just|for me|now)\b", " ", t)
     t = re.sub(r"\s+", " ", t).strip()
-    # "Hey, go to Instagram" (in the log): the "hey" is calling, not asking.
-    return t.removeprefix("hey ")
+    # "Hey, go to Instagram": the "hey" is calling, not asking. "Actually changed
+    # my mind, open Twitter and scroll" (2026-12-30) went to the model for its
+    # first four words, and took 61 s on a bad connection.
+    return _LEAD_IN.sub("", t).removesuffix(" instead")
+
+
+# Words people say before the request itself. Only at the start, and only when a
+# request follows (the \s+), so "never mind" on its own is left as it is.
+_LEAD_IN = re.compile(
+    r"^(?:(?:hey|um|uh|oh|so|no|wait|hold on|sorry|actually|never ?mind|scratch that|on second thoughts?"
+    r"|(?:i |i've |i have )?changed my mind)\s+)+")
 
 
 # --- the grammar -----------------------------------------------------------------

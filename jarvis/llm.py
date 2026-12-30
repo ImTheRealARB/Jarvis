@@ -16,13 +16,17 @@ is already loaded (requests uses it), so this costs no extra files.
 What it keeps from the library, on purpose:
 - ONE shared pool of warm HTTPS connections (brain, screen reading and the
   control picker all reuse it), thread-safe.
-- Explicit timeouts: 5 s to connect, 45 s between bytes of an answer.
+- Explicit timeouts: 2 s to connect, then 15 s between bytes of a streamed
+  answer (45 s for an answer in one piece, which only comes when it is whole).
+- A spare: a streamed request nobody answered in 3 s is sent once more on a new
+  connection, and the first answer wins (see _first_answer).
 - Two retries on the same errors the library retried (connection errors,
   timeouts, HTTP 408/409/429/5xx), with a log line for each, so a slow
   answer caused by a retry is never mistaken for a slow model.
 """
 
 import json
+import queue
 import random
 import threading
 import time
@@ -33,7 +37,12 @@ import urllib3
 from jarvis import config, net
 
 _URL = config.OPENCODE_GO_BASE_URL.rstrip("/") + "/chat/completions"
-_TIMEOUT = urllib3.Timeout(connect=5.0, read=45.0)
+# Connecting takes 25-160 ms, so after 2 s it isn't slow, it is stuck, and a new
+# try is the faster way. It was 5 s (2026-12-30: 5 s lost before the retry).
+_TIMEOUT = urllib3.Timeout(connect=2.0, read=45.0)
+_STREAM_TIMEOUT = urllib3.Timeout(connect=2.0, read=15.0)
+# 9 in 10 requests are answered within 1.8 s (data/jarvis.log), so few pay for a spare.
+_SPARE_AFTER = 3.0
 _MAX_RETRIES = 2
 _RETRY_STATUSES = {408, 409, 429, 500, 502, 503, 504}
 # A pooled connection unused for this long is dropped before the next
@@ -94,8 +103,68 @@ def _retry_wait(attempt: int, retry_after: str | None) -> float:
     return 0.5 * 2 ** attempt * random.uniform(0.75, 1.0)  # 0.4-0.5 s, then 0.75-1 s
 
 
+def _first_answer(ask, cancelled: threading.Event | None, on_slow):
+    """
+    Run ask(pool); if nothing came back after _SPARE_AFTER, run it a second time
+    on a new connection. Returns (the first good answer, whether a spare went
+    out); an error only when no answer is left to wait for.
+
+    Known as a "hedged request". One connection can hang while the next is fine:
+    on 2026-12-30 a request sat 19 s in one that had stalled. The price is a
+    second request on the allowance, for the few that are this slow.
+    """
+    answers: queue.SimpleQueue = queue.SimpleQueue()
+    lock = threading.Lock()
+    over = False  # an answer was taken: hang up on any that comes later
+
+    def run(pool) -> None:
+        try:
+            result = ask(pool)
+        except BaseException as error:  # handed to the caller below
+            result = error
+        with lock:
+            if not over:
+                answers.put(result)
+                return
+        if not isinstance(result, BaseException):
+            result.close()
+
+    def start(pool) -> None:
+        threading.Thread(target=run, args=(pool,), daemon=True, name="model-request").start()
+
+    start(_pool)
+    waiting, spare = 1, False
+    while True:
+        try:
+            result = answers.get(timeout=None if spare else _SPARE_AFTER)
+        except queue.Empty:
+            spare = True
+            if cancelled is None or not cancelled.is_set():
+                print(f"[llm] no answer after {_SPARE_AFTER:.0f} s: asking again on a new connection")
+                if on_slow:
+                    on_slow()
+                start(net.PoolManager(maxsize=1, block=False))
+                waiting += 1
+            continue
+        waiting -= 1
+        good = not isinstance(result, BaseException) and result.status == 200
+        if waiting and not good:
+            if not isinstance(result, BaseException):
+                result.close()
+            continue  # the other one may still make it
+        with lock:
+            over = True
+        while not answers.empty():  # both came in at once
+            if not isinstance(late := answers.get(), BaseException):
+                late.close()
+        if isinstance(result, BaseException):
+            result.spare = spare
+            raise result
+        return result, spare
+
+
 def _post(session: str, body: dict, stream: bool,
-          cancelled: threading.Event | None = None) -> urllib3.BaseHTTPResponse:
+          cancelled: threading.Event | None = None, on_slow=None) -> urllib3.BaseHTTPResponse:
     """
     POST one request, retrying as described at the top. Returns a 200 response.
 
@@ -103,6 +172,7 @@ def _post(session: str, body: dict, stream: bool,
     pressed Stop). A request already sent can't be taken back, but no retry
     follows it: before, up to two more went out after Stop, each using some
     of the OpenCode allowance (AUDIT-2026-12-17 M4).
+    on_slow: called when it takes unusually long, so the screen can say so.
     """
     global _last_used
     with _pool_lock:
@@ -111,14 +181,23 @@ def _post(session: str, body: dict, stream: bool,
         _last_used = time.monotonic()
     payload = json.dumps(body).encode()
     path = urlsplit(_URL).path
+
+    def ask(pool):
+        return pool.request(
+            "POST", _URL, body=payload, headers=_headers(session),
+            timeout=_STREAM_TIMEOUT if stream else _TIMEOUT, retries=False, preload_content=not stream,
+        )
+
+    spare = not stream  # sent already? One per request. (An answer in one piece may rightly take long.)
     for attempt in range(_MAX_RETRIES + 1):
         try:
-            response = _pool.request(
-                "POST", _URL, body=payload, headers=_headers(session),
-                timeout=_TIMEOUT, retries=False, preload_content=not stream,
-            )
+            if spare:
+                response = ask(_pool)
+            else:
+                response, spare = _first_answer(ask, cancelled, on_slow)
         except urllib3.exceptions.HTTPError as error:  # no connection, timeout, dropped socket
-            if attempt == _MAX_RETRIES:
+            both_failed = getattr(error, "spare", False)  # two connections, no answer: the internet is down, say so now
+            if attempt == _MAX_RETRIES or both_failed:
                 raise ModelError(f"could not reach the model server: {error}") from error
             wait = _retry_wait(attempt, None)
             print(f"[llm] {type(error).__name__} on {path}; retry {attempt + 1} of {_MAX_RETRIES} in {wait:.1f}s")
@@ -132,6 +211,8 @@ def _post(session: str, body: dict, stream: bool,
                 raise ModelError(message, response.status)
             wait = _retry_wait(attempt, response.headers.get("retry-after"))
             print(f"[llm] HTTP {response.status} from {path}; retry {attempt + 1} of {_MAX_RETRIES} in {wait:.1f}s")
+        if on_slow:
+            on_slow()
         if cancelled is None:
             time.sleep(wait)
         elif cancelled.wait(wait):  # sleeps like the line above, but wakes at once when it is set
@@ -190,9 +271,9 @@ class Stream:
         self._response.close()
 
 
-def stream(session: str, cancelled: threading.Event | None = None, **body) -> Stream:
-    """Send the request and return once the server starts answering (see Stream; `cancelled`: see _post)."""
-    return Stream(_post(session, dict(body, stream=True), stream=True, cancelled=cancelled))
+def stream(session: str, cancelled: threading.Event | None = None, on_slow=None, **body) -> Stream:
+    """Send the request and return once the server starts answering (see Stream; the rest: see _post)."""
+    return Stream(_post(session, dict(body, stream=True), stream=True, cancelled=cancelled, on_slow=on_slow))
 
 
 def preconnect() -> None:

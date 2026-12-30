@@ -16,10 +16,13 @@ because instant.py recognises success by them. A failure never starts with one.
 
 import ctypes
 import os
+import time
 from contextlib import contextmanager
 from ctypes import wintypes
 
-from jarvis.tools import desktop  # its window search and focusing are reused, not copied
+from jarvis import config, stop
+from jarvis.tools import desktop, uia  # its window search and focusing are reused, not copied
+from jarvis.instant import DRY_RUN_PREFIX
 from jarvis.tools.schema import tool
 
 Rect = tuple[int, int, int, int]
@@ -55,6 +58,7 @@ def _sig(dll, name: str, restype, *argtypes) -> None:
 _sig(_user32, "GetForegroundWindow", _HWND)
 _sig(_user32, "IsWindow", wintypes.BOOL, _HWND)
 _sig(_user32, "IsWindowVisible", wintypes.BOOL, _HWND)
+_sig(_user32, "PostMessageW", wintypes.BOOL, _HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 _sig(_user32, "IsIconic", wintypes.BOOL, _HWND)
 _sig(_user32, "IsZoomed", wintypes.BOOL, _HWND)
 _sig(_user32, "IsHungAppWindow", wintypes.BOOL, _HWND)
@@ -463,6 +467,66 @@ def switch_to(app: str) -> str:
         return f"Switched to {_name(hwnd)}."
 
 
+_WM_CLOSE = 0x0010
+
+
+def close_window(app: str = "") -> str:
+    """Ask one window to close, like pressing its X: a program with unsaved work asks about it itself."""
+    named = app.strip().lower() not in _FRONT_WORDS
+    hwnd = _window_for(app) if named else _user32.GetForegroundWindow()
+    if named and not hwnd:
+        return f"{app} isn't open."
+    if not _usable(hwnd):
+        return "There's no window in front that I can close."
+    name = _name(hwnd)
+    if config.DRY_RUN:
+        return f"{DRY_RUN_PREFIX}would close {name}. Nothing was closed."
+    if not _user32.PostMessageW(hwnd, _WM_CLOSE, 0, 0):
+        return _ADMIN.format(name)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and not stop.requested():
+        if not _user32.IsWindow(hwnd) or not _user32.IsWindowVisible(hwnd):
+            return f"Closed {name}."
+        time.sleep(0.03)
+    desktop._bring_to_front(hwnd)  # so the question it is asking can be seen
+    return f"{name} is still open. It is probably asking whether to save: tell the user, don't answer it for them."
+
+
+# What people call a page of Windows Settings -> its address (Microsoft's "ms-settings:" links).
+SETTINGS = {"home": "", "wifi": "network-wifi", "bluetooth": "bluetooth", "network": "network-status", "vpn": "network-vpn",
+            "hotspot": "network-mobilehotspot", "display": "display", "night light": "nightlight", "sound": "sound",
+            "dark mode": "colors", "wallpaper": "personalization-background", "notifications": "notifications",
+            "battery": "batterysaver", "storage": "storagesense", "apps": "appsfeatures", "default apps": "defaultapps",
+            "startup apps": "startupapps", "updates": "windowsupdate", "mouse": "mousetouchpad", "touchpad": "devices-touchpad",
+            "keyboard": "typing", "language": "regionlanguage", "date and time": "dateandtime", "printers": "printers",
+            "microphone privacy": "privacy-microphone", "camera privacy": "privacy-webcam", "about": "about"}
+
+
+_SETTINGS_FRAME = 12  # controls the Settings window has before its page is in it
+
+
+def open_windows_settings(page: str) -> str:
+    """Open one page of Windows Settings directly, instead of clicking there."""
+    address = SETTINGS.get(page.strip().lower())
+    if address is None:
+        return f"I don't know the settings page '{page}'. Choose one of: {', '.join(SETTINGS)}."
+    if config.DRY_RUN:
+        return f"{DRY_RUN_PREFIX}would open the {page} settings. Nothing was opened."
+    os.startfile(f"ms-settings:{address}")
+    deadline = time.monotonic() + 4.0
+    while time.monotonic() < deadline and not stop.requested():
+        # The window belongs to Windows' shared host for Store apps, so it is known by its title.
+        hwnd = desktop._find_window("settings", program="applicationframehost.exe")
+        if _usable(hwnd):  # Windows keeps a hidden, sleeping Settings window around
+            desktop._bring_to_front(hwnd)
+            # Its switches load after the window does. Without this wait the model
+            # got a list of 3 controls and nothing to click (2026-12-30).
+            if _user32.GetForegroundWindow() == hwnd and len(uia.read_front_window().controls) > _SETTINGS_FRAME:
+                return f"Opened the {page} settings."
+        time.sleep(0.05)
+    return f"Asked Windows for the {page} settings, but the page didn't show up in time. Check the window."
+
+
 def _all_windows() -> list[int]:
     """Every window Jarvis may touch, front one first (the order Windows lists them)."""
     handles = []
@@ -538,7 +602,7 @@ def undo_arrange() -> str:
         return f"Moved {' and '.join(names)} back."
 
 
-# Only two tools are shown to the model: every tool makes every request longer.
+# Only what the model needs is shown to it: every tool makes every request longer.
 TOOLS = [
     (
         tool(
@@ -556,6 +620,17 @@ TOOLS = [
     (
         tool("switch_to", "Bring an already open app's window to the front.", {"app": {"type": "string"}}, ["app"]),
         switch_to,
+    ),
+    (
+        tool("close_window", "Close an open app's window (it asks about unsaved work itself). One browser tab: browser_tabs.",
+             {"app": {"type": "string", "description": "Empty = the window in front"}}),
+        close_window,
+    ),
+    (
+        tool("open_windows_settings", "Open a page of Windows Settings directly. To change something there, wait for the "
+             "next message: it lists the page's switches, then click with `want`.",
+             {"page": {"type": "string", "enum": list(SETTINGS)}}, ["page"]),
+        open_windows_settings,
     ),
 ]
 

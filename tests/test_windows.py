@@ -148,7 +148,8 @@ def test_unknown_place_is_refused_in_words():
 
 
 def test_tools_are_few():
-    assert [schema["function"]["name"] for schema, _ in windows.TOOLS] == ["arrange_window", "switch_to"]
+    assert [schema["function"]["name"] for schema, _ in windows.TOOLS] == ["arrange_window", "switch_to", "close_window",
+                                                                         "open_windows_settings"]
     assert set(windows.EXTRA) == {"show_desktop", "restore_windows", "undo_arrange"}
 
 

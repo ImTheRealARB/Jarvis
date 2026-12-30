@@ -226,7 +226,9 @@ def click(target: str, number: int | None = None, want: str | None = None) -> st
         return approval.request(f'Shall I click "{name or target}" ({found.description})?')
 
     if config.CURSOR_SHOW_ACTIONS:
-        pointer.point(found.x, found.y, found.label).wait(1.0)  # you see where, then it clicks
+        # Not waited on (it was, up to 1 s for every click): the cursor flies there
+        # while the click happens. Risky clicks don't get here without your yes.
+        pointer.point(found.x, found.y, found.label)
     title_before = front_window_title()  # read BEFORE the click, so _settle can see it change
     how = uia.act(found.control, want) if found.control else None
     if how is not None and how.startswith("already "):

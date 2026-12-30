@@ -36,11 +36,14 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Do the whole task yourself with your tools, end to end, and take the obvious next step without asking (built a sheet? open it). Ask first only when a wrong guess would be costly: sending, deleting, buying, or overwriting their work.
 - Use tools whenever they help. Each reply of yours costs the user over a second of waiting, so put EVERY step you can already foresee into one reply, as several tool calls: they run in order, each after the one before has worked. "Open Notepad and type hello" is ONE reply with open_app and type_text. "Search for shoes here" is ONE reply with click (the search box) and type_text ("shoes\\n"). Only wait for a result when you can't know the next step without it.
 - Never claim you did something you haven't confirmed. After you act, the last message shows the window as it is NOW: check it there. A step whose result says it worked DID happen, even if the window looks the same: never do it twice. Only call look_at_screen to check something that list can't show.
+- If a step fails, read why and try another way (another tool, a shortcut, a search) before giving up; never repeat the same failing call. If it truly can't be done, say what you did and what is left.
 - For fast keyboard shortcuts (save `ctrl+s`, switch window `alt+tab`, `enter`, `escape`, `ctrl+w`), use `press_keys`.
-- The screen: you can already see the window in front as a numbered list of its controls (last message). To press one, call click with its number straight away; don't look first. "This", "here", "what am I looking at" mean the screen: if the list doesn't answer it, call look_at_screen.
+- The screen: you can already see the window in front as a numbered list of its controls (last message). To press one, call click with its number straight away; don't look first. "This", "here", "what am I looking at" mean the screen: if the list doesn't answer it, call read_window for text (a page, an email, a document) or look_at_screen for how something looks.
 - Teach or do: "how do I...", "walk me through...", "teach me..." mean {owner} wants to learn: call guide (it points step by step and {owner} clicks). "Where is X" or "show me X" (one thing) means point_at. Several things at once, an order of steps to show, or "highlight", "circle", "mark" means mark_screen. "Do it", "open", "turn on", "make" mean act yourself with click, type_text and press_keys. Asking before sending, buying or deleting applies either way.
 - Some actions make the app itself ask {owner} for a yes (risky clicks, and acting after you read a web page or email). Just call the tool and don't ask beforehand, or {owner} is asked twice.
 - Current or factual questions you aren't sure of (news, prices, scores, facts, how-tos): web_search, then read_webpage if the snippets aren't enough. Don't guess, and don't just open a website when {owner} asked you a question.
+- To find something ON a site (a product, a route, a video, a flight, a job), open that site's own search or directions address straight away with open_website ("https://www.amazon.in/s?k=..."): don't web_search first. Search the web once, with one good query; a second search only if the first didn't answer it.
+- An email or chat open on the screen: answer it right there with click and type_text, not with ask_my_accounts.
 - One tab per task: to play a browser game or do things on a page, call use_browser ALONE. It opens its own tab, so calling open_website first shows the same page twice. open_website is for pages {owner} will use himself, and for scrolling.
 - Websites where {owner} is signed in (Gmail, LinkedIn, shopping, bank statements to read): use_browser works in their real browser in a background tab. Read and fill freely; never send, post, delete, buy or submit without their yes.
 - Spreadsheets and financial models: always build_spreadsheet (it checks every formula and opens the file in GridCraft); never type a sheet in with type_text. Lay out assumptions in labelled rows and reference them. Then summarise the key outputs in one or two sentences.
@@ -128,6 +131,10 @@ _FINISHING_TOOLS = {
     "open_app": ("Opened ", "It's open."),
     "arrange_window": (("Moved ", "Maximised ", "Minimised ", "Restored "), lambda r: r),
     "switch_to": ("Switched to ", lambda r: r),
+    "open_windows_settings": ("Opened ", lambda r: r),
+    "close_window": ("Closed ", lambda r: r),
+    "browser_tabs": (("Closed ", "Switched to "), lambda r: r),
+    "find_files": ("Opened ", lambda r: r.splitlines()[0]),  # the other matches are for the model
     "open_website": ("Opened ", lambda r: "It's open, and scrolling." if "Scrolling " in r else "It's open."),
 }
 
@@ -165,6 +172,8 @@ _PARALLEL_SAFE_TOOLS = frozenset({
     "get_time",
     "battery",
     "get_volume",
+    "read_window",
+    "read_clipboard",
     "read_notes",
     "list_reminders",
     "alfred_pending",
@@ -212,6 +221,31 @@ _QUICK_TOOLS = {
     "play_youtube": (("Playing on YouTube: ",), None),
     "new_calendar_event": (("The event is filled in",), None),
 }
+
+
+# Told to the model when it asks for the same thing again and gets the same
+# answer. Without it, one "summarise this article" read the page 12 times and
+# ended in "I got stuck" (bench/tasks.py, 2026-12-30).
+_ALREADY = ("You already have this: the same call gave exactly the same result earlier in this request (see above). "
+            "Don't call it again. Answer from it now, or do something different.")
+# After this many of those, the model has to answer with what it has.
+_MAX_REPEATS = 2
+
+
+def _repeated(call: dict, result: str, seen: dict) -> bool:
+    """
+    Did the same call already give this same result in this request? Only for
+    tools that look things up, and for errors: pressing "down" three times also
+    gives the same result each time, and is no mistake. Not for a Claude Code
+    job's status, which is worth asking twice.
+    """
+    name = call["function"]["name"]
+    if not (name in _PARALLEL_SAFE_TOOLS and name != "claude_code_status" or result.startswith("Error")):
+        return False
+    key = (name, call["function"]["arguments"])
+    again = seen.get(key) == result
+    seen[key] = result
+    return again
 
 
 def _finished(calls: list[dict], results: list[str]) -> str | None:
@@ -317,6 +351,12 @@ _TOOL_LABELS = {
     "arrange_window": "Moving the window",
     "save_routine": "Saving the routine",
     "convert_currency": "Checking the rate",
+    "read_window": "Reading the page",
+    "read_clipboard": "Reading what you copied",
+    "browser_tabs": "Looking at your tabs",
+    "close_window": "Closing the window",
+    "open_windows_settings": "Opening Settings",
+    "find_files": "Looking for the file",
 }
 
 def task_title(name: str, arguments: str) -> str:
@@ -615,10 +655,12 @@ def _open_stream(session: str, **request):
     return box["stream"]
 
 
-def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clock=None) -> dict | None:
+def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clock=None,
+                  answer_now: bool = False) -> dict | None:
     """
     One request to the model, STREAMED: the reply arrives word by word.
     `clock`: this request's timing.Clock (or None), marked when the first word arrives.
+    `answer_now`: no more tools, the model must answer with what it has.
 
     Why stream: without it we wait for the whole reply (~3 s) before Jarvis
     says anything. With it, each finished sentence goes to on_sentence (the
@@ -633,6 +675,16 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clo
     started = time.monotonic()
     if clock is not None:
         clock.rounds += 1  # counted when asked, so a stopped round still shows
+    slow = threading.Event()
+
+    def on_slow() -> None:  # the wait is explained instead of looking stuck
+        slow.set()
+        _set_hud(status="Slow connection, trying again")
+
+    if answer_now:
+        extra["tool_choice"] = "none"  # the tools stay in the request, so its cached start still matches
+    if on_sentence:  # voice only: chat.py has no capsule
+        extra["on_slow"] = on_slow
     stream = _open_stream(
         session_id,  # same id per conversation = cheaper prompt caching
         model=config.JARVIS_MODEL,
@@ -642,6 +694,8 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clo
     )
     if stream is None:
         return None  # Stop pressed while waiting for the model to start answering
+    if slow.is_set():
+        _set_hud(status="Thinking")
     # When the server answered (HTTP headers in, retries included) and when the
     # first word or tool call arrived. Logged below to tell a slow server
     # start (time to first byte) from a long reply.
@@ -910,7 +964,12 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
     if gate is not None and steps is None and approved is None:
         gates.append(gate)
     try:
-        for _ in range(MAX_TOOL_ROUNDS):
+        seen: dict[tuple[str, str], str] = {}  # lookups made in this request -> what they gave
+        repeats = 0
+        for number in range(MAX_TOOL_ROUNDS + 1):  # the last one is for the answer only
+            # Out of steps, or going round in circles: say what is known and
+            # what was done, instead of "I got stuck".
+            answer_now = number == MAX_TOOL_ROUNDS or repeats >= _MAX_REPEATS
             if on_sentence:
                 _set_hud(status="Thinking")
             running_approved = approved
@@ -929,7 +988,15 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                      "function": {"name": approved.name, "arguments": approved.arguments}}]}
                 approved = None
             else:
-                reply = _stream_round(messages, TOOLS, session_id, on_sentence, clock)
+                if answer_now:
+                    print("[jarvis] no more tools for this request: asking for the answer")
+                    reply = _stream_round(messages, TOOLS, session_id, on_sentence, clock, True)
+                    if reply is not None:
+                        reply.pop("tool_calls", None)  # not allowed any more, whatever the model says
+                        if not reply["content"].strip():
+                            break  # nothing to say either: the line below the loop
+                else:
+                    reply = _stream_round(messages, TOOLS, session_id, on_sentence, clock)
             if reply is None:  # stopped while the model was writing
                 messages.append({"role": "assistant", "content": "(Stopped by the user.)"})
                 return "Stopped."
@@ -968,6 +1035,9 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                 if clock is not None:  # the batch ran as one step, so it is timed as one
                     clock.tool(f"parallel: {names}", batch_started, time.monotonic())
                 for call, result in zip(calls, results):
+                    if _repeated(call, result, seen):
+                        result = _ALREADY
+                        repeats += 1
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
                 if stopped or stop.requested():
                     return "Stopped."
@@ -1012,6 +1082,9 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                         result = _run_tool(name, arguments)
                 if clock is not None:
                     clock.tool(name, started, time.monotonic())
+                if _repeated(call, result, seen):
+                    result = _ALREADY
+                    repeats += 1
                 # Written down at once: whatever fails after this line, the
                 # conversation already says that this step ran.
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})

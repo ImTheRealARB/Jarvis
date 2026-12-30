@@ -320,6 +320,72 @@ def read_front_window() -> Window:
     return _worker.submit(_read_front_window).result(timeout=10)
 
 
+def _window_text(hwnd: int, limit: int) -> str:
+    """Runs on the UIA thread. The longest text any document or text area on screen in this window offers."""
+    uia = _uia
+    root = _automation.ElementFromHandle(ctypes.c_void_p(hwnd))
+    offers_text = _automation.CreatePropertyCondition(uia.UIA_IsTextPatternAvailablePropertyId, True)
+    on_screen = _automation.CreatePropertyCondition(uia.UIA_IsOffscreenPropertyId, False)
+    # Pages, Word and Notepad are a "document" (50030); a terminal is plain "text" (50020).
+    for kind in (50030, 50020):
+        found = root.FindAll(uia.TreeScope_Subtree, _automation.CreateAndCondition(
+            _automation.CreateAndCondition(offers_text, on_screen),
+            _automation.CreatePropertyCondition(uia.UIA_ControlTypePropertyId, kind)))
+        texts = [found.GetElement(i).GetCurrentPattern(uia.UIA_TextPatternId)
+                 .QueryInterface(uia.IUIAutomationTextPattern).DocumentRange.GetText(limit) or ""
+                 for i in range(min(found.Length, 5))]
+        if best := max(texts, key=len, default="").strip():
+            return best
+    return ""
+
+
+def window_text(hwnd: int, limit: int) -> str:
+    """The text of the page or document in this window, also what isn't scrolled into view ("" = none)."""
+    return _worker.submit(_window_text, hwnd, limit).result(timeout=10)
+
+
+@dataclass
+class Tab:
+    title: str
+    showing: bool  # the one its window shows now
+    hwnd: int
+    element: object = field(repr=False, default=None)
+
+
+# "Inbox - Memory usage - 212 MB": Brave and Chrome add this to a tab's name.
+_TAB_EXTRAS = re.compile(r" - (?:Memory usage|High memory usage|Inactive tab|Audio (?:playing|muted)|Part of group)\b.*$")
+
+
+def _tabs(hwnd: int) -> list[Tab]:
+    """Runs on the UIA thread."""
+    uia = _uia
+    cache = _automation.CreateCacheRequest()
+    for prop in (uia.UIA_NamePropertyId, uia.UIA_ClassNamePropertyId, uia.UIA_SelectionItemIsSelectedPropertyId):
+        cache.AddProperty(prop)
+    found = _automation.ElementFromHandle(ctypes.c_void_p(hwnd)).FindAllBuildCache(
+        uia.TreeScope_Descendants, _automation.CreatePropertyCondition(uia.UIA_ControlTypePropertyId, 50019), cache)
+    tabs = []
+    for i in range(found.Length):
+        element = found.GetElement(i)
+        # Web pages have "tabs" of their own. The browser's are called Tab,
+        # BraveTab or EdgeTab; a page's have its style names, or nothing.
+        if re.fullmatch(r"[A-Za-z]*Tab", element.CachedClassName or ""):
+            tabs.append(Tab(_TAB_EXTRAS.sub("", element.CachedName or ""),
+                            bool(element.GetCachedPropertyValue(uia.UIA_SelectionItemIsSelectedPropertyId)), hwnd, element))
+    return tabs
+
+
+def tabs(hwnd: int) -> list[Tab]:
+    """The tabs of this browser window (about 0.1 s)."""
+    return _worker.submit(_tabs, hwnd).result(timeout=10)
+
+
+def select_tab(tab: Tab) -> None:
+    """Make its window show this tab."""
+    _worker.submit(lambda: tab.element.GetCurrentPattern(SELECT).QueryInterface(
+        _uia.IUIAutomationSelectionItemPattern).Select()).result(timeout=10)
+
+
 def start_reading() -> Future:
     """Start reading the front window and return at once; .result() gives the Window (eyes.py)."""
     return _worker.submit(_read_front_window)

@@ -56,6 +56,11 @@ OUTSIDE_TEXT = {
     "read_webpage": "a web page",
     "use_browser": "a web page",
     "ask_my_accounts": "your email, calendar or files",
+    # What you have open can be a web page or a stranger's email (tools/reading.py).
+    "read_window": "what's in your window",
+    "read_clipboard": "what you copied",
+    "browser_tabs": "your browser tabs",
+    "find_files": "your file names",  # a download is named by whoever made it
     # Mail, calendar invitations and pasted text are written by other people.
     "alfred_pending": "your mail or calendar",
     "alfred_calendar": "your calendar",
@@ -70,7 +75,7 @@ PRIVATE_TEXT = {name: what for name, what in OUTSIDE_TEXT.items() if name not in
     "read_notes": "your notes",
 }
 # Tools that can do damage with it.
-GUARDED = frozenset({"click", "type_text", "press_keys", "use_browser", "claude_code_start",
+GUARDED = frozenset({"click", "type_text", "press_keys", "use_browser", "claude_code_start", "browser_tabs", "close_window",
                      "save_routine"})  # its steps later run as the owner's own words
 
 # A clear yes is made ONLY of these words ("yes", "ok go ahead", "yes please,
@@ -245,7 +250,9 @@ def must_ask(name: str, arguments: str, outside: str | None, private: str | None
       agreed            the sites you said yes to in this request
       settled           a yes already covers the rest of this request
     """
-    if outside and name in GUARDED and not settled:
+    # Listing or switching tabs harms nothing; only closing them is asked about.
+    harmless = name == "browser_tabs" and _arguments(arguments).get("action") in ("list", "switch")
+    if outside and name in GUARDED and not settled and not harmless:
         return Pending(_question(outside, name, arguments), name, arguments, settles=True)
     if private and any(not _familiar(address, said, agreed) for address in addresses(name, arguments)):
         # This yes is for this site only: it must not switch the care for typing
@@ -327,6 +334,10 @@ def describe(name: str, arguments: str) -> str:
         action = f'type "{_short(args.get("text"))}" into "{_short(front_window_title(), 40)}"'
     elif name == "press_keys":
         action = f'press {_short(args.get("keys"), 40)} in "{_short(front_window_title(), 40)}"'
+    elif name == "browser_tabs":
+        action = f'close every tab with "{_short(args.get("words"), 40)}" in its title'
+    elif name == "close_window":
+        action = f'close "{_short(args.get("app") or front_window_title(), 40)}"'
     elif name == "claude_code_start":
         action = f'start a Claude Code job in {args.get("folder") or "Documents"}: "{_short(args.get("task"))}"'
     elif name == "save_routine":
