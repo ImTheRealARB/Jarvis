@@ -88,7 +88,7 @@ def test_wrapped_lines_fit_and_lose_nothing(text):
 
 
 # --- where a click lands ---------------------------------------------------------------------
-def test_the_resting_dial_offers_talk_type_and_settings():
+def test_the_resting_capsule_offers_talk_type_and_settings():
     card = hud.Card(kind="controls", keys=("Right Alt", "Right Ctrl"))
     look = hud.look_for(card, "idle")
     for name, x0, y0, x1, y1 in hud.regions(look, card):
@@ -96,6 +96,10 @@ def test_the_resting_dial_offers_talk_type_and_settings():
     assert [r[0] for r in hud.regions(look, card)] == ["mic", "keys", "gear"]
     assert hud.element_at(look, hud.CX, hud.CY) == "orb"
     assert hud.element_at(look, 5, hud.CH - 5) is None  # see-through: the click goes to the app below
+    # The small capsule, before it has opened: clicking it talks.
+    small = hud.look_for(None, "idle")
+    x, y = hud.lead_point(small)
+    assert hud.element_at(small, x, y) == "orb" and hud.element_at(small, x, y + 40) is None
 
 
 def test_every_button_can_be_clicked_and_stays_inside_the_plate():
@@ -124,7 +128,7 @@ def test_send_shows_only_with_text():
 def test_a_long_typed_text_wraps_instead_of_running_out_of_the_box():
     one = hud.shape_for(hud.Card(kind="input", text="hi")).height
     many = hud.shape_for(hud.Card(kind="input", text=LONG)).height
-    assert one == hud.ROW1 and many == hud.ROW1 + 3 * hud.BODY_H  # four lines at most
+    assert one == hud.ROW and many == hud.ROW + 3 * hud.BODY_H  # four lines at most
 
 
 # --- drawing --------------------------------------------------------------------------------
@@ -142,36 +146,87 @@ def test_every_state_draws_at_every_screen_scale(k):
             alpha = np.asarray(hud.render_preview(mode, card, k=k))[..., 3]
             assert alpha.shape == (round(hud.CH * k), round(hud.CW * k))
             look = hud.look_for(card, mode)
-            assert alpha[int(hud.CY * k), int((hud.CX + look.dial_x) * k)] > 200  # the dial is solid
+            x, y = hud.lead_point(look)
+            assert alpha[int(y * k), int(x * k)] > 200  # the capsule is solid
             assert alpha[-1, 0] == 0  # the corner is see-through
     finally:
         hud.set_scale(1.0)
 
 
 def test_frames_are_cheap():
-    renderer, dial = hud.Renderer(1.0), hud.Dial()
+    renderer, meter = hud.Renderer(1.0), hud.Meter()
     look = hud.look_for(_card("thinking", status="Opening excalidraw.com", thinking_started=NOW), "thinking")
-    renderer.frame(dial, look)
+    renderer.frame(meter, look)
     times = []
     for _ in range(60):
         started = time.perf_counter()
-        dial.advance(1 / 60, 0.5, 2)
-        renderer.frame(dial, look, 0.5)
+        meter.advance(1 / 60, 0.5)
+        renderer.frame(meter, look, 0.5)
         times.append((time.perf_counter() - started) * 1000)
-    assert sorted(times)[30] < 6.0  # a 60 fps frame is 16.7 ms; leave most of it free
+    assert sorted(times)[30] < 3.0  # a 60 fps frame is 16.7 ms; leave most of it free
 
 
-def test_the_dial_shows_loudness_and_finished_steps():
-    grid = hud.Grid(1.0)
+def test_keeping_the_width_does_not_creep():
+    """indicator.py feeds the last width back as at_least, frame after frame: the width must hold still."""
+    card = _card("listening", caption="open spotify")
+    first = hud.shape_for(card)
+    width = first.right - first.left
+    for _ in range(100):
+        shape = hud.shape_for(card, width)
+        width = shape.right - shape.left
+    assert shape == first
 
-    def light(tone, level=0.0, steps=0):
-        dial = hud.Dial()
-        for _ in range(80):
-            dial.advance(1 / 40, level, steps, moving=False)
-        return hud.paint_dial(grid, dial, hud.R_ACTIVE, hud.TONES[tone])[..., 3].sum()
 
-    assert light("listening", 0.9) > light("listening", 0.0) * 1.15  # louder: longer bars
-    assert light("thinking", steps=5) > light("thinking", steps=1) > light("thinking", steps=0)
+def test_only_what_changed_is_handed_to_windows():
+    """indicator.py shows renderer.dirty and nothing else, so it must cover every changed pixel."""
+    renderer, meter = hud.Renderer(1.5), hud.Meter()
+    try:
+        card = _card("listening", caption="open spotify")
+        look = hud.look_for(card, "listening")
+        shown = renderer.frame(meter, look, 0.7).copy()
+        assert renderer.dirty is not None
+        renderer.frame(meter, look, 0.7)
+        assert renderer.dirty is None  # nothing moved: nothing to draw
+        changes = [(look, 0.7, 0.9), (look, 0.3, 0.9), (hud.look_for(_card("replying", reply="Done."), "replying"), 0.0, 0.0),
+                   (hud.look_for(None, "idle"), 0.0, 0.0)]
+        for now_look, ring, level in changes:
+            for _ in range(5):
+                meter.advance(1 / 30, level)
+            frame = renderer.frame(meter, now_look, ring)
+            x0, y0, x1, y1 = renderer.dirty
+            shown[y0:y1, x0:x1] = frame[y0:y1, x0:x1]
+            assert np.array_equal(shown, frame)
+    finally:
+        hud.set_scale(1.0)
+
+
+def test_a_partly_drawn_frame_equals_a_fresh_one():
+    """Moving parts are erased and redrawn on a reused picture: nothing may be left behind."""
+    look = hud.look_for(_card("thinking", status="Searching", thinking_started=NOW), "thinking")
+    old, meter = hud.Renderer(1.0), hud.Meter()
+    old.frame(hud.Meter(), hud.look_for(_card("replying", reply=LONG), "replying"), 0.5)
+    for _ in range(9):
+        meter.advance(1 / 30, 0.0)
+        used = old.frame(meter, look)
+    assert np.array_equal(used, hud.Renderer(1.0).frame(meter, look))
+
+
+def test_the_bars_follow_loudness_and_the_arc_turns():
+    xs = ((np.arange(36) - 17.5)[None, :]).astype(np.float32)
+    ys = ((np.arange(26) - 12.5)[:, None]).astype(np.float32)
+
+    def picture(tone, level=0.0, frames=30):
+        meter = hud.Meter()
+        for _ in range(frames):
+            meter.advance(1 / 40, level)
+        return hud.paint_lead(xs, ys, 1.0, meter, hud.TONES[tone])[..., 3]
+
+    assert picture("listening", 0.9).sum() > picture("listening", 0.0).sum() * 2  # louder: taller bars
+    assert not np.array_equal(picture("thinking", frames=10), picture("thinking", frames=20))
+
+
+def test_the_timer_digits_all_take_the_same_room():
+    assert hud.width_of("1.1s", "timer") == hud.width_of("8.8s", "timer")
 
 
 # --- the messages from other threads -------------------------------------------------------------
@@ -236,7 +291,7 @@ def test_yes_and_no_show_only_under_the_question_they_answer():
 # --- where the dial sits ----------------------------------------------------------------------
 def test_a_place_on_a_missing_screen_moves_onto_this_one():
     area = (0, 0, 1920, 1040)
-    assert indicator.keep_on_screen(3500, -200, area, 1.0) == (1899, 21)
+    assert indicator.keep_on_screen(3500, -200, area, 1.0) == (1892, 22)
     assert indicator.keep_on_screen(900, 34, area, 1.0) == (900, 34)
 
 

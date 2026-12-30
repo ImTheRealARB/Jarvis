@@ -57,7 +57,7 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Memory: use what you know about {owner} (below) naturally, without reciting it. Call remember ONLY when {owner} asks you to remember something. Never save a fact you worked out yourself: speech is misheard, and a wrong fact would mislead you every day after."""
 
 # How to reply depends on whether the reply is spoken or shown as text under
-# the dial (JARVIS_VOICE_REPLIES). Text is read at a glance while you keep
+# the capsule (JARVIS_VOICE_REPLIES). Text is read at a glance while you keep
 # working, like Skydive, so it is much shorter, and the overlay already shows
 # each step ("Opening excalidraw.com"), so the model doesn't announce them.
 _SPOKEN_RULES = (
@@ -102,7 +102,8 @@ if config.ALLOW_DESKTOP:  # "scroll down" and "again", for the same reason
 # this can't claim something that wasn't done: it is part of the call itself.
 #   tool -> (how its SUCCESS message starts, what to say: text, or a function of the result)
 _FINISHING_TOOLS = {
-    "click": ("Done: ", "Done."),
+    # "Already on: ..." = a switch that was the way you asked for, so it wasn't pressed.
+    "click": (("Done: ", "Already "), lambda r: "Done." if r.startswith("Done") else f"It's {r.split(':')[0].lower()}."),
     "type_text": ("Typed ", "Typed."),
     "press_keys": ("Pressed ", "Done."),
     "open_app": ("Opened ", "It's open."),
@@ -598,7 +599,8 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clo
     the conversation, in the same shape the non-streamed API would give,
     or None if the user pressed stop while it was arriving.
     """
-    extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
+    effort = config.reasoning_effort(config.JARVIS_MODEL)
+    extra = {"reasoning_effort": effort} if effort else {}
     started = time.monotonic()
     if clock is not None:
         clock.rounds += 1  # counted when asked, so a stopped round still shows
@@ -652,6 +654,12 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clo
                 if on_sentence:
                     for sentence in done:
                         on_sentence(sentence)
+                # A text reply can also show the sentence being written, word
+                # by word (only _ask's wrapper for a text reply has `partial`).
+                # Cut at the last space, so half a word is never shown.
+                partial = getattr(on_sentence, "partial", None)
+                if partial is not None and " " in pending:
+                    partial(pending.rsplit(" ", 1)[0])
     finally:
         # Always close the HTTP stream cleanly (critical if stopped mid-stream).
         try:
@@ -746,7 +754,7 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
     Answer one request. Returns the full reply text.
     on_sentence: optional function called with each sentence as soon as it
     is ready (the voice loop passes the speaker or the text reply here; chat.py doesn't).
-    spoken: the reply is spoken (True) or shown as text under the dial (False);
+    spoken: the reply is spoken (True) or shown as text under the capsule (False);
     this picks the reply rules in the system prompt.
     clock: the request's timing.Clock (the voice loop passes one; chat.py and
     server.py don't). ask() notes on it which path answered, when the model's
@@ -804,6 +812,18 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
             wait_for_gate()  # nothing is said before the follow-up check is in
             guard.disarm()  # Jarvis is talking now, not acting: moving the mouse is fine
             speak(sentence)
+
+        # Text replies only: the speaker needs whole sentences, the screen doesn't.
+        show_partial = getattr(speak, "partial", None)
+        if show_partial is not None:
+            def partial(words: str) -> None:
+                # Words on screen are "saying something": never before the
+                # follow-up check (`gate`) has answered, so a pending check
+                # simply means no preview. on_sentence() waits for it.
+                if not gates:
+                    show_partial(words)
+
+            on_sentence.partial = partial
 
         def speak_from_tool(line: str) -> None:
             # A tool's line (e.g. a guide step) is spoken and shown on the HUD,
@@ -930,7 +950,7 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                 acting = guard is not None and name in takeover.ACTING_TOOLS
                 if acting:
                     guard.pause()  # Jarvis's own cursor moves during the action must not count as yours
-                    jarvis_cursor.claim()  # your pointer turns cyan: Jarvis has the mouse and keys
+                    jarvis_cursor.claim()  # your pointer turns blue: Jarvis has the mouse and keys
                 started = time.monotonic()
                 if name == "remember" and not _ASKED_TO_REMEMBER.search(text):
                     result = _NOT_ASKED
@@ -1021,7 +1041,8 @@ def warm_up() -> None:
 
     def run() -> None:
         started = time.monotonic()
-        extra = {"reasoning_effort": config.REASONING_EFFORT} if config.REASONING_EFFORT else {}
+        effort = config.reasoning_effort(config.JARVIS_MODEL)
+        extra = {"reasoning_effort": effort} if effort else {}
         try:
             llm.complete(
                 "warm-up",

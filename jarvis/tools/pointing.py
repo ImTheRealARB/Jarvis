@@ -1,5 +1,5 @@
 """
-pointing.py: the point_at tool. "Where's the save button?" makes a cyan
+pointing.py: the point_at tool. "Where's the save button?" makes a blue
 cursor fly to it (jarvis/voice/pointer.py) while Jarvis answers.
 
 How it finds the thing, cheapest first:
@@ -167,13 +167,14 @@ class Found:
     label: str  # short text for the cursor's bubble
     description: str  # for the model: what it is and where
     control: uia.Control | None  # None when found by sight (no control to act on)
+    hwnd: int = 0  # the window the control is in (0 when found by sight)
 
 
 def found_control(control: uia.Control, window: uia.Window) -> Found:
     """A control from the window's list, as a Found."""
     x, y = control.centre
     return Found(x, y, short_label(control.name),
-                 f"'{control.name}' ({control.kind}), {uia.where((x, y), window.box)} of '{window.title}'", control)
+                 f"'{control.name}' ({control.kind}), {uia.where((x, y), window.box)} of '{window.title}'", control, window.hwnd)
 
 
 def read_window() -> uia.Window | None:
@@ -214,7 +215,7 @@ def point_at(target: str) -> str:
     pointer.point(found.x, found.y, found.label)
     print(f"[point] {target!r} -> {found.description} at ({found.x}, {found.y}) in {time.monotonic() - started:.1f}s")
     return (
-        f"The cyan cursor is now on {found.description}. Answer in a few words "
+        f"The blue cursor is now on {found.description}. Answer in a few words "
         "(like 'Top left, there.'); never read out coordinates."
     )
 
@@ -223,7 +224,7 @@ TOOLS = [
     (
         tool(
             "point_at",
-            "Show the user where something is on their screen: a cyan cursor flies to it and stays "
+            "Show the user where something is on their screen: a blue cursor flies to it and stays "
             "while you answer. Use it for 'where is...', 'show me...', 'point to...', 'which one is...'. "
             "Call it straight away: it reads the screen itself, so never call look_at_screen first. "
             "It only points; it never clicks.",

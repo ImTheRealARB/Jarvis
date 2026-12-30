@@ -12,161 +12,181 @@
     advanced  folded away at the end of its section
 -->
 <style>
-  /* The look (2026-12-25): the page is plain paper, light or dark as Windows
-     is, and carries one instrument: the same ink plate and dial you see at the
-     top of the screen, showing whether Jarvis runs and which keys start it.
-     Colour appears only where something is ON, FOCUSED or WRONG.
+  /* The look (2026-12-30): built like a system settings app. A sidebar with
+     search, and on the right groups of rows on rounded cards, parted by
+     hairlines. Light or dark as Windows is. The accent appears only where
+     something is ON, FOCUSED or SELECTED; red only where something is WRONG.
 
      light-dark(a, b) is CSS for "a in light mode, b in dark mode"; it works
-     because color-scheme below allows both. The ink colours repeat
+     because color-scheme below allows both. The ink and accent colours repeat
      jarvis/voice/style.py: change one, change the other. */
   :root {
     color-scheme: light dark;
-    --paper: light-dark(#f4f7f8, #0b1318);
-    --field: light-dark(#e6ecef, #15212a);
-    --field-hover: light-dark(#dce4e8, #1b2a35);
-    --line: light-dark(#d9e1e5, #1a2831);
-    --text: light-dark(#0b1a22, #e2f1f6);
-    --soft: light-dark(#4a5e68, #93adb8);
-    --on: light-dark(#007b9e, #3fd7ff);         /* cyan, deep enough to see on white */
-    --on-soft: light-dark(#007b9e2e, #3fd7ff33);
-    --on-text: light-dark(#ffffff, #070e14);    /* what is written on top of --on */
-    --bad: light-dark(#c02d22, #ff8178);
-    --ink: #070e14; --ink-2: #0e1d26; --ink-3: #16303d; --rim: #1f5464; --ink-text: #e2f6fc; --ink-soft: #8fb0bd;
-    --cyan: #3fd7ff;
-    --signs: Bahnschrift, "Segoe UI Semibold", "Segoe UI", sans-serif;   /* titles and keys, as on the overlay */
-    --side: 196px;
+    --paper: light-dark(#f5f5f7, #161617);
+    --side-bg: light-dark(#ececee, #1d1d1f);
+    --card: light-dark(#ffffff, #222224);
+    --field: light-dark(#ededf0, #343437);
+    --field-hover: light-dark(#e3e3e7, #3e3e42);
+    --line: light-dark(#e4e4e8, #333336);
+    --text: light-dark(#1d1d1f, #f5f5f7);
+    --soft: light-dark(#66666c, #a1a1a7);
+    --on: light-dark(#3b62d6, #70a0ff);
+    --on-text: light-dark(#ffffff, #121213);    /* what is written on top of --on */
+    --on-soft: light-dark(#3b62d61f, #70a0ff2e);
+    --bad: light-dark(#c4251b, #ff6961);
+    --ink: #121213;                             /* the mark's tile, and the save bar in dark mode */
+    --side: 208px;
     --control: 280px;      /* every control column is this wide, so edges line up */
-    --ease: cubic-bezier(.2, .8, .2, 1);
+    /* a critically damped spring's shape: quick off the mark, a long soft landing, no overshoot */
+    --ease: cubic-bezier(.2, .9, .25, 1);
+    --icons: "Segoe Fluent Icons", "Segoe MDL2 Assets";
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--paper); color: var(--text);
-    font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+    font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-optical-sizing: auto; }
   body { display: grid; grid-template-columns: var(--side) 1fr; overflow: hidden; }
   button, input, select { font: inherit; color: inherit; }
   button { cursor: pointer; border: 0; background: none; padding: 0; }
   :focus-visible { outline: 2px solid var(--on); outline-offset: 2px; }
   [hidden] { display: none !important; }
 
-  /* --- the menu --- */
-  nav { padding: 24px 0 20px 20px; display: flex; flex-direction: column; gap: 16px; min-height: 0; }
-  #find { width: 100%; }
-  #menu { overflow-y: auto; min-height: 0; margin-left: -10px; padding: 2px; }
-  #menu button { display: flex; align-items: center; width: 100%; min-height: 32px; padding: 0 10px; text-align: left;
-    border-radius: 8px; color: var(--soft); transition: color .15s, background .15s; }
-  #menu button.gap { margin-top: 14px; }        /* a new group of sections starts */
-  #menu button:hover { color: var(--text); background: var(--field); }
-  #menu button.here { color: var(--text); font-weight: 600; }
-  #menu button i { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--on); }  /* unsaved here */
+  /* --- the sidebar --- */
+  nav { padding: 16px 10px 12px; display: flex; flex-direction: column; gap: 12px; min-height: 0; background: var(--side-bg);
+    border-right: 1px solid var(--line); }
+  #find { width: 100%; background-color: var(--card); }
+  #menu { overflow-y: auto; min-height: 0; padding: 2px; }
+  #menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 4px 8px; text-align: left;
+    border-radius: 8px; line-height: 1.25; transition: background .15s; }
+  #menu button b { flex: none; width: 18px; font: 400 15px/1 var(--icons); color: var(--soft); text-align: center; }
+  #menu button.gap { margin-top: 16px; }        /* a new group of sections starts */
+  #menu button:hover { background: var(--field); }
+  #menu button:active { background: var(--field-hover); }
+  #menu button.here { background: var(--on-soft); font-weight: 600; }
+  #menu button.here b { color: var(--on); }
+  #menu button i { margin-left: auto; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--on); }  /* unsaved here */
 
   /* --- the page --- */
-  main { overflow-y: auto; padding: 24px 36px 120px 32px; min-height: 0; scroll-behavior: smooth; }
-  .page { max-width: 720px; margin: 0 auto; }
+  main { overflow-y: auto; padding: 0 32px 120px; min-height: 0; scroll-behavior: smooth; }
+  .page { max-width: 700px; margin: 0 auto; padding-top: 20px; }
 
-  /* --- the instrument --- */
-  .plate { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 18px; color: var(--ink-text);
-    background: linear-gradient(var(--ink), #0b171f); border-radius: 40px 20px 20px 40px; padding: 8px 20px 8px 8px;
-    box-shadow: inset 0 0 0 1px var(--rim), 0 10px 26px -12px #0008; }
-  .plate svg { width: 72px; height: 72px; display: block; }
-  .plate b { display: block; font: 600 19px/1.2 var(--signs); }
-  .plate p { margin: 5px 0 0; color: var(--ink-soft); line-height: 1.7; }
-  .plate kbd { font: 500 12.5px/1 var(--signs); color: var(--ink-text); background: var(--ink-3); border-radius: 5px;
-    padding: 4px 7px 3px; white-space: nowrap; margin: 0 1px; }
-  .plate .btn { background: var(--ink-3); color: var(--ink-text); }
-  .plate .btn:hover { background: #1f4252; }
-  /* The dial: arcs grey and hollow = off, lighting up one by one = starting, all lit = ready. */
-  #dial .arc { stroke: #546670; transition: stroke .4s; }
-  #dial .core { fill: transparent; transition: fill .4s; }
-  #dial .ring { stroke: #20687e; }
-  #dial[data-state=ready] .arc { stroke: var(--cyan); }
-  #dial[data-state=ready] .core, #dial[data-state=starting] .core { fill: var(--cyan); }
-  #dial[data-state=starting] .arc { stroke: var(--cyan); animation: light 1.8s calc(var(--i) * .2s) infinite both; }
-  @keyframes light { 0% { opacity: .18; } 12%, 78% { opacity: 1; } 100% { opacity: .18; } }
+  /* --- live status, at the top --- */
+  .status { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px;
+    background: var(--card); border-radius: 14px; padding: 16px; box-shadow: 0 0 0 1px var(--line); }
+  .status svg { width: 52px; height: 52px; display: block; }
+  .status b { display: block; font: 600 20px/1.2 "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: -.01em; }
+  .status p { margin: 4px 0 0; color: var(--soft); line-height: 1.8; }
+  .status kbd { font: 600 12px/1 "Segoe UI Variable Small", "Segoe UI", sans-serif; color: var(--text); background: var(--field);
+    border-radius: 6px; padding: 4px 7px; white-space: nowrap; margin: 0 1px; }
+  /* The mark tells the state too: white = ready, its dot breathing = starting, grey = not running. */
+  #mark .j { stroke: #f5f5f7; transition: stroke .3s; }
+  #mark .dot { fill: #f5f5f7; transition: fill .3s; }
+  #mark[data-state=off] .j { stroke: #76767e; }
+  #mark[data-state=off] .dot { fill: #76767e; }
+  #mark[data-state=starting] .dot { fill: #70a0ff; animation: breathe 1.4s ease-in-out infinite alternate; }
+  @keyframes breathe { from { opacity: .25; } }
 
   /* --- sections and rows --- */
-  section { padding-top: 38px; scroll-margin-top: -14px; }
-  h2 { font: 600 21px/1.2 var(--signs); margin: 0 0 4px; }
-  .row { display: grid; grid-template-columns: 1fr var(--control); gap: 8px 28px; align-items: center;
-    padding: 12px 0; min-height: 60px; border-top: 1px solid var(--line); }
-  h2 + .rows > .row:first-child { border-top: 0; }
-  .row.new { animation: arrive .22s var(--ease); }         /* it just became useful: its switch was turned on */
+  section { padding-top: 14px; }
+  /* A section's title stays at the top while you read it. What scrolls under it
+     is blurred and fades out, so no hard line cuts the page. */
+  h2 { position: sticky; top: 0; z-index: 2; margin: 0 -8px; padding: 14px 24px 10px;
+    font: 600 15px/1.3 "Segoe UI Variable Display", "Segoe UI", sans-serif; }
+  h2::before { content: ""; position: absolute; inset: 0; z-index: -1;
+    background: linear-gradient(color-mix(in srgb, var(--paper) 94%, transparent) 72%, transparent);
+    backdrop-filter: blur(10px); mask: linear-gradient(#000 72%, transparent); }
+  .rows, details > .row { background: var(--card); }
+  .rows { border-radius: 12px; box-shadow: 0 0 0 1px var(--line); }
+  .row { position: relative; display: grid; grid-template-columns: 1fr var(--control); gap: 8px 24px; align-items: center;
+    padding: 11px 16px; min-height: 56px; }
+  .row + .row::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: 1px; background: var(--line); }
+  .row.new { animation: arrive .25s var(--ease); }         /* it just became useful: its switch was turned on */
   @keyframes arrive { from { opacity: 0; transform: translateY(-6px); } }
-  .label { font-weight: 600; }
-  .hint { color: var(--soft); font-size: 13px; }
-  .error { color: var(--bad); font-size: 13px; }
+  .label { line-height: 1.3; }
+  .hint { color: var(--soft); font-size: 12.5px; margin-top: 2px; }
+  .error { color: var(--bad); font-size: 12.5px; margin-top: 2px; }
   .control { display: flex; gap: 8px; align-items: center; justify-content: flex-end; min-width: 0; }
   .control > input, .control > select { flex: 1; min-width: 0; }
-  summary { display: flex; align-items: center; gap: 8px; width: fit-content; padding: 10px 0; color: var(--soft); cursor: pointer;
-    list-style: none; border-radius: 6px; }
-  summary::before { content: ""; width: 7px; height: 7px; border: solid; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
-    transition: transform .18s var(--ease); }
+  summary { display: flex; align-items: center; gap: 10px; width: fit-content; margin: 8px 0 0; padding: 6px 16px; color: var(--soft);
+    cursor: pointer; list-style: none; border-radius: 8px; }
+  summary::before { content: ""; width: 6px; height: 6px; border: solid; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
+    transition: transform .25s var(--ease); }
   details[open] summary::before { transform: rotate(45deg); }
+  details[open] summary { margin-bottom: 8px; }
   summary:hover { color: var(--text); }
-  details { border-top: 1px solid var(--line); }
-  .none { padding: 48px 0; color: var(--soft); }
+  details > .row:first-of-type { border-radius: 12px 12px 0 0; }
+  details > .row:last-of-type { border-radius: 0 0 12px 12px; }
+  details > .row:only-of-type { border-radius: 12px; }
+  details > .row { border-inline: 1px solid var(--line); }
+  details > .row:first-of-type { border-top: 1px solid var(--line); }
+  details > .row:last-of-type { border-bottom: 1px solid var(--line); }
+  .none { padding: 48px 16px; color: var(--soft); }
 
   /* --- fields and buttons --- */
-  .field { height: 34px; background-color: var(--field); border: 0; border-radius: 8px; padding: 0 11px; outline: 0;
+  .field { height: 32px; background-color: var(--field); border: 0; border-radius: 8px; padding: 0 11px; outline: 0;
     transition: background-color .15s, box-shadow .15s; }
   .field:hover { background-color: var(--field-hover); }
   .field:focus { box-shadow: 0 0 0 2px var(--on); }
   .field::placeholder { color: var(--soft); opacity: 1; }
   .field[type=number] { max-width: 110px; text-align: right; font-variant-numeric: tabular-nums; }
   .field[type=number]::-webkit-inner-spin-button { appearance: none; }
-  select.field { appearance: none; padding-right: 32px; cursor: pointer; background-repeat: no-repeat; background-position: right 12px center;
-    /* our own arrow; a mid grey-blue that shows on both light and dark */
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%236f8893' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
-  select option { background: var(--paper); color: var(--text); }
-  .btn { height: 34px; padding: 0 14px; border-radius: 8px; background: var(--field); font-weight: 600; white-space: nowrap;
+  select.field { appearance: none; padding-right: 32px; cursor: pointer; text-overflow: ellipsis; background-repeat: no-repeat;
+    background-position: right 12px center;
+    /* our own arrow; a mid grey that shows on both light and dark */
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%2386868c' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+  select option { background: var(--card); color: var(--text); }
+  .btn { height: 32px; padding: 0 14px; border-radius: 8px; background: var(--field); font-weight: 600; font-size: 13px; white-space: nowrap;
     transition: background .15s, transform .1s var(--ease); }
   .btn:hover { background: var(--field-hover); }
-  .btn:active { transform: scale(.97); }
-  .btn.main { background: var(--cyan); color: var(--ink); }
-  .btn.main:hover { background: #7ce4ff; }
+  .btn:active { transform: scale(.96); }        /* answers on the way down */
+  .btn.main { background: var(--on); color: var(--on-text); }
+  .btn.main:hover { filter: brightness(1.08); }
   .btn.plain { background: none; color: var(--soft); padding: 0 8px; font-weight: 400; }
   .btn.plain:hover { color: var(--text); }
   .btn:disabled { opacity: .45; cursor: default; transform: none; }
 
-  .switch { position: relative; width: 42px; height: 24px; flex: none; }
-  .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-  .switch span { position: absolute; inset: 0; border-radius: 12px; background: light-dark(#a9b9c1, #344a56); pointer-events: none;
-    transition: background .18s; }
-  .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 9px; background: #fff;
-    transition: transform .2s var(--ease), width .12s var(--ease); }
+  .switch { position: relative; width: 40px; height: 24px; flex: none; }
+  .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
+  .switch span { position: absolute; inset: 0; border-radius: 12px; background: light-dark(#d1d1d6, #48484d); pointer-events: none;
+    transition: background .2s; }
+  .switch span::after { content: ""; position: absolute; left: 2px; top: 2px; width: 20px; height: 20px; border-radius: 10px; background: #fff;
+    box-shadow: 0 1px 3px #0004; transition: transform .3s var(--ease), width .15s var(--ease); }
   .switch input:checked + span { background: var(--on); }
-  .switch input:checked + span::after { transform: translateX(18px); background: var(--on-text); }
+  .switch input:checked + span::after { transform: translateX(16px); }
+  .switch input:active + span::after { width: 24px; }              /* the knob leans where it is about to go */
+  .switch input:checked:active + span::after { transform: translateX(12px); }
   .switch input:focus-visible + span { outline: 2px solid var(--on); outline-offset: 2px; }
 
   /* A key you can record: click it, then press the key you want. */
-  .key { min-width: 118px; height: 36px; padding: 0 16px; border-radius: 8px; font: 500 15px/1 var(--signs); background: var(--ink-2); color: var(--ink-text);
-    box-shadow: inset 0 0 0 1px var(--rim), 0 2px 0 var(--rim); transition: transform .08s, box-shadow .08s, background .15s; }
-  .key:hover { background: var(--ink-3); }
-  .key:active, .key.wait { transform: translateY(2px); box-shadow: inset 0 0 0 1px var(--rim); }
-  .key.wait { background: var(--cyan); color: var(--ink); }
-  .key.off { background: var(--field); color: var(--soft); box-shadow: 0 2px 0 var(--line); }
+  .key { min-width: 112px; height: 32px; padding: 0 14px; border-radius: 8px; font-weight: 600; font-size: 13px; background: var(--field);
+    box-shadow: 0 1px 0 light-dark(#0002, #0008); transition: transform .08s, background .15s; }
+  .key:hover { background: var(--field-hover); }
+  .key:active { transform: translateY(1px); box-shadow: none; }
+  .key.wait { background: var(--on); color: var(--on-text); }
+  .key.off { color: var(--soft); }
   .key.no { animation: no .3s var(--ease); }
   @keyframes no { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
 
   /* --- the save bar: there only when there is something to save or to say --- */
-  #bar { position: fixed; left: calc(var(--side) + (100vw - var(--side)) / 2); bottom: 22px; display: flex; align-items: center; gap: 6px;
-    padding: 8px 8px 8px 18px; border-radius: 14px; background: var(--ink); color: var(--ink-text);
-    box-shadow: inset 0 0 0 1px var(--rim), 0 16px 36px -8px #0009; transform: translateX(-50%);
-    transition: transform .28s var(--ease), opacity .18s, visibility .18s; max-width: calc(100vw - var(--side) - 32px); }
-  #bar.away { transform: translate(-50%, 16px); opacity: 0; visibility: hidden; }
-  #says { padding-right: 10px; min-height: 34px; display: flex; align-items: center; }
-  #bar.bad #says { color: #ff9d95; }
-  #bar .btn:not(.main) { background: var(--ink-3); }
-  #bar .btn.plain { background: none; color: var(--ink-soft); }
-  #bar .btn.plain:hover { color: var(--ink-text); }
+  #bar { position: fixed; left: calc(var(--side) + (100vw - var(--side)) / 2); bottom: 20px; z-index: 3; display: flex; align-items: center; gap: 6px;
+    padding: 8px 8px 8px 18px; border-radius: 16px; background: color-mix(in srgb, var(--card) 82%, transparent);
+    backdrop-filter: blur(20px) saturate(1.6); width: max-content;
+    box-shadow: 0 0 0 1px var(--line), 0 2px 6px #0002, 0 14px 34px -6px #0005; transform: translateX(-50%);
+    transition: transform .3s var(--ease), opacity .2s, visibility .2s; max-width: calc(100vw - var(--side) - 32px); }
+  #bar.away { transform: translate(-50%, 12px) scale(.97); opacity: 0; visibility: hidden; }
+  #says { padding-right: 10px; min-height: 32px; display: flex; align-items: center; }
+  #bar.bad #says { color: var(--bad); }
 
   ::-webkit-scrollbar { width: 12px; }
-  ::-webkit-scrollbar-thumb { background: light-dark(#0b1a2238, #ffffff2e); border-radius: 6px; border: 3px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb { background: light-dark(#0000002e, #ffffff2e); border-radius: 6px; border: 3px solid transparent; background-clip: padding-box; }
 
-  @media (max-width: 880px) { :root { --side: 172px; --control: 236px; } main { padding-inline: 22px 26px; } .row { column-gap: 18px; } }
+  @media (max-width: 880px) { :root { --side: 188px; --control: 236px; } main { padding-inline: 20px; } .row { column-gap: 16px; } }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
     main { scroll-behavior: auto; }
-    #dial[data-state=starting] .arc { opacity: .5; }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    h2::before { background: var(--paper); backdrop-filter: none; }
+    #bar { background: var(--card); backdrop-filter: none; }
   }
 </style>
 </head>
@@ -177,13 +197,12 @@
 </nav>
 <main>
   <div class="page">
-    <div class="plate">
-      <!-- The Jarvis mark, the same shape as style.mark() in jarvis/voice/style.py
-           (and the app icon). Each arc is its own circle, so they can light up one
-           at a time: 2 x pi x 33 = 207.35 around, an arc is 26.50 of it. -->
-      <svg id="dial" viewBox="0 0 100 100" aria-hidden="true" data-state="off">
-        <circle class="ring" cx="50" cy="50" r="43" fill="none" stroke-width="2.4"/>
-        <circle class="core" cx="50" cy="50" r="11"/>
+    <div class="status">
+      <!-- The Jarvis mark: the same shape as style.mark() in jarvis/voice/style.py (and the app icon). -->
+      <svg id="mark" viewBox="0 0 100 100" aria-hidden="true" data-state="off">
+        <rect width="100" height="100" rx="26" fill="var(--ink)" stroke="#ffffff24" stroke-width="1.5"/>
+        <path class="j" d="M62 42.5V62.5A12.5 12.5 0 0 1 37 62.5" fill="none" stroke-width="13" stroke-linecap="round"/>
+        <circle class="dot" cx="62" cy="24.5" r="7.8"/>
       </svg>
       <div><b id="state" role="status">&nbsp;</b><p id="how"></p></div>
       <button class="btn" id="restart">Restart</button>
@@ -234,7 +253,7 @@ function change(r, next) {
   const before = r.kind === "secret" ? "" : r.value ?? (["bool", "choice"].includes(r.kind) ? r.default ?? "" : "");
   if (next === before) delete changes[r.env]; else changes[r.env] = next;
   if (errors[r.env]) { delete errors[r.env]; document.querySelector(`[data-env=${r.env}] .error`)?.remove(); }
-  drawMenu(); drawPlate(); drawBar();
+  drawMenu(); drawStatus(); drawBar();
 }
 
 // --- keys -------------------------------------------------------------------------
@@ -369,8 +388,8 @@ function appRows() {
   return [
     data.task && rowOf("Start Jarvis when you log in", "", [switchControl(data.task !== "Disabled", (on, box) =>
       attempt(async () => { data.task = await api().set_run_at_login(on); }, () => { box.checked = !on; }), "Start Jarvis when you log in")]),
-    rowOf("Position on screen", "Drag the dial anywhere. This puts it back at the top.",
-      [button("Reset", () => api().reset_pill(), "The dial moves back when Jarvis restarts.")]),
+    rowOf("Position on screen", "Drag the overlay anywhere. This puts it back at the top.",
+      [button("Reset", () => api().reset_pill(), "It moves back when Jarvis restarts.")]),
     rowOf("Files", "What Jarvis heard and did, your reminders and notes.",
       [button("Open log", () => api().open_log()), button("Open folder", () => api().open_data())]),
   ].filter(Boolean);
@@ -415,14 +434,20 @@ function redraw(env, markNew = false) {
 }
 
 // --- menu ----------------------------------------------------------------------------------
+// A picture for each section, from the icon font Windows ships. A new section
+// in schema.py still appears, just without one until it is added here.
+const ICONS = { You: "\uE77B", Activation: "\uE765", Voice: "\uE767", Hearing: "\uE720", Brain: "\uE945",
+  Cursor: "\uE7C9", Permissions: "\uE72E", "Keys and integrations": "\uE8D7", App: "\uE713" };
 let here = "";
 function drawMenu() {
   let group = data.sections[0].group;
   $("menu").replaceChildren(...data.sections.map(s => {
-    const b = el("button", { textContent: s.name, onclick: () => {
+    const icon = el("b", { textContent: ICONS[s.name] ?? "" });
+    icon.setAttribute("aria-hidden", "true");
+    const b = el("button", { onclick: () => {
       if ($("find").value) { $("find").value = ""; drawSections(); }
       $("s-" + s.name).scrollIntoView();
-    } });
+    } }, icon, s.name);
     if (s.group !== group) b.classList.add("gap");
     if (s.name === here) { b.classList.add("here"); b.setAttribute("aria-current", "true"); }
     if (s.settings.some(r => r.env in changes || r.env in errors)) b.append(el("i", { title: "Not saved yet" }));
@@ -441,15 +466,9 @@ function markHere() {
 }
 document.querySelector("main").addEventListener("scroll", markHere, { passive: true });
 
-// --- the instrument ---------------------------------------------------------------------------
-for (let i = 0; i < 6; i++) {
-  const arc = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-  for (const [k, v] of Object.entries({ class: "arc", cx: 50, cy: 50, r: 33, fill: "none", "stroke-width": 7,
-    "stroke-dasharray": "26.50 180.85", transform: `rotate(${-83 + 60 * i} 50 50)`, style: `--i:${i}` })) arc.setAttribute(k, v);
-  $("dial").append(arc);
-}
-function drawPlate() {
-  $("dial").dataset.state = state;
+// --- live status --------------------------------------------------------------------------------
+function drawStatus() {
+  $("mark").dataset.state = state;
   $("state").textContent = { off: "Jarvis isn't running", starting: "Jarvis is starting", ready: "Jarvis is ready" }[state];
   $("restart").textContent = state === "off" ? "Start" : "Restart";
   // How you start a request, with the keys as they are set right now.
@@ -459,7 +478,7 @@ function drawPlate() {
   if (talk) ways.push(["Hold ", key(talk), " to talk"]);
   if (type) ways.push([ways.length ? "tap " : "Tap ", key(type), " to type"]);
   if (value(setting("JARVIS_WAKE_WORD")) === "true") ways.push([ways.length ? "or say “Jarvis”" : "Say “Jarvis”"]);
-  if (!ways.length) ways.push(["Click the dial at the top of your screen"]);
+  if (!ways.length) ways.push(["Click the small capsule at the top of your screen"]);
   $("how").replaceChildren(...ways.flatMap((w, i) => i ? [", ", ...w] : w), ".");
 }
 let expectBy = 0;     // after a restart: Jarvis should have shown up by this time
@@ -472,7 +491,7 @@ async function checkState() {
   if (now === "off" && expectBy) { expectBy = 0; say("Jarvis didn't start. The log at the bottom of App says why.", "bad"); }
   if (now === state) return;
   if (now === "starting" || now === "off") needsRestart = false;    // whatever starts next reads the new values
-  state = now; drawPlate(); drawBar();
+  state = now; drawStatus(); drawBar();
 }
 
 // --- the save bar ---------------------------------------------------------------------------------
@@ -521,7 +540,7 @@ async function save() {
   for (const env of Object.keys(changes)) delete changes[env];
   data = await api().state();
   state = data.status; needsRestart = state !== "off";
-  drawMenu(); drawSections(); drawPlate(); drawBar();
+  drawMenu(); drawSections(); drawStatus(); drawBar();
   return true;
 }
 async function restart() {
@@ -530,11 +549,11 @@ async function restart() {
   try {
     await attempt(async () => {
       await api().restart();
-      needsRestart = false; state = "starting"; expectBy = Date.now() + 20000; drawPlate(); drawBar();
+      needsRestart = false; state = "starting"; expectBy = Date.now() + 20000; drawStatus(); drawBar();
     });
   } finally { $("restart").disabled = $("apply").disabled = false; }
 }
-$("discard").onclick = () => { for (const env of Object.keys(changes)) delete changes[env]; errors = {}; drawMenu(); drawSections(); drawPlate(); drawBar(); };
+$("discard").onclick = () => { for (const env of Object.keys(changes)) delete changes[env]; errors = {}; drawMenu(); drawSections(); drawStatus(); drawBar(); };
 $("save").onclick = () => attempt(save);
 $("apply").onclick = async () => {
   const running = state !== "off";
@@ -555,7 +574,7 @@ addEventListener("pywebviewready", () => attempt(async () => {
   data = await api().state();
   state = data.status;
   here = data.sections[0].name;
-  drawMenu(); drawSections(); drawPlate(); drawBar();
+  drawMenu(); drawSections(); drawStatus(); drawBar();
   setInterval(() => attempt(checkState), 1200);
 }));
 </script>

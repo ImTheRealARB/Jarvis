@@ -18,14 +18,50 @@ idle rules for long streamed answers.
 from dataclasses import dataclass
 import json
 import re
+import ssl
+import threading
 
 import certifi
 import urllib3
 
+# One TLS settings object ("SSL context") for every HTTPS connection.
+#
+# What it is: before two programs can talk privately, ours needs the list of
+# certificate authorities it trusts, to check that the server is who it says.
+# Reading that list (about 150 certificates, certifi's file) takes 0.23-0.34 s
+# on this laptop, while the actual handshake takes about 0.02 s. urllib3 read
+# it again for EVERY new connection when given `ca_certs=`, so the first
+# request after a quiet minute, and most tool web calls, each paid ~0.3 s for
+# nothing (measured 2026-12-30). Here it is read once and shared.
+# Built on first use, not at import, so the start of Jarvis doesn't wait for it
+# (the background warm-up request is normally that first use).
+_tls: ssl.SSLContext | None = None
+_tls_lock = threading.Lock()
+
+
+def tls_context() -> ssl.SSLContext:
+    """The shared, strict context: certificate and host name are both checked."""
+    global _tls
+    with _tls_lock:  # two first requests at once must not both build it
+        if _tls is None:
+            _tls = ssl.create_default_context(cafile=certifi.where())
+        return _tls
+
+
+class PoolManager(urllib3.PoolManager):
+    """urllib3's PoolManager, with the shared TLS context handed to every HTTPS pool."""
+
+    def _new_pool(self, scheme, host, port, request_context=None):
+        if scheme == "https":
+            settings = self.connection_pool_kw if request_context is None else request_context
+            request_context = {**settings, "ssl_context": tls_context()}
+        return super()._new_pool(scheme, host, port, request_context)
+
+
 # Shared by every thread. maxsize = connections kept per site; block=False
 # opens an extra one (not kept) rather than waiting if a parallel morning
 # briefing needs more at once.
-pool = urllib3.PoolManager(maxsize=4, block=False, ca_certs=certifi.where())
+pool = PoolManager(maxsize=4, block=False)
 
 # Retries: a pooled connection can be dead after sleep or a Wi-Fi change; the
 # first request down it fails at once, and a GET is safe to send again. So up

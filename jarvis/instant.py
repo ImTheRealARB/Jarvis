@@ -78,7 +78,9 @@ def _normalise(text: str) -> str:
     t = re.sub(r"[.!?,;:\"“”]", " ", t)
     t = re.sub(r"\b(hey |ok |okay )?jarvis\b", " ", t)
     t = re.sub(r"\b(could you|can you|would you|will you|please|just|for me|now)\b", " ", t)
-    return re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"\s+", " ", t).strip()
+    # "Hey, go to Instagram" (in the log): the "hey" is calling, not asking.
+    return t.removeprefix("hey ")
 
 
 # --- the grammar -----------------------------------------------------------------
@@ -105,6 +107,20 @@ def _media(action: str) -> Instant:
 def _scroll(direction: str, little: bool = False) -> Instant:
     args = {"direction": direction} | ({"little": True} if little else {})
     return Instant("scroll", args, ("Scrolled ",), lambda r: "Done.")
+
+
+# get_time answers "Wednesday 30 December 2026, 04:24 PM IST (Asia/Kolkata)".
+# Read out as it is, that is a lot of words for "what's the time", so each
+# phrase keeps only the half it asked for.
+def _clock() -> Instant:
+    return Instant("get_time", {}, _DAYS, lambda r: "It's " + r.split(", ")[1].split(" (")[0].rsplit(" ", 1)[0].lstrip("0") + ".")
+
+
+def _date() -> Instant:
+    return Instant("get_time", {}, _DAYS, lambda r: "It's " + r.split(", ")[0] + ".")
+
+
+_DAYS = ("Monday ", "Tuesday ", "Wednesday ", "Thursday ", "Friday ", "Saturday ", "Sunday ")
 
 
 def _keys(combo: str) -> Instant:
@@ -162,6 +178,19 @@ _EXACT: dict[str, Callable[[], Instant]] = {
     # another sentence, so the model takes over ("stop" may mean the music).
     "stop": lambda: Instant("stop_autoscroll", {}, ("Stopped scrolling",)),
     "stop scrolling": lambda: Instant("stop_autoscroll", {}, ("Stopped scrolling",)),
+    # Questions the laptop answers by itself (2026-12-30). Read-only, and a
+    # whole model call (about 1.5 s) saved each time.
+    "what time is it": _clock,
+    "what's the time": _clock,
+    "what is the time": _clock,
+    "what's the date": _date,
+    "what is the date": _date,
+    "what's today's date": _date,
+    "what day is it": _date,
+    "battery": lambda: Instant("battery", {}, ("Battery ",)),
+    "how much battery": lambda: Instant("battery", {}, ("Battery ",)),
+    "how much battery is left": lambda: Instant("battery", {}, ("Battery ",)),
+    "battery level": lambda: Instant("battery", {}, ("Battery ",)),
     # What learn.py picked up from you by itself.
     "what have you learned": lambda: Instant("learned_shortcuts", {}, ("Learned", "Nothing learned", "Learning is off")),
     "what shortcuts have you learned": lambda: Instant("learned_shortcuts", {}, ("Learned", "Nothing learned", "Learning is off")),
@@ -194,6 +223,9 @@ _REELS = re.compile(
 _FEEDS = {"twitter": "https://x.com/home", "x": "https://x.com/home", "linkedin": "https://www.linkedin.com/feed/",
           "reddit": "https://www.reddit.com/", "instagram": "https://www.instagram.com/"}
 _FEED = re.compile(rf"^(?:open|go to) ({'|'.join(_FEEDS)}) and (?:keep )?(?:auto ?)?scroll(?:ing)?$")
+#   "hey go to instagram": no "and scroll", just the page. "Go to" only, never
+#   "open": "open instagram" may mean an installed app, which open_app finds.
+_GOTO = re.compile(rf"^go to ({'|'.join(_FEEDS)}|youtube)$")
 #   "play i wonder by kanye on youtube" / "go to youtube and play i wonder by kanye west"
 _YOUTUBE = re.compile(r"^(?:(?:go to|open) youtube and )?play (.+?) on youtube$"
                       r"|^(?:go to|open) youtube and play (.+)$")
@@ -302,6 +334,10 @@ def match(text: str, available: set[str] | frozenset[str] | dict) -> Instant | N
         url, name = _FEEDS[m.group(1)], m.group(1).capitalize()
         found = Instant("open_website", {"url": url, "keep_scrolling": True}, (f"Opened {url} in front. Scrolling",),
                         lambda r: f"Opened {name}, and scrolling.")
+    elif m := _GOTO.match(t):
+        name = m.group(1)
+        url = _FEEDS.get(name, "https://www.youtube.com/")
+        found = Instant("open_website", {"url": url}, (f"Opened {url};",), lambda r: f"Opened {name.capitalize()}.")
     elif (m := _YOUTUBE.match(t)) and not _YOUTUBE_NOT_A_QUERY.search(query := (m.group(1) or m.group(2))):
         found = Instant("play_youtube", {"query": query}, ("Playing on YouTube: ",))
     elif (m := _OPEN.match(t)) and not re.search(r"\w\.\w", text):  # "open github.com" is a website, not an app (checked before _normalise removes the dot)

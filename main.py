@@ -1,7 +1,7 @@
 """
 main.py: starts everything. This is what runs at login.
 
-  python main.py            voice (hotkey, dial, optional wake word) + reminders clock
+  python main.py            voice (hotkey, capsule, optional wake word) + reminders clock
   python main.py --server   also the web API (server.py) on 127.0.0.1:8000
   python main.py --no-voice reminders (+ server) only, no microphone
 
@@ -158,6 +158,11 @@ log = _RotatingLog(LOG_PATH, LOG_MAX_BYTES)
 _HAS_CONSOLE = sys.stdout is not None  # False under pythonw.exe
 sys.stdout = _Tee(sys.stdout, log)
 sys.stderr = _Tee(sys.stderr, log)
+# The first line of every start (2026-12-30). After a reboot, 40 of the 70-80 s
+# to "ready" pass before anything else is logged, and nothing said where. This
+# splits it: Windows booting and the task's own delay, then Python loading.
+print(f"[timing] log open {time.time() - psutil.Process().create_time():.1f}s after the process started, "
+      f"{time.time() - psutil.boot_time():.0f}s after Windows started")
 
 # Only now, with the log in place, read the settings.
 try:
@@ -187,7 +192,7 @@ if not args.no_voice:
 
     if config.INDICATOR or config.PILL:
         # The display opens first, so you see at once that Jarvis is starting:
-        # the dial's six arcs light up one by one (set_boot below) until it is
+        # the capsule's six arcs light up one by one (set_boot below) until it is
         # ready. Before, nothing showed for the whole start.
         from jarvis.voice import hotkey, indicator  # noqa: E402
 
@@ -228,7 +233,7 @@ def _start_helpers() -> None:
     if config.CURSOR_TINT and not args.no_voice:
         from jarvis.voice import jarvis_cursor
 
-        # An earlier crash may have left the pointer cyan. Reloading the
+        # An earlier crash may have left the pointer blue. Reloading the
         # pointer scheme costs ~1.7 s, so it waits until Jarvis is ready (AUDIT M2).
         jarvis_cursor.reset_after_crash()
 
@@ -281,12 +286,12 @@ else:
     # listener.py from tray.py (avoids circular imports and GPU init in --no-voice).
     tray.set_pause_toggle(listener_mod.is_paused, listener_mod.set_paused)
     # The display shows Yes and No buttons while a question waits for you, and
-    # a hollow dial while listening is paused.
+    # a hollow capsule while listening is paused.
     indicator.set_sources(question=approval.waiting, paused=listener_mod.is_paused,
                           resume=lambda: listener_mod.set_paused(False))
     indicator.set_boot(0.85)
     listener = Listener()
-    # The dial (or its mic) and a left-click on the tray icon: talk, or stop if busy.
+    # The capsule (or its mic) and a left-click on the tray icon: talk, or stop if busy.
     indicator.set_talk_handler(listener.request_talk)
     indicator.set_type_handler(listener.request_typed)  # Enter in the typing box, and the display's buttons
     tray.set_talk_action(listener.request_talk)

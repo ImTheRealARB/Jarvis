@@ -468,7 +468,7 @@ reading_seconds = indicator.reading_seconds
 class TextReply:
     """
     The silent stand-in for SentenceSpeaker (same say() and finish()): the
-    reply appears as text under the dial, word for word as the model writes
+    reply appears as text under the capsule, word for word as the model writes
     it. Used whenever replies are not spoken (JARVIS_VOICE_REPLIES off, or a
     typed request with JARVIS_QUIET_WHEN_TYPED on).
 
@@ -485,11 +485,25 @@ class TextReply:
     def say(self, sentence: str) -> None:
         if not sentence.strip() or stop.requested():
             return
+        self._parts.append(sentence.strip())
+        self.spoke = True
+        self._show(" ".join(self._parts))
+
+    def partial(self, unfinished: str) -> None:
+        """
+        The words so far of a sentence the model is still writing (2026-12-30).
+        Text costs nothing to change, unlike speech, so there is no reason to
+        hold a sentence back until its full stop: this puts the first words on
+        screen 0.1-0.3 s sooner. Nothing is stored: say() follows with the
+        whole sentence.
+        """
+        if unfinished.strip() and not stop.requested():
+            self._show(" ".join([*self._parts, unfinished.strip()]))
+
+    def _show(self, text: str) -> None:
         if self._clock is not None:
             self._clock.mark("first_text")  # the first words are about to show
-        self.spoke = True
-        self._parts.append(sentence.strip())
-        indicator.set_reply(" ".join(self._parts))
+        indicator.set_reply(text)
         if indicator.get_state() not in ("error", "stopped"):
             indicator.set_state("replying")
 

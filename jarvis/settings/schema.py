@@ -102,10 +102,10 @@ SETTINGS: list[Setting] = [
             hint="Any OpenAI-compatible endpoint.", advanced=True),
     # --- Cursor
     Setting("JARVIS_POINTER", "Point at things on screen", "Cursor", "bool", "true",
-            "\"Where's the save button?\" A cyan cursor shows you."),
+            "\"Where's the save button?\" A ring flies there and shows you."),
     Setting("JARVIS_CURSOR_SHOW_ACTIONS", "Show the cursor when Jarvis clicks or types", "Cursor", "bool", "true"),
     Setting("JARVIS_CURSOR_TINT", "Tint your mouse pointer while Jarvis uses it", "Cursor", "bool", "true",
-            "The pointer turns cyan while Jarvis clicks or types, then goes back."),
+            "The pointer turns blue while Jarvis clicks or types, then goes back."),
     # --- Permissions
     Setting("JARVIS_ALLOW_DESKTOP", "Control apps and the browser", "Permissions", "bool", "false",
             "Open apps, type, click, use your signed-in browser."),
@@ -137,7 +137,7 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_SECRET", "Alexa bridge secret", "Keys and integrations", "secret", hint="Unused unless you run server.py.", advanced=True),
     # --- App
     Setting("JARVIS_INDICATOR", "Show what Jarvis hears, does and answers", "App", "bool", "true"),
-    Setting("JARVIS_PILL", "Keep the dial on screen while Jarvis waits", "App", "bool", "true",
+    Setting("JARVIS_PILL", "Keep the capsule on screen while Jarvis waits", "App", "bool", "true",
             "Hover it to talk, type or open Settings."),
 ]
 
@@ -194,5 +194,5 @@ def validate_together(values: dict[str, str]) -> dict[str, str]:
     if on("JARVIS_MCP") and len(value("JARVIS_MCP_TOKEN")) < 32:
         problems["JARVIS_MCP_TOKEN"] = "Needs at least 32 characters while other programs may use Jarvis."
     if not (talk or typed or on("JARVIS_WAKE_WORD") or on("JARVIS_PILL")):
-        problems["JARVIS_HOTKEY"] = "With both keys, the wake word and the dial off, you couldn't start Jarvis at all."
+        problems["JARVIS_HOTKEY"] = "With both keys, the wake word and the capsule off, you couldn't start Jarvis at all."
     return problems

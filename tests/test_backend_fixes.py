@@ -143,7 +143,7 @@ def test_settle_gets_the_title_from_before_the_click(monkeypatch):
     monkeypatch.setattr(clicking, "_find", lambda target, number: found)
     monkeypatch.setattr(clicking.config, "DRY_RUN", False)
     monkeypatch.setattr(clicking.config, "CURSOR_SHOW_ACTIONS", False)
-    monkeypatch.setattr(clicking.uia, "act", lambda c: title.__setitem__(0, "Mail") or "pressed")
+    monkeypatch.setattr(clicking.uia, "act", lambda c, want=None: title.__setitem__(0, "Mail") or "pressed")
     monkeypatch.setattr(clicking, "front_window_title", lambda: title[0])
     monkeypatch.setattr(clicking, "_settle", seen.append)
     clicking.click("Open")

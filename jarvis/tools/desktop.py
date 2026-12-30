@@ -385,7 +385,7 @@ def _page_picture() -> bytes:
 
 
 def _say_not_moving(window: str) -> None:
-    """Scrolling runs after the request has ended, so this is shown on the dial, not spoken by the model."""
+    """Scrolling runs after the request has ended, so this is shown on the capsule, not spoken by the model."""
     text = f"Scrolling isn't moving the {window} page. Click on the page once, then ask me again."
     print(f"[jarvis] autoscroll: {text}")
     from jarvis.voice import indicator

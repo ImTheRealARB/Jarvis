@@ -1,7 +1,7 @@
 """
 clicking.py: the click tool. "Click Save", "open the Insert tab", "tick
 'remember me'": Jarvis finds the control the same way point_at does
-(tools/pointing.py: the control list, then the screenshot), the cyan
+(tools/pointing.py: the control list, then the screenshot), the blue
 cursor flies there so you can see what is about to be clicked, and then:
 
   1. Without the mouse, through UI Automation (tools/uia.py): the control
@@ -82,7 +82,46 @@ _user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
 _user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 _user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
 _user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+_user32.WindowFromPoint.argtypes = [wintypes.POINT]
+_user32.WindowFromPoint.restype = ctypes.c_void_p
+_user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+_user32.GetAncestor.restype = ctypes.c_void_p
+_user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+_user32.GetWindowTextW.argtypes = [ctypes.c_void_p, wintypes.LPWSTR, ctypes.c_int]
 _LEFTDOWN, _LEFTUP = 0x0002, 0x0004
+_GA_ROOTOWNER = 3  # the main window a menu, dialog or child window belongs to
+
+
+def _family(hwnd) -> tuple[int | None, int]:
+    """(the main window `hwnd` belongs to, its program's process id): what makes two windows "the same app"."""
+    pid = wintypes.DWORD()
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return _user32.GetAncestor(hwnd, _GA_ROOTOWNER), pid.value
+
+
+def _covered_by(x: int, y: int, hwnd: int) -> str | None:
+    """
+    The title of another program's window lying over pixel (x, y), or None when
+    the spot really shows window `hwnd`.
+
+    The control list says where a control is, not whether you can see it. A real
+    mouse click lands on whatever is on top, so without this check a chat window
+    or a pop-up over the button would get the click. Idea credit: Skyfall, see
+    uia._set_switch.
+    """
+    previous = _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))  # real pixels, as in _mouse_click
+    try:
+        top = _user32.WindowFromPoint(wintypes.POINT(x, y))
+    finally:
+        _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous))
+    if not top:
+        return None
+    (top_main, top_pid), (main, pid) = _family(top), _family(hwnd)
+    if top_main == main or top_pid == pid:
+        return None  # the window itself, or its own menu or dialog
+    title = ctypes.create_unicode_buffer(200)
+    _user32.GetWindowTextW(top_main, title, 200)
+    return title.value or "another window"
 
 
 def _mouse_click(x: int, y: int) -> None:
@@ -162,8 +201,10 @@ def _find(target: str, number: int | None) -> pointing.Found | None:
     return pointing.find(target)
 
 
-def click(target: str, number: int | None = None) -> str:
+def click(target: str, number: int | None = None, want: str | None = None) -> str:
     started = time.monotonic()
+    if want not in ("on", "off"):
+        want = None  # not a switch (or a value the model made up): an ordinary click
     found = _find(target, number)
     if found is None:
         return f"Couldn't find '{target}' on the screen, so nothing was clicked. Tell the user."
@@ -187,7 +228,12 @@ def click(target: str, number: int | None = None) -> str:
     if config.CURSOR_SHOW_ACTIONS:
         pointer.point(found.x, found.y, found.label).wait(1.0)  # you see where, then it clicks
     title_before = front_window_title()  # read BEFORE the click, so _settle can see it change
-    how = uia.act(found.control) if found.control else None
+    how = uia.act(found.control, want) if found.control else None
+    if how is not None and how.startswith("already "):
+        print(f"[click] {target!r}: {found.description} is {how}, not pressed")
+        return f"{how.capitalize()}: {found.description}. Nothing was clicked."
+    if how is not None and how.startswith("pressed, but"):
+        return f"Not done: {found.description} was {how}. It may be locked, or the app may be asking something first."
     if how is None:
         if config.BACKGROUND:
             # Background mode (JARVIS_BACKGROUND): your mouse is never taken.
@@ -197,10 +243,19 @@ def click(target: str, number: int | None = None) -> str:
             return (f"Couldn't click {found.description} without the mouse, and background mode keeps the "
                     "mouse the user's, so nothing was clicked. Tell the user: they can click it themselves, "
                     "or turn background mode off in Settings.")
+        if found.control and found.hwnd and (cover := _covered_by(found.x, found.y, found.hwnd)):
+            print(f"[click] {target!r} is under {cover!r}, not clicked")
+            return (f"Couldn't click {found.description}: '{cover}' is on top of it, so nothing was clicked. "
+                    "Tell the user, or bring the right window to the front first.")
         _mouse_click(found.x, found.y)
         how = "clicked (with the mouse)"
     _settle(title_before)  # so the report below names the window the click led to
     print(f"[click] {target!r} -> {how} {found.description} in {time.monotonic() - started:.1f}s")
+    if want and how != f"turned {want}":
+        # Clicked, but this control doesn't tell Windows whether it is on, so
+        # "Done" would be a guess. Not starting with "Done: " hands it back to the model.
+        return (f"Clicked {found.description}, but couldn't read whether it is {want} now. "
+                "Look at the screen before telling the user it is.")
     return f"Done: {how} {found.description}. Window in front now: '{front_window_title()}'."
 
 
@@ -211,10 +266,12 @@ TOOLS = [
             "Click a button, tab, link, menu item, text box or check box in the window in front. Give its "
             "number from the numbered list of the window (instant). If it isn't on the list, leave the "
             "number out and describe it: click then searches the screen for it (3+ s). Clicks that would "
-            "send, buy, pay, delete, post or submit ask the user for a yes by themselves.",
+            "send, buy, pay, delete, post or submit ask the user for a yes by themselves. To turn a switch or "
+            "check box on or off, also give `want`: it is only pressed if it isn't that way already.",
             {
                 "target": {"type": "string", "description": "Its name as listed, or what it is in plain words"},
                 "number": {"type": "integer", "description": "Its number in the list of the window in front"},
+                "want": {"type": "string", "enum": ["on", "off"], "description": "Switches and check boxes only"},
             },
             ["target"],
         ),

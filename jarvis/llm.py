@@ -28,10 +28,9 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-import certifi
 import urllib3
 
-from jarvis import config
+from jarvis import config, net
 
 _URL = config.OPENCODE_GO_BASE_URL.rstrip("/") + "/chat/completions"
 _TIMEOUT = urllib3.Timeout(connect=5.0, read=45.0)
@@ -40,12 +39,14 @@ _RETRY_STATUSES = {408, 409, 429, 500, 502, 503, 504}
 # A pooled connection unused for this long is dropped before the next
 # request. After a sleep or a Wi-Fi change an old socket can be dead
 # without anyone being told, and a request sent down it would hang until the
-# 45 s read timeout. A new connection costs only ~25-160 ms (measured).
+# 45 s read timeout. A new connection costs only ~25-160 ms (measured), now
+# that the certificate list is read once (net.tls_context).
 _IDLE_DROP_SECONDS = 60.0
 
 # certifi's certificate list, the same one the openai library used, so the
-# same servers are trusted as before.
-_pool = urllib3.PoolManager(maxsize=5, block=False, ca_certs=certifi.where())
+# same servers are trusted as before. net.PoolManager reads that list once for
+# the whole program instead of once per connection (see net.py).
+_pool = net.PoolManager(maxsize=5, block=False)
 _last_used = 0.0
 _pool_lock = threading.Lock()
 

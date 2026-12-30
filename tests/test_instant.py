@@ -151,3 +151,26 @@ def test_normal_requests_still_use_the_model():
     model_reply = {"role": "assistant", "content": "Sunny."}
     reply, _, model_calls, _ = _ask("what's the weather", {"set_volume": lambda **kw: "x"}, rounds=[model_reply])
     assert (reply, model_calls) == ("Sunny.", 1)
+
+
+# --- 2026-12-30: time, date, battery, "go to <site>" --------------------------------
+MORE = ALL | {"get_time", "battery", "open_website"}
+
+
+def test_time_and_date_keep_only_what_was_asked():
+    result = "Wednesday 30 December 2026, 04:05 PM IST (Asia/Kolkata)"
+    assert _m("What's the time?", MORE).confirmation(result) == "It's 4:05 PM."
+    assert _m("what day is it", MORE).confirmation(result) == "It's Wednesday 30 December 2026."
+    assert _m("what time is it", MORE).confirmation("Unknown timezone or city 'x'.") is None
+
+
+def test_go_to_a_known_site_with_a_leading_hey():
+    found = _m("Hey, go to Instagram.", MORE)
+    assert (found.tool, found.arguments) == ("open_website", {"url": "https://www.instagram.com/"})
+    assert _m("how much battery is left", MORE).tool == "battery"
+
+
+@pytest.mark.parametrize("text", ["open instagram reels please tell me why", "go to youtube and delete my video",
+                                  "what's the time in london", "go to my bank"])
+def test_the_new_phrases_stay_exact(text):
+    assert _m(text, MORE) is None

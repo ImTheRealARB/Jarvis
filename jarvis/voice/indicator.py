@@ -1,19 +1,20 @@
 """
-indicator.py: Jarvis's on-screen display: one small dial at the top centre of
-the screen, and a plate that slides out of it with words.
+indicator.py: Jarvis's on-screen display: one near-black capsule at the top
+centre of the screen that changes shape to fit what it says.
 
 This file is the WINDOW and the messages other threads send it. How it looks
 is in hud.py, which draws pictures and knows nothing about windows.
 
 What you can do with it:
-- Hover the dial: Talk, Type and Settings, each showing the key that does the
-  same. Click the dial itself to talk (or to stop Jarvis while it is busy).
-- Drag the dial anywhere; the place is saved in data/orb.json (Settings >
-  "Overlay position" resets it). In the lower half of the screen the plate
-  opens upwards, and it never runs off the edge.
+- Hover the small capsule: Talk, Type and Settings, each showing the key that
+  does the same. Click the glyph (or the small capsule) to talk, or to stop
+  Jarvis while it is busy.
+- Drag it anywhere; the place is saved in data/orb.json (Settings >
+  "Position on screen" resets it). In the lower half of the screen it opens
+  upwards, and it never runs off the edge.
 - A reply stays long enough to read, and longer while the mouse is on it. The
-  dial's ring shows the time left. Scroll a long one with the wheel, copy it
-  with the button, or click it away.
+  ring round its button shows the time left. Scroll a long one with the wheel,
+  copy it with the button, or click it away.
 - When Jarvis asks "Shall I...?", answer with the Yes and No buttons.
 - An error says what went wrong and offers to try again.
 
@@ -64,7 +65,7 @@ _boot: float | None = None  # how far the start-up is (0..1), None once Jarvis i
 _thinking_started: float | None = None
 mic_rms = 0.0  # loudness of the latest microphone chunk, 0..1 of full scale
 _speech: tuple[float, np.ndarray, float] | None = None
-_talk_handler = None  # what clicking the dial or mic does (set by main.py)
+_talk_handler = None  # what clicking the glyph or Talk does (set by main.py)
 _type_handler = None  # what pressing Enter in the typing box does with the text (set by main.py)
 _open_question = None  # fn() -> the yes/no question waiting for you, or None (approval.waiting, set by main.py)
 _question: tuple[str, float] = ("", 0.0)  # that question, and until when it stays on an idle screen
@@ -78,7 +79,7 @@ _NOT_STEPS = ("thinking", "listening", "speaking", "stopped", "error", "hands-fr
 
 
 def set_talk_handler(fn) -> None:
-    """Register the function the dial and the mic button call."""
+    """Register the function the glyph and the Talk button call."""
     global _talk_handler
     _talk_handler = fn
 
@@ -154,7 +155,7 @@ def set_caption(text: str) -> None:
 
 
 def set_deadline(seconds: float | None) -> None:
-    """The microphone closes in this many seconds unless you speak: the dial's ring runs down. None = no limit."""
+    """The microphone closes in this many seconds unless you speak: the ring runs down. None = no limit."""
     global _deadline
     now = time.monotonic()
     with _state_lock:
@@ -162,7 +163,7 @@ def set_deadline(seconds: float | None) -> None:
 
 
 def set_boot(progress: float | None) -> None:
-    """How far Jarvis's start-up is, 0..1 (the dial's arcs light one by one); None = ready."""
+    """How far Jarvis's start-up is, 0..1 (a line fills in the small capsule); None = ready."""
     global _boot
     _boot = progress
 
@@ -354,6 +355,18 @@ class _BLENDFUNCTION(ctypes.Structure):
                 ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
 
 
+class _UPDATELAYEREDWINDOWINFO(ctypes.Structure):
+    """What UpdateLayeredWindowIndirect takes: like UpdateLayeredWindow, plus prcDirty,
+    the only rectangle Windows needs to copy."""
+
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("hdcDst", wintypes.HDC), ("pptDst", ctypes.POINTER(wintypes.POINT)),
+        ("psize", ctypes.POINTER(wintypes.SIZE)), ("hdcSrc", wintypes.HDC), ("pptSrc", ctypes.POINTER(wintypes.POINT)),
+        ("crKey", wintypes.COLORREF), ("pblend", ctypes.POINTER(_BLENDFUNCTION)), ("dwFlags", wintypes.DWORD),
+        ("prcDirty", ctypes.POINTER(wintypes.RECT)),
+    ]
+
+
 class _BITMAPINFOHEADER(ctypes.Structure):
     _fields_ = [
         ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
@@ -369,11 +382,8 @@ _u32 = ctypes.WinDLL("user32", use_last_error=True)
 _g32 = ctypes.WinDLL("gdi32", use_last_error=True)
 _u32.GetDC.argtypes = [wintypes.HWND]
 _u32.GetDC.restype = wintypes.HDC
-_u32.UpdateLayeredWindow.argtypes = [
-    wintypes.HWND, wintypes.HDC, ctypes.POINTER(wintypes.POINT), ctypes.POINTER(wintypes.SIZE), wintypes.HDC,
-    ctypes.POINTER(wintypes.POINT), wintypes.COLORREF, ctypes.POINTER(_BLENDFUNCTION), wintypes.DWORD,
-]
-_u32.UpdateLayeredWindow.restype = wintypes.BOOL
+_u32.UpdateLayeredWindowIndirect.argtypes = [wintypes.HWND, ctypes.POINTER(_UPDATELAYEREDWINDOWINFO)]
+_u32.UpdateLayeredWindowIndirect.restype = wintypes.BOOL
 _u32.GetForegroundWindow.restype = wintypes.HWND
 _u32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
 _u32.GetAncestor.restype = ctypes.c_void_p
@@ -442,26 +452,39 @@ class _LayeredSurface:
             raise ctypes.WinError(ctypes.get_last_error())
         _g32.SelectObject(self._dc, bitmap)  # kept for the overlay's whole life
 
-    def show(self, frame: np.ndarray, x: int, y: int) -> None:
-        """Put `frame` (H x W x 4 premultiplied BGRA, uint8) on screen with its top-left at (x, y)."""
+    def show(self, frame: np.ndarray, x: int, y: int, dirty: tuple[int, int, int, int] | None = None) -> None:
+        """
+        Put `frame` (H x W x 4 premultiplied BGRA, uint8) on screen with its
+        top-left at (x, y). dirty: (left, top, right, bottom) of the pixels
+        that changed since the last call; None = all of them. Copying and
+        composing only those is most of what keeps the CPU use low.
+        """
         frame = np.ascontiguousarray(frame)  # (already is; this only guards the raw copy below)
         if frame.nbytes != self.w * self.h * 4:
             raise ValueError(f"frame is {frame.shape}, the window is {self.h} x {self.w}")
-        ctypes.memmove(self._bits, frame.ctypes.data, frame.nbytes)  # straight into the window's bitmap
+        x0, y0, x1, y1 = dirty or (0, 0, self.w, self.h)
+        # Copy the changed rows' changed part straight into the window's bitmap,
+        # one 32-bit number per pixel.
+        bitmap = (ctypes.c_uint32 * (self.w * self.h)).from_address(self._bits.value)
+        np.ctypeslib.as_array(bitmap).reshape(self.h, self.w)[y0:y1, x0:x1] = frame.view(np.uint32)[y0:y1, x0:x1, 0]
         blend = _BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER, use the pixels' own alpha
-        if not _u32.UpdateLayeredWindow(self.hwnd, self._screen_dc, ctypes.byref(wintypes.POINT(x, y)),
-                                        ctypes.byref(wintypes.SIZE(self.w, self.h)), self._dc,
-                                        ctypes.byref(wintypes.POINT(0, 0)), 0, ctypes.byref(blend), 2):  # ULW_ALPHA
+        changed = wintypes.RECT(x0, y0, x1, y1)
+        info = _UPDATELAYEREDWINDOWINFO(
+            ctypes.sizeof(_UPDATELAYEREDWINDOWINFO), self._screen_dc, ctypes.pointer(wintypes.POINT(x, y)),
+            ctypes.pointer(wintypes.SIZE(self.w, self.h)), self._dc, ctypes.pointer(wintypes.POINT(0, 0)), 0,
+            ctypes.pointer(blend), 2,  # ULW_ALPHA
+            ctypes.pointer(changed) if dirty else None)
+        if not _u32.UpdateLayeredWindowIndirect(self.hwnd, ctypes.byref(info)):
             raise ctypes.WinError(ctypes.get_last_error())
 
 
-# --- where the dial sits -------------------------------------------------------------------
+# --- where the capsule sits -----------------------------------------------------------------
 _ORB_POS = Path(__file__).resolve().parents[2] / "data" / "orb.json"
-_REST_Y = 34  # the resting dial's centre, this far below the top of the screen (logical px)
+_REST_Y = 32  # the middle of the first row, this far below the top of the screen (logical px)
 
 
 def _load_orb_pos() -> tuple[int, int] | None:
-    """The dial's saved screen position (its centre), or None if it was never moved."""
+    """The capsule's saved screen position (the middle of its first row), or None if it was never moved."""
     try:
         data = json.loads(_ORB_POS.read_text(encoding="utf-8"))
         return int(data["x"]), int(data["y"])
@@ -476,19 +499,19 @@ def _load_orb_pos() -> tuple[int, int] | None:
 def _save_orb_pos(x: int, y: int) -> None:
     try:
         _ORB_POS.write_text(json.dumps({"x": x, "y": y}), encoding="utf-8")
-    except OSError as e:  # e.g. a sync program holds the file: the dial still moves, it just isn't remembered
-        print(f"[hud] couldn't save the dial's position: {e}")
+    except OSError as e:  # e.g. a sync program holds the file: it still moves, it just isn't remembered
+        print(f"[hud] couldn't save the overlay's position: {e}")
 
 
 def keep_on_screen(x: float, y: float, area: tuple[int, int, int, int], k: float) -> tuple[int, int]:
-    """The nearest point to (x, y) where the whole resting dial is inside this work area."""
-    margin = (hud.R_IDLE + 6) * k
+    """The nearest point to (x, y) where the small capsule, and one row of the open one, are inside this work area."""
+    across, down = (hud.REST_W / 2 + 6) * k, hud.ROW / 2 * k
     left, top, right, bottom = area
-    return (int(min(max(x, left + margin), right - margin)), int(min(max(y, top + margin), bottom - margin)))
+    return (int(min(max(x, left + across), right - across)), int(min(max(y, top + down), bottom - down)))
 
 
 def sideways(x: float, shape: hud.Shape, area: tuple[int, int, int, int], k: float) -> float:
-    """How far (px) an open plate must slide so it stays inside the work area."""
+    """How far (px) an open capsule must slide so it stays inside the work area."""
     left, _, right, _ = area
     if (over := x + shape.right * k - (right - 10)) > 0:
         return -over
@@ -513,7 +536,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
     root.attributes("-topmost", True)
     root.attributes("-alpha", 0.0)  # invisible until the first frame is drawn
 
-    # --- where the dial is ------------------------------------------------------------
+    # --- where the capsule is ---------------------------------------------------------
     def default_centre() -> tuple[int, int]:
         """Top centre of the screen you're working on: where the eye goes for status."""
         left, top, right, _ = _active_work_area()
@@ -524,13 +547,13 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
 
     def settle() -> None:
         """
-        Find the monitor the dial is on and keep it fully visible there. A place
-        saved on a screen that is unplugged now lands on the nearest one. The
-        saved file is left alone, so the dial goes back when that screen does.
+        Find the monitor the capsule is on and keep it fully visible there. A
+        place saved on a screen that is unplugged now lands on the nearest one.
+        The saved file is left alone, so it goes back when that screen does.
         """
         place["area"] = area = _work_area_at(*place["at"])
         place["at"] = keep_on_screen(*place["at"], area, k)
-        # In the lower part of the screen the plate opens upwards.
+        # In the lower part of the screen it opens upwards.
         place["up"] = place["at"][1] > area[1] + (area[3] - area[1]) * 0.6
 
     settle()
@@ -649,22 +672,24 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
         look_state["copied_at"] = time.monotonic()
 
     # --- motion ---------------------------------------------------------------------
-    # About a third of a second, no overshoot, for what Jarvis causes. The
-    # dial's size has a little bounce: it answers your own press, like a button
-    # giving under a finger. With Windows' animation effects off, sizes change
-    # at once and the running light stands still; only fades remain.
+    # About a third of a second and no overshoot. Width, height and the glyph
+    # use the same spring, so the capsule changes shape as ONE object (its
+    # corner radius follows from its height). With Windows' animation effects
+    # off, shapes change at once and the working arc stands still; only the
+    # short fade of the words remains.
     moving = _animations_on()
 
-    def spring(value: float, response: float, damping: float = 1.0) -> Spring:
-        return Spring(value, response if moving else 0, damping)
+    def spring(value: float, response: float) -> Spring:
+        return Spring(value, response if moving else 0)
 
-    radius = spring(hud.R_IDLE, 0.30, 0.74)
-    dial_x, left, right = spring(0, 0.34), spring(0, 0.34), spring(0, 0.34)
-    height = spring(hud.CLOSED.height, 0.30)
+    lead = spring(hud.CLOSED.lead, 0.34)
+    left, right = spring(hud.CLOSED.left, 0.34), spring(hud.CLOSED.right, 0.34)
+    height = spring(hud.CLOSED.height, 0.34)
     appear = Spring(0.0, 0.26 if moving else 0.12)
-    slide, scroll = spring(0, 0.34), spring(0, 0.16)
-    springs = (radius, dial_x, left, right, height, appear, slide, scroll)
-    dial, auto = hud.Dial(), _AutoLevel()
+    presence = spring(1.0 if show_idle_orb else 0.0, 0.25)  # the small capsule is there from the first frame
+    slide, scroll = spring(0, 0.34), spring(0, 0.25)
+    springs = (lead, left, right, height, appear, presence, slide, scroll)
+    meter, auto = hud.Meter(), _AutoLevel()
     tone = hud.TONES["idle"].copy()
     card_now: Card | None = None
     card_old: Card | None = None
@@ -672,11 +697,10 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
     hover: str | None = None
     press: dict = {"element": None, "x": 0, "y": 0, "dragging": False, "grab": (0, 0)}
     look_state: dict = {"look": None, "left_at": 0.0, "copied_at": 0.0, "widest": 0.0, "up": False,
-                        "checked": 0.0, "cursor": ""}
+                        "checked": 0.0, "cursor": "", "stale": True, "at": None}
     last = time.monotonic()
     fast = False              # 1 ms timer resolution on (only while animating)
     winmm = ctypes.windll.winmm
-    last_frame_key = None
     next_at = 0.0             # when the next frame is due while animating
     was_busy, was_mode = False, "idle"
 
@@ -698,6 +722,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
     def on_motion(event) -> None:
         nonlocal hover
         if press["element"] is not None:
+            hover = element(event)  # sliding off a held button takes its highlight away
             moved = math.hypot(event.x_root - press["x"], event.y_root - press["y"])
             if press["element"] in ("orb", "pill") and (press["dragging"] or moved > 4):
                 press["dragging"] = True
@@ -712,7 +737,9 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
             hover, look_state["left_at"] = None, time.monotonic()
 
     def on_press(event) -> None:
-        press.update(element=element(event), x=event.x_root, y=event.y_root, dragging=False,
+        nonlocal hover
+        hover = element(event)  # the highlight answers on the way down, not on release
+        press.update(element=hover, x=event.x_root, y=event.y_root, dragging=False,
                      grab=(event.x_root - place["at"][0], event.y_root - place["at"][1]))
 
     def on_release(event) -> None:
@@ -787,7 +814,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
         return None
 
     def ring_level(snap: Snapshot, now: float, busy: bool, card: Card | None) -> float:
-        """How much of the dial's outer ring is lit (see the top of hud.py)."""
+        """How much of the time ring is lit (see the top of hud.py)."""
         if snap.state == "speaking":
             return _speech_progress() or 0.0
         if snap.state == "listening" and (deadline := _deadline):
@@ -799,11 +826,11 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
 
     def draw() -> int:
         """Work out and draw one frame; returns how many ms to wait before the next."""
-        nonlocal last, card_now, card_old, fade, tone, last_frame_key, was_busy, was_mode, next_at
+        nonlocal last, card_now, card_old, fade, tone, was_busy, was_mode, next_at
         now = time.monotonic()
         dt, last = min(now - last, 0.1), now
         snap = _snapshot()
-        busy = snap.state != "idle" and show_hud  # JARVIS_INDICATOR=false: the resting dial only
+        busy = snap.state != "idle" and show_hud  # JARVIS_INDICATOR=false: the small capsule only
         if _typing_requested.is_set():
             _typing_requested.clear()
             if not busy and not typing["open"]:
@@ -827,7 +854,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
         if not busy and card is not None and card.kind == "status":
             mode = "error" if (snap.notice and snap.notice.bad and now < snap.notice_until) else "replying"
         elif not busy and _is_paused and _is_paused():
-            mode = "stopped"  # listening is paused: a grey, hollow dial
+            mode = "stopped"  # listening is paused: two grey bars on the small capsule
         if (card.fade_key() if card else None) != (card_now.fade_key() if card_now else None):
             card_old = card_now if (card_now is not None and fade > 0.5) else card_old
             fade = 0.0 if card_now is not None else 1.0
@@ -838,7 +865,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
             card_now = card
         fade = min(1.0, fade + dt / 0.16)
 
-        # The plate only gets wider during one request: shrinking and growing
+        # The capsule only gets wider during one request: shrinking and growing
         # with every new step would make the words jump about.
         fresh = mode != was_mode and mode in ("listening", "error", "stopped")
         if card is None or card.kind != "status" or fresh:
@@ -846,18 +873,13 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
         was_mode = mode
         shape = hud.shape_for(card, look_state["widest"])
         if card is not None and card.kind == "status":
-            look_state["widest"] = shape.right - shape.left + 1
-        dial_x.target, left.target, right.target, height.target = shape.dial_x, shape.left, shape.right, shape.height
+            look_state["widest"] = shape.right - shape.left
+        lead.target, left.target, right.target, height.target = shape.lead, shape.left, shape.right, shape.height
         slide.target = sideways(place["at"][0], shape, place["area"], k) if card is not None else 0.0
         appear.target = 1.0 if card is not None else 0.0
-        if card is not None and card.kind != "controls":
-            radius.target = hud.R_ACTIVE
-        elif card is not None or hover == "orb":
-            radius.target = hud.R_HOVER
-        else:
-            radius.target = hud.R_IDLE if (show_idle_orb or _boot is not None) else 0.0
+        presence.target = 1.0 if (card is not None or show_idle_orb or _boot is not None) else 0.0
 
-        # Loudness moves the dial: your voice while listening, Jarvis's while speaking.
+        # Loudness moves the bars: your voice while listening, Jarvis's while speaking.
         if snap.state == "listening":
             level = auto.step(20 * math.log10(max(mic_rms, 1e-6)), dt)
         elif snap.state == "speaking":
@@ -866,14 +888,15 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
             level = 0.0
         target = hud.TONES.get(mode, hud.TONES["idle"])
         tone = tone + (target - tone) * min(1.0, dt / 0.12)
-        dial.advance(dt, level, len(snap.steps), moving)
-        for s in springs:
-            s.step(dt)
+        meter.advance(dt, level, moving)
+        for spring_ in springs:
+            spring_.step(dt)
 
-        look = Look(radius=max(0.0, radius.value), dial_x=dial_x.value, left=left.value, right=right.value,
-                    height=height.value, appear=min(1.0, max(0.0, appear.value)),
+        pressed = press["element"] if press["element"] == hover and not press["dragging"] else None
+        look = Look(lead=lead.value, left=left.value, right=right.value, height=height.value,
+                    presence=min(1.0, max(0.0, presence.value)), appear=min(1.0, max(0.0, appear.value)),
                     card=card_now if appear.value > 0.01 else None, old_card=card_old if fade < 1.0 else None,
-                    fade=fade, hover=hover, caret_on=(now % 1.06) < 0.62, scroll=scroll.value,
+                    fade=fade, hover=hover, pressed=pressed, caret_on=(now % 1.06) < 0.62, scroll=scroll.value,
                     up=look_state["up"], tone=tone)
         if appear.value <= 0.01 and appear.target == 0:
             card_now, card_old = None, None
@@ -882,28 +905,34 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
             look_state["cursor"] = cursor
             root.configure(cursor=cursor)
 
-        settling = not all(s.settled() for s in springs) or fade < 1.0 or np.abs(target - tone).max() > 0.004
-        animating = busy or settling
+        # Two speeds. The shape in motion gets 60 frames a second; when only
+        # the glyph moves (bars, the working arc) 30 look the same and cost half.
+        morphing = not all(s.settled() for s in springs) or fade < 1.0 or np.abs(target - tone).max() > 0.004
+        animating = busy or morphing
         set_fast(animating)
         x, y = window_xy(slide.value, look.up)
         ring = ring_level(snap, now, busy, card)
-        frame_key = (round(look.radius, 2), look.card.key() if look.card else None, look.hover, x, y,
-                     round(look.appear, 3), round(ring, 2), _boot, mode,
-                     look.caret_on if card is not None and card.kind == "input" else None)
-        if animating or frame_key != last_frame_key:
-            if look.radius < 0.5 and look.card is None:
+        if look.presence < 0.01 and look.card is None:  # nothing to show at all
+            if look_state["at"] is not None:
                 surface.show(blank, x, y)
-            else:
-                surface.show(renderer.frame(dial, look, ring, _boot), x, y)
-            last_frame_key = frame_key
+                look_state["at"], look_state["stale"] = None, True
+        else:
+            frame = renderer.frame(meter, look, ring, _boot)
+            # Send Windows only what changed: nothing, one rectangle, or (after
+            # a move or a refused frame) everything.
+            whole = look_state["stale"] or look_state["at"] != (x, y)
+            if whole or renderer.dirty:
+                look_state["stale"] = True  # stays set if Windows refuses the call below
+                surface.show(frame, x, y, None if whole else renderer.dirty)
+                look_state["stale"], look_state["at"] = False, (x, y)
         look_state["look"] = look
         if animating:
-            # Aim at fixed moments 1/60 s apart instead of waiting 1/60 s after
+            # Aim at fixed moments apart instead of waiting that long after
             # each frame: the small delays of the timer then don't add up.
-            next_at = max(next_at + 1 / 60, now)
+            next_at = max(next_at + 1 / (60 if morphing else 30), now)
             return max(1, round((next_at - time.monotonic()) * 1000))
         # At rest nothing moves, so nothing is drawn: just look for news. A
-        # little more often while a plate is out, so it answers the mouse and
+        # little more often while a card is out, so it answers the mouse and
         # the keyboard quickly.
         return 25 if card is not None else 50
 
@@ -933,6 +962,6 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
 def start(show_hud: bool = True, show_pill: bool = True, keys: tuple[str, str] = ("", "")) -> None:
     """
     Open the overlay window in its own background thread.
-    show_pill: the small dial while idle. keys: the talk and type keys' names, shown on the buttons.
+    show_pill: the small capsule while idle. keys: the talk and type keys' names, shown on the buttons.
     """
     threading.Thread(target=_run, args=(show_hud, show_pill, keys), daemon=True, name="indicator").start()

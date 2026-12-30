@@ -120,6 +120,24 @@ JARVIS_MODEL = os.getenv("JARVIS_MODEL", "gpt-6-luna")
 # error), and DeepSeek thinks 0 tokens at "minimal" just as at "none".
 # Raise it (low) only if tools start being chosen badly: it adds seconds.
 REASONING_EFFORT = os.getenv("JARVIS_REASONING_EFFORT", "minimal")
+
+
+def reasoning_effort(model: str) -> str:
+    """
+    The effort to send with the BRAIN's calls to `model`.
+
+    OpenAI's GPT-6 models have no "minimal" level: their lowest is "none"
+    (developers.openai.com/api/docs/models lists none, low, ...). Measured
+    2026-12-30, gpt-6-luna, same requests side by side: both used 0 thinking
+    tokens at the same speed and cost, but with "none" a two-step request
+    ("open Notepad and type hello") came back as both steps in ONE reply 9
+    times out of 11, against 5 with "minimal". Each missed step is another
+    model round, about 1.2 s. Muse Ember (the follow-up checker) rejects
+    "none", which is why the setting itself stays "minimal".
+    """
+    if REASONING_EFFORT == "minimal" and model.startswith("gpt-"):
+        return "none"
+    return REASONING_EFFORT
 # The model that finds WHERE something is on a screenshot (pointing, guide
 # mode, click-by-sight). Its own setting, because placing a point is a
 # different skill from reading a screen. Measured 2026-12-17 (28 Go
@@ -139,7 +157,7 @@ SPOTIFY_REDIRECT_URI = os.getenv("SPOTIFY_REDIRECT_URI", "http://127.0.0.1:8888/
 
 # Laptop control through agent-desktop: off unless you switch it on.
 ALLOW_DESKTOP = os.getenv("JARVIS_ALLOW_DESKTOP", "false").strip().lower() == "true"
-# Dry run: click, type_text and press_keys fly the cyan cursor to where they
+# Dry run: click, type_text and press_keys fly the blue cursor to where they
 # WOULD act and report what they would do, but click, type and press nothing.
 # For trying a new request safely. Idea from Freefall's dry-run mode
 # (walidboulanouar/freefall, MIT).
@@ -250,10 +268,10 @@ FOLLOW_UP_SECONDS = _number("JARVIS_FOLLOW_UP_SECONDS", os.getenv("JARVIS_FOLLOW
 # call; claude-haiku-5-5 7/8, 0.72 s, 0.000058.
 DECIDER = os.getenv("JARVIS_DECIDER", "true").strip().lower() == "true"
 DECIDER_MODEL = os.getenv("JARVIS_DECIDER_MODEL", "muse-ember-1.1")
-# The small dial at the top of the screen while Jarvis is idle: hover it for
+# The small capsule at the top of the screen while Jarvis is idle: hover it for
 # talk / type / Settings, click it to talk. Off = only the hotkey and tray.
 PILL = os.getenv("JARVIS_PILL", "true").strip().lower() == "true"
-# Speak replies out loud (Kokoro voice) or show them as text under the dial,
+# Speak replies out loud (Kokoro voice) or show them as text under the capsule,
 # like OpenAI's Skydive. Off (the default since 2026-12-16): replies are text,
 # Jarvis makes no sound (no voice, no chimes), and the voice model is not
 # loaded. On: it loads in the background after "ready", so it never slows
@@ -267,12 +285,12 @@ if not (HOTKEY or TYPE_HOTKEY or WAKE_WORD or PILL):
                      "there is no way to start Jarvis.")
 
 # --- The pointing cursor -------------------------------------------------------
-# "Where's the save button?": a cyan cursor flies to it (the point_at tool).
+# "Where's the save button?": a blue cursor flies to it (the point_at tool).
 POINTER = os.getenv("JARVIS_POINTER", "true").strip().lower() == "true"
 # The same cursor flies to whatever Jarvis clicks or types into, first.
 CURSOR_SHOW_ACTIONS = os.getenv("JARVIS_CURSOR_SHOW_ACTIONS", "true").strip().lower() == "true"
 # While Jarvis drives the mouse or keyboard, your real mouse pointer turns
-# Jarvis-cyan (voice/jarvis_cursor.py), so you can see it is busy and hands off.
+# Jarvis-blue (voice/jarvis_cursor.py), so you can see it is busy and hands off.
 CURSOR_TINT = os.getenv("JARVIS_CURSOR_TINT", "true").strip().lower() == "true"
 
 # Part of the microphone's name; empty = Windows default microphone.

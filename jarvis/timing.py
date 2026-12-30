@@ -18,6 +18,12 @@ The starting moment ("origin") depends on how you asked:
   * wake word, dial click or a follow-up: the moment you stopped talking
   * typed: the moment you pressed Enter
 
+The wait BEFORE that moment is in "end_wait" (ms): how long you had already
+been quiet. Hands-free, Jarvis can't know you have finished until it has heard
+JARVIS_END_SILENCE (0.65 s) of quiet, so that pause is part of the wait you
+feel although every other number starts after it. For push-to-talk it is the
+quiet between your last word and letting go (your own time, not Jarvis's).
+
 The stages (milliseconds after the origin; each is the FIRST time it happened):
   transcript   your words were ready as text
   first_token  the model's first word or tool call arrived (no model = absent)
@@ -69,6 +75,7 @@ class Clock:
         self.path = "model"  # brain.ask() changes it to "instant", "learned" or "approved"
         self.rounds = 0  # model calls made for this request
         self.error: str | None = None  # set when the request failed
+        self.end_wait: float | None = None  # seconds of quiet before the origin (None = typed)
         self._marks: dict[str, float] = {}
         self._tools: list[tuple[str, float, float]] = []
         self._lock = threading.Lock()
@@ -100,6 +107,7 @@ class Clock:
                 "path": self.path,
                 "rounds": self.rounds,
                 "error": self.error,
+                "end_wait": None if self.end_wait is None else round(self.end_wait * 1000),
                 "ms": {stage: ms(t) for stage, t in self._marks.items()},
                 "tools": [{"name": n, "start": ms(s), "end": ms(e)} for n, s, e in self._tools],
             }
@@ -152,6 +160,11 @@ def table(rows: list[dict]) -> str:
             lines.append(f"{stage:<12} {len(values):>5} {percentile(values, 50):>7} {percentile(values, 95):>7}")
         else:
             lines.append(f"{stage:<12} {0:>5} {'-':>7} {'-':>7}")
+    # Lines written before 2026-12-30 have no "end_wait", hence .get().
+    waits = [r["end_wait"] for r in rows if r.get("end_wait") is not None]
+    if waits:
+        lines.append(f"end_wait (quiet before that moment, not in the rows above): "
+                     f"{len(waits)} requests, p50 {percentile(waits, 50)}, p95 {percentile(waits, 95)}")
     return "\n".join(lines)
 
 

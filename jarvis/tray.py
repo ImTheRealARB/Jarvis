@@ -6,10 +6,10 @@ Jarvis runs with no window, so this icon is your quick control panel:
   - right-click menu  = a status line (what Jarvis is doing right now), then
                         Talk or Stop / Pause or Resume Listening / Settings /
                         Open Log / Open Sheets Folder / Quit Jarvis
-The icon is the Jarvis mark (style.mark) and changes colour with Jarvis's live state, using the Reactor
-palette (voice/style.py): cyan idle and speaking, white listening (your
-turn), dim cyan thinking, red error, grey stopped, and a hollow grey ring
-while paused.
+The icon is the Jarvis mark (style.mark) and changes colour with Jarvis's live
+state (voice/style.py): white while idle and answering, the accent while it
+listens (your turn), a dimmer accent while thinking, red for an error, grey
+when stopped, and grey without its dot while paused.
 """
 
 import os
@@ -50,14 +50,14 @@ def _make_icon(rgb: tuple[int, int, int], core: bool = True) -> Image.Image:
 
 
 _STATE_ICONS = {
-    "idle": _make_icon(style.ACCENT),
-    "listening": _make_icon(style.YOU),       # white: it is your turn to talk
-    "thinking": _make_icon(style.ACCENT_DIM),
-    "speaking": _make_icon(style.ACCENT),
-    "replying": _make_icon(style.ACCENT),     # a text reply: Jarvis answering, like speaking
+    "idle": _make_icon(style.TEXT),
+    "listening": _make_icon(style.ACCENT),    # colour: it is your turn to talk
+    "thinking": _make_icon((82, 116, 188)),   # the accent, turned down
+    "speaking": _make_icon(style.TEXT),
+    "replying": _make_icon(style.TEXT),       # a text reply: Jarvis answering, like speaking
     "stopped": _make_icon(style.GREY),
     "error": _make_icon(style.RED),
-    "paused": _make_icon(style.GREY, core=False),  # hollow, so it differs from a brief "stopped"
+    "paused": _make_icon(style.GREY, core=False),  # no dot, so it differs from a brief "stopped"
 }
 
 # The first, greyed-out line of the right-click menu: what Jarvis is doing now,

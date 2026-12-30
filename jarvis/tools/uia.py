@@ -35,6 +35,7 @@ written for Jarvis.
 
 import ctypes
 import re
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 
@@ -379,7 +380,34 @@ def choose_action(kind: str, supported: set[int]) -> str | None:
     return None
 
 
-def _act(control: Control) -> str | None:
+def _set_switch(switch, want: str) -> str:
+    """
+    Put a switch or check box in the state asked for, and report the state it
+    really ended in. `switch` is its UIA toggle pattern: CurrentToggleState is
+    0 (off), 1 (on) or 2 (half: "some of the boxes below are ticked").
+
+    Pressing a switch only ever flips it, so "turn on Bluetooth" with Bluetooth
+    already on used to turn it OFF. Reading it first makes the request mean what
+    it says. Idea credit: Skyfall (Kamil Pyc, MIT, https://github.com/PycKamil/skyfall);
+    the code here is written for Jarvis.
+    """
+    target = {"off": 0, "on": 1}[want]
+    if switch.CurrentToggleState == target:
+        return f"already {want}"
+    for _ in range(2):  # twice, because a three-state box can pass through "half" on the way
+        before = switch.CurrentToggleState
+        switch.Toggle()
+        deadline = time.monotonic() + 0.4  # the app redraws it a moment after the press
+        while switch.CurrentToggleState == before and time.monotonic() < deadline:
+            time.sleep(0.02)
+        if switch.CurrentToggleState == target:
+            return f"turned {want}"
+        if switch.CurrentToggleState == before:
+            break  # it isn't moving (locked, or asking something first): don't press again
+    return f"pressed, but it isn't {want}"
+
+
+def _act(control: Control, want: str | None = None) -> str | None:
     """Runs on the UIA thread. Returns what was done, or None when the mouse must do it."""
     from _ctypes import COMError
 
@@ -387,6 +415,8 @@ def _act(control: Control) -> str | None:
     element = control.element
     try:
         supported = {p for p, prop in _AVAILABLE.items() if element.GetCurrentPropertyValue(prop)}
+        if want is not None and TOGGLE in supported:
+            return _set_switch(element.GetCurrentPattern(TOGGLE).QueryInterface(uia.IUIAutomationTogglePattern), want)
         action = choose_action(control.kind, supported)
         if action is None:
             return None
@@ -412,9 +442,12 @@ def _act(control: Control) -> str | None:
         return None
 
 
-def act(control: Control) -> str | None:
-    """Click `control` without the mouse (see choose_action). None = use the real mouse."""
-    return _worker.submit(_act, control).result(timeout=10)
+def act(control: Control, want: str | None = None) -> str | None:
+    """
+    Click `control` without the mouse (see choose_action). None = use the real mouse.
+    want: "on" or "off" for a switch or check box (see _set_switch).
+    """
+    return _worker.submit(_act, control, want).result(timeout=10)
 
 
 def _focused_box() -> tuple[int, int, int, int]:

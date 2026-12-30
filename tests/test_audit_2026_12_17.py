@@ -355,7 +355,7 @@ class _FakeSurface:
         self.fail_shows: set | str = set()  # call numbers that fail, or "all after the first"
         _FakeSurface.made = self
 
-    def show(self, frame, x, y) -> None:
+    def show(self, frame, x, y, dirty=None) -> None:
         self.shows += 1
         every_frame = self.fail_shows == "all" and self.shows > 1  # the blank at startup still works
         if every_frame or (isinstance(self.fail_shows, set) and self.shows in self.fail_shows):
@@ -1273,7 +1273,7 @@ def send_button(monkeypatch, chat):
 
     monkeypatch.setattr(clicking.pointing, "find", find)
     monkeypatch.setattr(clicking.pointer, "point", lambda *a: types.SimpleNamespace(wait=lambda s: None))
-    monkeypatch.setattr(clicking.uia, "act", lambda control: clicked.append(control.name) or "pressed")
+    monkeypatch.setattr(clicking.uia, "act", lambda control, want=None: clicked.append(control.name) or "pressed")
     monkeypatch.setattr(clicking, "_settle", lambda title: None)
     monkeypatch.setitem(brain.TOOL_FUNCTIONS, "click", clicking.click)
     return box
@@ -1620,9 +1620,9 @@ def test_l3_no_owner_name_in_the_code():
     assert [p.name for p in files if name in p.read_text(encoding="utf-8")] == []
 
 
-def test_l3_ready_line_names_the_dial():
+def test_l3_ready_line_names_the_capsule():
     source = (ROOT / "jarvis" / "voice" / "listener.py").read_text(encoding="utf-8")
-    assert "click the dial to talk" in source
+    assert "click the capsule to talk" in source
     assert "pill's mic" not in source
 
 

@@ -1,5 +1,5 @@
 """
-jarvis_cursor.py: turn YOUR mouse pointer Jarvis-cyan while Jarvis is using
+jarvis_cursor.py: turn YOUR mouse pointer the Jarvis accent colour while Jarvis is using
 the mouse and keyboard, and back to normal the moment it stops.
 
 Why: when Jarvis clicks or types, the real pointer jumps around and your own
@@ -8,7 +8,7 @@ colour says "Jarvis has the controls, hands off" at the exact spot your eyes
 already are, the same idea as a busy cursor.
 
 How (Win32 through ctypes):
-  - claim(): draws a cyan arrow (Pillow), makes it a real Windows cursor
+  - claim(): draws a tinted arrow (Pillow), makes it a real Windows cursor
     (CreateIconIndirect), and installs it as the system's normal arrow, text
     I-beam and link hand (SetSystemCursor), so it shows over every app.
   - claim() first keeps a copy of each of your current pointers
@@ -17,11 +17,11 @@ How (Win32 through ctypes):
   - The full reset, SystemParametersInfo(SPI_SETCURSORS), reloads your
     whole cursor scheme from the registry. It is exact but takes about
     1.7 s (measured 2026-12-16), so it runs only once, in the background at
-    startup (reset_after_crash), to undo a cyan pointer left by a crash.
+    startup (reset_after_crash), to undo a tinted pointer left by a crash.
 
 Safety: release() runs on Stop (stop.on_stop), at the end of every request
 (brain.ask's finally) and at exit (atexit), and reset_after_crash() at
-startup (main.py), so even a crash mid-action leaves at most one cyan pointer
+startup (main.py), so even a crash mid-action leaves at most one tinted pointer
 until Jarvis starts again. JARVIS_CURSOR_TINT=false turns all of this off.
 """
 
@@ -33,6 +33,7 @@ from ctypes import wintypes
 from PIL import Image, ImageDraw, ImageFilter
 
 from jarvis import config, stop
+from jarvis.voice import style
 
 _u32 = ctypes.WinDLL("user32", use_last_error=True)
 _g32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -77,7 +78,7 @@ _g32.CreateBitmap.argtypes = [ctypes.c_int, ctypes.c_int, wintypes.UINT, wintype
 _g32.CreateBitmap.restype = wintypes.HBITMAP
 _g32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
 
-# The system pointers that get the cyan arrow: the normal arrow, the text
+# The system pointers that get the tinted arrow: the normal arrow, the text
 # I-beam (shown over any text field) and the link hand. Swapping only the
 # arrow would flip back to white over every text box Jarvis types into.
 _OCR_NORMAL, _OCR_IBEAM, _OCR_HAND = 32512, 32513, 32649
@@ -86,8 +87,8 @@ _SM_CXCURSOR = 13
 
 # The classic arrow outline, in a 32-unit box with its tip at (0, 0) (the hotspot).
 _ARROW = [(0, 0), (0, 22), (5.6, 17.2), (9.4, 25.6), (12.6, 24.2), (8.9, 16.0), (16.0, 16.0)]
-_FILL = (63, 215, 255)      # Jarvis cyan (style.ACCENT)
-_OUTLINE = (6, 30, 62)      # deep navy, so the arrow holds its shape on light and dark pages
+_FILL = style.ACCENT
+_OUTLINE = (255, 255, 255)  # a white edge, as Windows' own arrow has, so it holds its shape on dark pages
 
 _lock = threading.Lock()
 _claimed = False
@@ -96,15 +97,15 @@ _master = None  # the cursor handle we copy from (SetSystemCursor consumes the h
 
 
 def draw_arrow(size: int) -> Image.Image:
-    """The cyan arrow as a size x size RGBA image, with a soft cyan glow round it."""
+    """The accent arrow as a size x size RGBA image, with a white edge and a soft shadow."""
     k = 4  # drawn 4x larger and shrunk, for smooth edges
     scale = size * k / 32
-    pad = 2.0 * scale  # room for the outline and glow left of and above the tip
+    pad = 2.0 * scale  # room for the edge and shadow left of and above the tip
     points = [(pad + x * scale, pad + y * scale) for x, y in _ARROW]
     big = Image.new("RGBA", (size * k, size * k), (0, 0, 0, 0))
-    glow = Image.new("RGBA", big.size, (0, 0, 0, 0))
-    ImageDraw.Draw(glow).polygon(points, fill=_FILL + (150,))
-    big.alpha_composite(glow.filter(ImageFilter.GaussianBlur(3.2 * scale)))
+    shadow = Image.new("RGBA", big.size, (0, 0, 0, 0))  # for white pages, where the white edge vanishes
+    ImageDraw.Draw(shadow).polygon([(x, y + 1.5 * scale) for x, y in points], fill=(0, 0, 0, 130))
+    big.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(1.6 * scale)))
     d = ImageDraw.Draw(big)
     d.polygon(points, fill=_FILL + (255,), outline=_OUTLINE + (255,), width=max(1, round(1.6 * scale)))
     return big.resize((size, size), Image.Resampling.LANCZOS)
@@ -142,7 +143,7 @@ def _make_cursor(size: int):
 
 
 def claim() -> None:
-    """Jarvis is about to use the mouse or keyboard: turn the pointer cyan (no-op if it already is)."""
+    """Jarvis is about to use the mouse or keyboard: turn the pointer tinted (no-op if it already is)."""
     global _claimed, _master
     if not config.CURSOR_TINT:
         return
@@ -163,9 +164,9 @@ def claim() -> None:
                 if not _u32.SetSystemCursor(_u32.CopyIcon(_master), which):
                     raise ctypes.WinError(ctypes.get_last_error())
         except OSError:
-            # Half done: say the arrow is already cyan but the I-beam failed.
+            # Half done: say the arrow is already tinted but the I-beam failed.
             # _claimed is still False, so release() would do nothing and the
-            # arrow would stay cyan until a restart (AUDIT-2026-12-17 M9).
+            # arrow would stay tinted until a restart (AUDIT-2026-12-17 M9).
             # Put back what was swapped, then report the error as before.
             _restore_saved()
             raise
@@ -177,10 +178,10 @@ def _restore_saved() -> None:
     Put back every pointer in _saved, then forget them. Caller holds _lock.
 
     Every pointer is tried even if one fails: before 2026-12-17 the first
-    failure stopped the loop and left the others cyan (AUDIT-2026-12-17 M9).
+    failure stopped the loop and left the others tinted (AUDIT-2026-12-17 M9).
     If any fails, the full scheme reload (reset_after_crash, ~1.7 s in the
     background) puts the real pointers back from the registry. Without that,
-    the next claim() would save the stuck cyan pointer as "yours".
+    the next claim() would save the stuck tinted pointer as "yours".
     """
     failed = []
     for which, mine in _saved.items():
@@ -209,7 +210,7 @@ def reset_after_crash() -> None:
     """
     At startup, in the background: reload your cursor scheme from the
     registry (about 1.7 s), in case an earlier run crashed while the pointer
-    was cyan. Harmless when it wasn't: you get the same pointers back.
+    was tinted. Harmless when it wasn't: you get the same pointers back.
     """
     def run() -> None:
         if not _u32.SystemParametersInfoW(_SPI_SETCURSORS, 0, None, 0):

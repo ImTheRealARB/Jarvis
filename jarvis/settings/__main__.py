@@ -160,7 +160,7 @@ class Api:
         return _task_state()
 
     def reset_pill(self) -> None:
-        """Forget where the overlay's dial was dragged to (data/orb.json)."""
+        """Forget where the overlay was dragged to (data/orb.json)."""
         (DATA / "orb.json").unlink(missing_ok=True)
 
     def open_log(self) -> None:
@@ -235,7 +235,7 @@ def main() -> None:
                                    min_size=(780, 540),
                                    # What shows for the moment before the page is drawn: the
                                    # page's own background, so nothing flashes.
-                                   background_color="#0B1318" if _dark_apps() else "#F4F7F8")
+                                   background_color="#161617" if _dark_apps() else "#F5F5F7")
     # before_show runs once the native window exists but before Windows
     # makes its taskbar button, which is when the taskbar reads these.
     window.events.before_show += _brand_taskbar_button

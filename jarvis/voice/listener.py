@@ -1,10 +1,10 @@
 """
-listener.py: Jarvis's ears. Push-to-talk, the dial, and the optional wake word.
+listener.py: Jarvis's ears. Push-to-talk, the capsule, and the optional wake word.
 
 Three ways to start Jarvis (each can be switched off in .env):
   - HOTKEY (hotkey.py): hold the key, talk, let go. Double-tap = hands-free
     until you tap again. A tap while Jarvis is busy = Stop.
-  - DIAL / TRAY: click the dial (or the tray icon): a chime, then
+  - CAPSULE / TRAY: click the capsule (or the tray icon): a chime, then
     Jarvis listens until you stop talking.
   - WAKE WORD (JARVIS_WAKE_WORD=true): say "Jarvis, ...". The mic then stays
     open all the time. With it off, the mic is only open while Jarvis is in
@@ -326,6 +326,9 @@ def _load_vad_class():
 
 
 class Listener:
+    # Seconds of quiet before the last recording ended (timing log, "end_wait").
+    end_wait: float | None = None
+
     def __init__(self) -> None:
         self.wake = None
         if config.WAKE_WORD:
@@ -338,8 +341,8 @@ class Listener:
             openwakeword.utils.download_models(["hey_jarvis"])  # no-op once downloaded
             self.wake = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
         self.vad = _load_vad_class()()
-        # What the hotkey and the dial ask for: "start", "send", "cancel",
-        # "lock" (from hotkey.py) and "click" (dial / tray icon).
+        # What the hotkey and the capsule ask for: "start", "send", "cancel",
+        # "lock" (from hotkey.py) and "click" (capsule / tray icon).
         self.events: queue.Queue = queue.Queue()
         # True while Jarvis thinks or talks: then the hotkey and a click mean Stop.
         self._busy = False
@@ -449,13 +452,13 @@ class Listener:
                 raise RuntimeError("microphone stream stalled (no audio for 5 s)")
             return None
 
-    # --- the hotkey, the dial and the tray icon ----------------------------
+    # --- the hotkey, the capsule and the tray icon ----------------------------
     def is_busy(self) -> bool:
         """True while Jarvis is thinking or talking (hotkey.py asks this)."""
         return self._busy
 
     def request_talk(self) -> None:
-        """The dial or the tray icon was clicked: Stop if busy, else listen."""
+        """The capsule or the tray icon was clicked: Stop if busy, else listen."""
         if self._busy:
             stop.stop_everything()
         elif indicator.get_state() == "idle":
@@ -487,7 +490,7 @@ class Listener:
         indicator.request_typing()
 
     def _next_event(self) -> str | None:
-        """The next hotkey/dial event, or None if there is none right now."""
+        """The next hotkey/capsule event, or None if there is none right now."""
         try:
             return self.events.get_nowait()
         except queue.Empty:
@@ -541,7 +544,7 @@ class Listener:
     def _record_until_quiet(self, start_timeout: float, watch_key: bool, live: _LiveTranscript) -> str | None:
         """record_utterance's loop."""
         chunks, started, silent_for, waited = [], False, 0.0, 0.0
-        indicator.set_deadline(start_timeout)  # the dial's ring shows how long you have to start
+        indicator.set_deadline(start_timeout)  # the capsule's ring shows how long you have to start
         while True:
             if watch_key and not started:
                 event = self._next_event()
@@ -578,6 +581,7 @@ class Listener:
             if silent_for > END_SILENCE_SECONDS or len(chunks) * seconds > MAX_UTTERANCE_SECONDS:
                 break
         self.heard_at = time.monotonic()  # you just stopped talking (timing log)
+        self.end_wait = silent_for  # ...or, exactly, this long ago (timing log)
         return live.final(chunks)[0]
 
     def _record_held(self) -> str | None:
@@ -612,6 +616,7 @@ class Listener:
         """The recording loop of _record_held. Typed requests it meets go in `typed`."""
         locked, started = False, time.monotonic()
         released_at = None
+        self.end_wait = None  # set at the release (stays None if the time limit ends the recording)
         while True:
             event = self._next_event()
             if event == "lock":
@@ -619,6 +624,9 @@ class Listener:
                 indicator.set_status(f"Hands-free. Tap {hotkey.key_label(config.HOTKEY)} to send")
             elif event == "send":
                 released_at = time.monotonic()
+                # Timing log: how long you were quiet before letting go.
+                if live.last_voiced >= 0:
+                    self.end_wait = (len(chunks) - 1 - live.last_voiced) * CHUNK / RATE
                 eyes.prefetch()  # the window in front, read while Whisper finishes (tools/eyes.py)
                 # Keep listening a moment after the key comes up. People let go
                 # as they finish the last word, and the mic's newest ~80 ms
@@ -666,7 +674,7 @@ class Listener:
     def _speech_model(self, show: bool = True):
         """
         Whisper, waiting for it if Jarvis started moments ago (see __init__).
-        show: say on the dial why the words take a moment (the wake-up pass,
+        show: say on the capsule why the words take a moment (the wake-up pass,
         which runs while you talk, doesn't).
         """
         if self.whisper is None:
@@ -723,6 +731,8 @@ class Listener:
             speaker.say(sentence)
 
         spoken = isinstance(speaker, audio.SentenceSpeaker)
+        if hasattr(speaker, "partial"):  # a text reply (audio.TextReply), not the spoken one
+            say.partial = speaker.partial  # words on screen as the model writes them
         # Was this your answer to a question another program is waiting on
         # (the MCP server, approval.ask_owner)? A yes is answered here, with no
         # model call; the program's own thread then runs the action. Anything
@@ -847,8 +857,8 @@ class Listener:
                   same breath as the name ("Jarvis, what's the time"); None
                   means you only said the name, so we chime and listen.
           "start" the talk key went down: record until it's let go.
-          "click" the dial or the tray icon: chime, then listen.
-          "typed" the dial's text box: `text` is what you typed. One answer,
+          "click" the capsule or the tray icon: chime, then listen.
+          "typed" the capsule's text box: `text` is what you typed. One answer,
                   no listening for a voice follow-up, and silent (shown on the
                   HUD only) when JARVIS_QUIET_WHEN_TYPED is on.
         """
@@ -908,6 +918,7 @@ class Listener:
                 # Follow-up speech (not the first turn) may be meant for someone
                 # else: start the check now, in parallel with the answer (decide.py).
                 gate = decide.Verdict(text, self.last_reply) if (not first_turn and config.DECIDER) else None
+                clock.end_wait = None if typed and first_turn else self.end_wait
                 self.ignored = self.failed = False
                 first_turn = False
                 print(f"you> {text}")
@@ -978,13 +989,13 @@ class Listener:
 
     def _run_on_demand(self) -> None:
         """
-        No wake word: the mic stays CLOSED until the hotkey or the dial asks
+        No wake word: the mic stays CLOSED until the hotkey or the capsule asks
         for it, and closes again when the conversation ends.
         """
-        print("[voice] ready. Hold the hotkey or click the dial to talk.")
+        print("[voice] ready. Hold the hotkey or click the capsule to talk.")
         while True:
             event = self.events.get()
-            if isinstance(event, tuple):  # ("typed", text) from the dial's text box
+            if isinstance(event, tuple):  # ("typed", text) from the capsule's text box
                 self._converse_typed(event[1])
                 continue
             if event not in ("start", "click"):
@@ -1050,12 +1061,12 @@ class Listener:
         audio.play(audio.ERROR_CHIME, interruptible=False)
 
     def _run_with_wake_word(self) -> None:
-        """The mic is open all the time and listens for "Jarvis" (and the hotkey/dial)."""
+        """The mic is open all the time and listens for "Jarvis" (and the hotkey/capsule)."""
         while True:
             try:
                 with self._mic_stream():
                     self._last_frame_at = time.monotonic()
-                    print("[voice] listening. Say 'Jarvis' or 'Hey Jarvis', or use the hotkey/dial.")
+                    print("[voice] listening. Say 'Jarvis' or 'Hey Jarvis', or use the hotkey/capsule.")
                     burst, before, in_speech, silent_for, heard_hey = [], [], False, 0.0, False
                     while True:
                         if _paused.is_set():
@@ -1063,7 +1074,7 @@ class Listener:
                             self._drain()
                             # The mic is paused, not Jarvis: a typed request is
                             # answered as always (it used to be thrown away
-                            # here); the key and the dial only get a reminder.
+                            # here); the key and the capsule only get a reminder.
                             while (event := self._next_event()) is not None:
                                 if isinstance(event, tuple):
                                     self._converse_typed(event[1])
@@ -1116,6 +1127,7 @@ class Listener:
                                 continue
 
                         self.heard_at = time.monotonic()
+                        self.end_wait = silent_for  # timing log
                         text = self._transcribe(burst, hotwords="Jarvis", use_prompt=False)
                         command = self._wake_command(text, heard_hey)
                         burst, before, in_speech, silent_for, heard_hey = [], [], False, 0.0, False

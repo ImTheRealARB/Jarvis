@@ -1,13 +1,12 @@
 """
-pointer.py: Jarvis's ghost cursor. A small cyan targeting reticle (four
-corner brackets round a centre dot, Reactor design 2026-12-16; it was an
-arrow before) with a label flies to a spot on the screen to show you where
+pointer.py: Jarvis's ghost cursor. A fine ring round a dot, in the accent
+colour, with a label, flies to a spot on the screen to show you where
 something is ("where's the save button?"). It never moves or clicks your
 real mouse.
 
 What the window is (plain Win32 through ctypes, not tkinter):
   - WS_EX_LAYERED + UpdateLayeredWindow: the window's pixels come straight
-    from an image with an alpha (see-through) channel, so the reticle has
+    from an image with an alpha (see-through) channel, so the ring has
     soft edges and everything around it is invisible.
   - WS_EX_TRANSPARENT: clicks pass through it to the app underneath.
   - WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW: it never takes focus and never
@@ -20,7 +19,7 @@ pixels 120 times a second is not.
 
 Pixels: this window's thread is per-monitor DPI aware (v2), so every
 coordinate here is a real screen pixel, the same units UI Automation
-boxes and screenshots use. On a monitor scaled to 150% the reticle is drawn
+boxes and screenshots use. On a monitor scaled to 150% the ring is drawn
 1.5 times bigger so it looks the same size as on a 100% monitor.
 
 Its own thread: Windows delivers a window's messages to the thread that
@@ -53,13 +52,13 @@ import time
 from ctypes import wintypes
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter
 
 from jarvis import stop
 from jarvis.voice import marks, style
 from jarvis.voice.glitches import GlitchLog
 
-# The reticle is cyan: everything Jarvis does on screen is the accent (style.py).
+# Everything Jarvis points at is in the accent (style.py).
 ACCENT = style.ACCENT
 FRAME_SECONDS = 1 / 120  # animation step while moving or fading
 FADE_IN_SECONDS = 0.12
@@ -123,7 +122,7 @@ def fade_level(now: float, shown_at: float, fade_at: float | None) -> tuple[floa
 
 def label_side(tip: tuple[int, int], size: tuple[int, int], monitor: tuple[int, int, int, int]) -> tuple[bool, bool]:
     """
-    Whether the label must go left of the reticle and/or above it, so that a
+    Whether the label must go left of the ring and/or above it, so that a
     sprite of `size` with its centre (the tip) at `tip` stays on the monitor.
     """
     x, y = tip
@@ -132,47 +131,31 @@ def label_side(tip: tuple[int, int], size: tuple[int, int], monitor: tuple[int, 
 
 
 # --- the picture -------------------------------------------------------------
-# The reticle, in units of a 100% monitor's pixels, centred on the tip (0, 0):
-# four L-shaped corner brackets round a centre dot, the "locked on" sign of a
-# film-style heads-up display. A reticle says "this spot" more precisely than
-# an arrow, because the target sits in its middle rather than under a tip.
-_RETICLE = 14.0   # half the reticle's width: each corner bracket sits this far from the centre
-_ARM = 7.0        # how long each arm of a bracket is
-_LINE = 2.2       # bracket line width
-_DOT = 2.4        # the centre dot's radius
-_PAD = 6  # room around the drawing for its shadow
-
-
-def _font(size: int) -> ImageFont.FreeTypeFont:
-    # Bahnschrift (the HUD's font) ships with every copy of Windows 10 and 11.
-    return ImageFont.truetype("bahnschrift.ttf", size)
-
-
-def _brackets(tip: tuple[float, float], k: float) -> list[list[tuple[float, float]]]:
-    """The four corner brackets as polylines (arm, corner, arm), around `tip`, at scale k."""
-    cx, cy = tip
-    h, a = _RETICLE * k, _ARM * k
-    return [[(cx + sx * (h - a), cy + sy * h), (cx + sx * h, cy + sy * h), (cx + sx * h, cy + sy * (h - a))]
-            for sx in (-1, 1) for sy in (-1, 1)]
+# The ring, in units of a 100% monitor's pixels, centred on the tip (0, 0).
+# A ring says "this spot" more precisely than an arrow, because the target
+# sits in its middle rather than under a tip.
+_RADIUS = 13.0    # the ring's radius
+_LINE = 2.0       # its line width
+_DOT = 3.0        # the centre dot's radius
+_PAD = 8          # room around the drawing for its shadow
 
 
 def render(label: str, scale: float, flip_x: bool = False, flip_y: bool = False) -> tuple[Image.Image, tuple[int, int]]:
     """
     The cursor picture (RGBA) and where its centre (the tip) is inside it.
-    The label sits right of the reticle and just below its centre, or flips
+    The label sits right of the ring and just below its centre, or flips
     left / up near a monitor's edge so it stays on screen.
     """
     ss = 4  # draw 4x bigger, then shrink: smooth (anti-aliased) edges
     k = scale * ss
-    font = _font(round(13 * k))
-    ascent_top, text_bottom = font.getbbox("Ag")[1], font.getbbox("Ag")[3]
-    pad_x, pad_y = 9 * k, 5 * k
-    bubble_w = font.getbbox(label)[2] + 2 * pad_x
-    bubble_h = text_bottom - ascent_top + 2 * pad_y
-    reach = (_RETICLE + _LINE) * k  # how far the reticle reaches from its centre
+    font = style.font(13 * k, 600)
+    pad_x, height = 11 * k, 26 * k
+    bubble_w = font.getlength(label) + 2 * pad_x
+    bubble_h = height
+    reach = (_RADIUS + _LINE) * k  # how far the ring reaches from its centre
 
     # Lay everything out around the tip at (0, 0), in drawing pixels.
-    bx = -bubble_w - reach - 6 * k if flip_x else reach + 6 * k  # clear of the reticle either way
+    bx = -bubble_w - reach - 5 * k if flip_x else reach + 5 * k  # clear of the ring either way
     by = -bubble_h - 2 * k if flip_y else 2 * k
     left = min(-reach, bx) - _PAD * k
     top = min(-reach, by) - _PAD * k
@@ -180,39 +163,32 @@ def render(label: str, scale: float, flip_x: bool = False, flip_y: bool = False)
     bottom = max(reach, by + bubble_h) + _PAD * k
     # Shift so the top-left corner is (0, 0); the tip moves with it.
     tip = (-left, -top)
-    bubble = (bx - left, by - top)
+    bubble = (bx - left, by - top, bx - left + bubble_w, by - top + bubble_h)
     width, height = math.ceil(right - left), math.ceil(bottom - top)
     width, height = width + (-width) % ss, height + (-height) % ss  # whole pixels after shrinking
 
-    image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    brackets = _brackets(tip, k)
-    dot = (tip[0] - _DOT * k, tip[1] - _DOT * k, tip[0] + _DOT * k, tip[1] + _DOT * k)
+    def circle(radius: float, offset: float = 0.0) -> tuple[float, float, float, float]:
+        return (tip[0] - radius, tip[1] - radius + offset, tip[0] + radius, tip[1] + radius + offset)
 
-    # Soft shadow under everything, so it reads on white pages and dark ones.
+    image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    # One soft shadow under everything, so it reads on white pages and dark ones.
     shadow = Image.new("RGBA", image.size, (0, 0, 0, 0))
     sd = ImageDraw.Draw(shadow)
-    offset = 1.5 * k
-    for line in brackets:
-        sd.line([(x + offset, y + offset) for x, y in line], fill=(0, 0, 0, 130), width=round(_LINE * 2.4 * k))
-    sd.ellipse([v + offset for v in dot], fill=(0, 0, 0, 130))
-    sd.rounded_rectangle(
-        (bubble[0] + offset, bubble[1] + offset, bubble[0] + bubble_w + offset, bubble[1] + bubble_h + offset),
-        radius=3 * k, fill=(0, 0, 0, 110),
-    )
-    image = Image.alpha_composite(image, shadow.filter(ImageFilter.GaussianBlur(2.5 * k)))
+    sd.ellipse(circle((_RADIUS + 1) * k, 2 * k), outline=(0, 0, 0, 110), width=round(4 * k))
+    sd.rounded_rectangle((bubble[0], bubble[1] + 3 * k, bubble[2], bubble[3] + 3 * k),
+                         radius=bubble_h / 2, fill=(0, 0, 0, 90))
+    image = Image.alpha_composite(image, shadow.filter(ImageFilter.GaussianBlur(3 * k)))
 
     draw = ImageDraw.Draw(image)
-    # An ink casing under the cyan lines keeps them readable on white pages
-    # and on blue or teal app content alike.
-    for line in brackets:
-        draw.line(line, fill=style.INK + (230,), width=round(_LINE * 2.2 * k), joint="curve")
-    for line in brackets:
-        draw.line(line, fill=ACCENT + (255,), width=round(_LINE * k), joint="curve")
-    draw.ellipse(dot, fill=ACCENT + (255,), outline=style.INK + (255,), width=max(1, round(1.2 * k)))
-    style.chip(draw, (bubble[0], bubble[1], bubble[0] + bubble_w, bubble[1] + bubble_h),
-               radius=3 * k, bar=style.CHIP_BAR * k)
-    # getbbox's top is the gap above the tallest letter; subtract it so the text sits centred.
-    draw.text((bubble[0] + pad_x, bubble[1] + pad_y - ascent_top), label, font=font, fill=style.TEXT + (255,))
+    # A fine ink casing on both sides of the accent ring keeps it readable on
+    # white pages and on blue app content alike. (PIL draws an outline inwards.)
+    draw.ellipse(circle((_RADIUS + _LINE / 2 + 1) * k), outline=style.INK + (210,), width=round((_LINE + 2) * k))
+    draw.ellipse(circle((_RADIUS + _LINE / 2) * k), outline=ACCENT + (255,), width=round(_LINE * k))
+    draw.ellipse(circle((_DOT + 1.2) * k), fill=style.INK + (230,))
+    draw.ellipse(circle(_DOT * k), fill=ACCENT + (255,))
+    style.chip(draw, bubble, k)
+    # "lm": x is the left edge of the words, y their middle.
+    draw.text((bubble[0] + pad_x, (bubble[1] + bubble[3]) / 2), label, font=font, fill=style.TEXT + (255,), anchor="lm")
 
     final = image.resize((width // ss, height // ss), Image.Resampling.LANCZOS)
     return final, (round(tip[0] / ss), round(tip[1] / ss))
@@ -387,7 +363,7 @@ class _Window:
         self._screen_dc = _user32.GetDC(None)
         self._dc = _gdi32.CreateCompatibleDC(self._screen_dc)
         self._bitmap = None
-        self.tip = (0, 0)  # where the reticle centre (the tip) is inside the picture
+        self.tip = (0, 0)  # where the ring's centre (the tip) is inside the picture
         self.size = (1, 1)
 
     def set_picture(self, image: Image.Image, tip: tuple[int, int], at: tuple[float, float], alpha: float) -> None:
