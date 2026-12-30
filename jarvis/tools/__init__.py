@@ -72,9 +72,9 @@ def load_tools():
         enabled.append("claude")
 
     if config.ALLOW_DESKTOP:
-        from jarvis.tools import browse, claude_code, clicking, desktop, files, reading, windows
+        from jarvis.tools import browse, claude_code, clicking, desktop, files, reading, standing, windows
 
-        modules += [desktop, clicking, browse, claude_code, windows, files, reading]
+        modules += [desktop, clicking, browse, claude_code, windows, files, reading, standing]
         enabled.append("laptop control (desktop, files, tabs, Claude Code)")
         enabled.append("web search + browser (OpenCode Browse)")
         if config.GRIDCRAFT_CLI.exists():

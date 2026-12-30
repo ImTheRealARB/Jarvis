@@ -50,6 +50,7 @@ def dictate(monkeypatch):
     typed, notes = [], []
     monkeypatch.setattr(desktop, "type_text", lambda text: typed.append(text) or f"Typed {len(text)} characters into 'x'.")
     monkeypatch.setattr(desktop, "is_password_box", lambda: False)
+    monkeypatch.setattr(desktop, "typing_lands", lambda: True)
     monkeypatch.setattr(listener.laptop, "ducked_volume", __import__("contextlib").nullcontext)
     monkeypatch.setattr(listener.indicator, "set_notice", lambda *a, **k: notes.append(a[0]))
     monkeypatch.setattr(listener.brain, "ask", lambda *a, **k: pytest.fail("dictated words went to the model"))
@@ -68,6 +69,14 @@ def test_words_are_typed_without_line_breaks(dictate, capsys):
     assert "Sam" not in capsys.readouterr().out  # never in the log
 
 
+def test_words_said_to_a_page_without_a_text_field_are_answered(dictate, monkeypatch):
+    asked = []
+    monkeypatch.setattr(desktop, "typing_lands", lambda: False)
+    monkeypatch.setattr(listener.Listener, "converse", lambda self, text, trigger: asked.append((text, trigger)))
+    assert dictate("scroll slower please").typed == []
+    assert asked == [("scroll slower please", "typed")]
+
+
 def test_silence_types_nothing(dictate):
     assert dictate(None).typed == []
 
@@ -76,3 +85,13 @@ def test_a_password_box_is_left_alone(dictate, monkeypatch):
     monkeypatch.setattr(desktop, "is_password_box", lambda: True)
     done = dictate("hunter two")
     assert done.typed == [] and done.notes == ["That's a password box"]
+
+
+@pytest.mark.parametrize("program, takes, lands", [
+    ("brave.exe", False, False), ("brave.exe", True, True),
+    ("claude.exe", False, True),  # it puts typing in its message box by itself
+])
+def test_only_a_web_page_can_have_no_place_for_text(monkeypatch, program, takes, lands):
+    monkeypatch.setattr(desktop, "_program_name", lambda hwnd: program)
+    monkeypatch.setattr(desktop.uia, "focus_takes_text", lambda: takes)
+    assert desktop.typing_lands() is lands

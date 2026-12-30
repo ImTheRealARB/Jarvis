@@ -396,11 +396,12 @@ def match(text: str, available: set[str] | frozenset[str] | dict) -> Instant | N
         found = Instant("set_timer", {"seconds": seconds}, ("Timer ",))
     elif m := _REELS.match(t):
         # Checked before _OPEN: "open reels" must not become an app called "reels".
-        if m.group(1):  # "... and scroll": open_website starts autoscroll itself
+        if m.group(1):  # "... and scroll": open_website starts the scrolling itself
             found = Instant("open_website", {"url": _REELS_URL, "keep_scrolling": True},
-                            (f"Opened {_REELS_URL} in front. Scrolling every",),
-                            # "... in front. Scrolling every 10 seconds while ..." -> "Opened Reels. Scrolling every 10 seconds."
-                            lambda r: "Opened Reels. " + r.split(" in front. ", 1)[1].split(" while ")[0] + ".")
+                            (f"Opened {_REELS_URL} in front. Scrolling",),
+                            # The second one is the pace without Browse (desktop.open_website).
+                            lambda r: "Opened Reels. " + ("Next one when each ends." if "when each one ends" in r
+                                                          else r.split(" in front. ", 1)[1].split(" while ")[0] + "."))
         else:
             found = Instant("open_website", {"url": _REELS_URL}, (f"Opened {_REELS_URL};",),
                             lambda r: "Opened Reels.")

@@ -165,7 +165,8 @@ TOOLS = [
         tool(
             "browser_tabs",
             "The tabs open in the user's own browser: list them, switch to one, or close every one whose title has "
-            "these words ('close my YouTube tabs' = close, 'YouTube', without listing first). It can't move or group tabs.",
+            "these words ('close my YouTube tabs' = close, 'YouTube', without listing first). It can't move or group tabs: for 'sort my tabs', list them once, say in short what kinds "
+            "there are and that you can't rearrange them. Close only what the user asked to close.",
             {
                 "action": {"type": "string", "enum": ["list", "switch", "close"]},
                 "words": {"type": "string", "description": "Words from the title, for switch and close"},

@@ -105,6 +105,7 @@ def scrolling(monkeypatch, titles, pictures=None):
     presses, warned = [], []
     monkeypatch.setattr(desktop, "_press", lambda key: presses.append(key))
     monkeypatch.setattr(desktop, "_front_window_title", lambda: titles.pop(0) if len(titles) > 1 else titles[0])
+    monkeypatch.setattr(desktop, "_front_address", lambda: "https://x.com/home")
     monkeypatch.setattr(desktop, "_page_picture", lambda: pictures.pop(0) if pictures else b"same")
     monkeypatch.setattr(desktop, "_say_not_moving", lambda window: warned.append(window))
     monkeypatch.setattr(desktop._scroll_stop, "wait", lambda seconds: len(presses) >= 20)
@@ -116,6 +117,8 @@ def test_feeds_scroll_steadily_and_reels_one_video_at_a_time(monkeypatch):
     started = []
     monkeypatch.setattr(desktop.threading, "Thread", lambda target, args, daemon: started.append(args) or
                         type("T", (), {"start": lambda self: None, "is_alive": lambda self: False})())
+    monkeypatch.setattr(desktop, "_front_address", lambda: "")
+    monkeypatch.setattr(desktop.standing, "_open", lambda url: (_ for _ in ()).throw(RuntimeError("Browse is off")))
     monkeypatch.setattr(desktop, "webbrowser", type("W", (), {"open": staticmethod(lambda url: None)}))
     monkeypatch.setattr(desktop, "_find_window", lambda *a, **k: 1)
     monkeypatch.setattr(desktop, "_bring_to_front", lambda hwnd: None)

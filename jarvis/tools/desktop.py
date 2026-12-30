@@ -31,7 +31,7 @@ import psutil
 
 from jarvis import approval, config, instant, stop
 from jarvis.instant import DRY_RUN_PREFIX  # dry-run results start with it (JARVIS_DRY_RUN)
-from jarvis.tools import clicking, uia
+from jarvis.tools import clicking, standing, uia
 from jarvis.tools.schema import tool
 from jarvis.tools.screen import front_window_title
 
@@ -214,7 +214,7 @@ def _titles(programs: set[str]) -> dict[int, str]:
     return found
 
 
-def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10, speed: str | None = None) -> str:
+def open_website(url: str, keep_scrolling: bool = False, seconds: float | None = None, speed: str | None = None) -> str:
     """
     Open a web page in your default browser, bring it to the front,
     and optionally start autoscroll in the same call (see autoscroll for
@@ -222,6 +222,15 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10, sp
     """
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
+    if keep_scrolling and _one_at_a_time(url):
+        # One video at a time: move on when it ENDS, which only the page knows
+        # (standing.py). Only without Browse is it a key press every few seconds.
+        try:
+            return f"Opened {url} in front. Scrolling. " + standing.start(url, *_video_rule(seconds), sure=True)
+        except RuntimeError as e:
+            if stop.requested():
+                return _STOPPED_WAITING
+            print(f"[jarvis] can't follow the videos ({e}): a fixed pace instead")
     site = _site_hint(url)
     default = _default_browser()
     programs = {default} if default else set(_BROWSERS)
@@ -285,8 +294,9 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float = 10, sp
     # an article) is read, so it scrolls steadily. Decided here from the
     # address, not left to the model: on 2026-12-19 "open Twitter and scroll"
     # got the Reels pace (one press every 10 s, ~40 px) and looked dead.
-    if speed is None and not _one_at_a_time(url):
-        speed = "normal"
+    # The other way round too: on 2026-12-30 the model sent speed "normal" for
+    # Reels, and 3 videos a second flew by. The page decides, not the model.
+    speed = None if _one_at_a_time(url) else speed or "normal"
     return f"Opened {url} in front. " + autoscroll(window=scroll_token, seconds=seconds, speed=speed, other=other)
 
 
@@ -440,6 +450,7 @@ def _scroll_loop(window: str, seconds: float, key_code: int, minutes: float, che
     deadline = started + minutes * 60
     presses = 0
     paused = False
+    reading = check
     before = None
     while not _scroll_stop.wait(seconds) and time.monotonic() < deadline:
         front = _front_window_title()
@@ -449,6 +460,13 @@ def _scroll_loop(window: str, seconds: float, key_code: int, minutes: float, che
             other = None
         # Whole words only: X's token is just "x", which is inside "Excel" and "Explorer" too.
         if re.search(rf"\b{re.escape(window)}\b", front, re.I):
+            # You can walk from a feed into Reels while it scrolls. There every
+            # press is a whole video, so slow down (looked at every 5th press).
+            if reading and presses % 5 == 0 and _one_at_a_time(_front_address()):
+                print("[jarvis] autoscroll: these are single videos, slowing down")
+                reading = check = False
+                seconds = _SECONDS_PER_VIDEO
+                continue
             if check and before is None:
                 before = _page_picture()
             _press(key_code)
@@ -465,7 +483,38 @@ def _scroll_loop(window: str, seconds: float, key_code: int, minutes: float, che
     print(f"[jarvis] autoscroll stopped after {presses} presses")
 
 
-def autoscroll(window: str = "Instagram", seconds: float = 10, key: str = "down", minutes: float = 30,
+_SECONDS_PER_VIDEO = 10  # when nothing says how long a video is
+
+
+def _video_rule(seconds: float | None) -> tuple[str, str]:
+    """The rule for keep_doing, and what it does in words."""
+    if seconds:
+        return f"if (every({max(2.0, seconds):g})) next();", f"next video every {max(2.0, seconds):g} seconds"
+    return standing.NEXT_VIDEO, "next video when each one ends"
+
+
+def show_browser(url: str) -> None:
+    """Bring the browser window with this page to the front (its newest window if the title doesn't say)."""
+    default = _default_browser()
+    programs = {default} if default else set(_BROWSERS)
+    site = _site_hint(url)
+    hwnd = (_find_window(site, program=programs) if site else None) or _find_window("", program=programs)
+    if hwnd:
+        _bring_to_front(hwnd)
+
+
+def _front_address() -> str:
+    """The address of the page in front, or "" when it isn't a page (or can't be read)."""
+    from _ctypes import COMError
+
+    try:
+        return uia.page_address(_user32.GetForegroundWindow())
+    except (COMError, OSError, RuntimeError, TimeoutError) as e:
+        print(f"[jarvis] couldn't read the address of the page ({e})")
+        return ""
+
+
+def autoscroll(window: str = "Instagram", seconds: float | None = None, key: str = "down", minutes: float = 30,
                speed: str | None = None, other: str | None = None) -> str:
     """
     Two ways to scroll while a window is in front:
@@ -476,7 +525,13 @@ def autoscroll(window: str = "Instagram", seconds: float = 10, key: str = "down"
     other: see _scroll_loop (open_website uses it; the model isn't told).
     """
     global _scroll_thread
+    address = _front_address()
+    if standing.active() and _one_at_a_time(address):  # already following them: only the pace changes
+        return "Scrolling. " + standing.start(address, *_video_rule(seconds), minutes=minutes, sure=True)
     stop_autoscroll()
+    if speed and _one_at_a_time(address):
+        speed = None  # one press is a whole video here: never at reading speed
+    seconds = seconds or _SECONDS_PER_VIDEO
     if key not in _KEYS:
         return f"Unknown key {key}. Use one of {', '.join(_KEYS)}."
     if speed is not None and speed not in _READ_SPEEDS:
@@ -493,6 +548,8 @@ def autoscroll(window: str = "Instagram", seconds: float = 10, key: str = "down"
 
 def stop_autoscroll() -> str:
     _scroll_stop.set()
+    if standing.end():
+        return "Stopped scrolling."
     if _scroll_thread and _scroll_thread.is_alive():
         _scroll_thread.join(timeout=2)
         return "Stopped scrolling."
@@ -742,6 +799,23 @@ def _build_type_events(text: str) -> list[_INPUT]:
     return events
 
 
+def typing_lands() -> bool:
+    """
+    Is there something in front that takes text? Unknown counts as yes: some apps don't say.
+    Only asked about in a browser: apps like Claude and Slack put what you type
+    in their message box even when something else has the focus.
+    """
+    from _ctypes import COMError
+
+    if _program_name(_user32.GetForegroundWindow()) not in _BROWSERS:
+        return True
+    try:
+        return uia.focus_takes_text()
+    except (COMError, OSError, RuntimeError, TimeoutError, ValueError) as e:
+        print(f"[voice] couldn't check for a text field ({e})")
+        return True
+
+
 def is_password_box() -> bool:
     """Would typing land in a password box? Unknown counts as no: some apps don't say what has the focus."""
     from _ctypes import COMError
@@ -967,15 +1041,14 @@ TOOLS = [
             "Open a website in the user's main browser (Brave, signed in to his accounts). "
             "Use this for anything he wants to look at, e.g. https://www.instagram.com/reels/. "
             "Set keep_scrolling for any 'scroll for me' request: it starts scrolling in this same call. "
-            "Feeds and articles (X, LinkedIn, Reddit, news) scroll steadily at `speed`; Reels and Shorts "
-            "move to the next video every `seconds`. It replaces any scrolling already running, so don't "
+            "Feeds and articles (X, LinkedIn, Reddit, news) scroll steadily at `speed`; Instagram Reels move on "
+            "by themselves when each reel ends. It replaces any scrolling already running, so don't "
             "call stop_autoscroll first.",
             {
                 "url": {"type": "string"},
                 "keep_scrolling": {"type": "boolean"},
                 "speed": {"type": "string", "enum": list(_READ_SPEEDS),
                           "description": "Feeds and articles: slow, normal (default) or fast"},
-                "seconds": {"type": "number", "description": "Reels and Shorts only: seconds per video (default 10)"},
             },
             ["url"],
         ),
@@ -1009,13 +1082,13 @@ TOOLS = [
             "autoscroll",
             "Keep scrolling the page in front for the user, while a window whose title contains `window` "
             "is in front. A feed or article (X, LinkedIn, Reddit, news): set speed, and it scrolls steadily "
-            "(\"slowly\" = slow, \"faster\" = fast). Reels and Shorts: leave speed out, and Down moves to "
-            "the next video every `seconds`. Calling it again replaces the running scroll.",
+            "(\"slowly\" = slow, \"faster\" = fast). Reels already playing: leave speed out; it moves "
+            "on when each reel ends, or every `seconds` if the user names a number. Calling it again replaces the running scroll.",
             {
                 "window": {"type": "string", "description": "Part of the window title, e.g. X, Instagram or YouTube"},
                 "speed": {"type": "string", "enum": list(_READ_SPEEDS),
                           "description": "Reading pace for feeds and articles"},
-                "seconds": {"type": "number", "description": "Reels and Shorts only: seconds per video (default 10)"},
+                "seconds": {"type": "number", "description": "Reels and Shorts, only if the user said a number of seconds"},
                 "key": {"type": "string", "enum": ["down", "pagedown", "space"]},
                 "minutes": {"type": "number", "description": "Stop after this long (default 30)"},
             },
@@ -1024,7 +1097,7 @@ TOOLS = [
         autoscroll,
     ),
     (
-        tool("stop_autoscroll", "Stop the automatic scrolling.", {}, []),
+        tool("stop_autoscroll", "Stop the automatic scrolling, or whatever keep_doing keeps up.", {}, []),
         stop_autoscroll,
     ),
 ]

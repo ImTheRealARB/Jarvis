@@ -344,6 +344,43 @@ def window_text(hwnd: int, limit: int) -> str:
     return _worker.submit(_window_text, hwnd, limit).result(timeout=10)
 
 
+def _page_address(hwnd: int) -> str:
+    """Runs on the UIA thread. Browsers give the page's address as the "value" of its document."""
+    uia = _uia
+    page = _automation.ElementFromHandle(ctypes.c_void_p(hwnd)).FindFirst(
+        uia.TreeScope_Subtree, _automation.CreatePropertyCondition(uia.UIA_ControlTypePropertyId, 50030))
+    value = page.GetCurrentPropertyValue(uia.UIA_ValueValuePropertyId) if page else ""
+    return value if isinstance(value, str) and value.startswith("http") else ""
+
+
+def page_address(hwnd: int) -> str:
+    """The address of the page this browser window shows, "" if it isn't one."""
+    return _worker.submit(_page_address, hwnd).result(timeout=10)
+
+
+# Kinds that never take typing: button, link, list item, menu item, picture, tab.
+# Not "group": some web editors are only that.
+_NOT_FOR_TEXT = {50000, 50005, 50007, 50011, 50006, 50019}
+
+
+def _takes_text() -> bool:
+    """Runs on the UIA thread."""
+    uia = _uia
+    focused = _automation.GetFocusedElement()
+    if focused.CurrentControlType in _NOT_FOR_TEXT:
+        return False
+    # A web page itself: a document that says it can't be edited. (Notepad and
+    # Word are documents too, but they can.)
+    return not (focused.CurrentControlType == 50030
+                and focused.GetCurrentPropertyValue(uia.UIA_IsValuePatternAvailablePropertyId)
+                and focused.GetCurrentPropertyValue(uia.UIA_ValueIsReadOnlyPropertyId))
+
+
+def focus_takes_text() -> bool:
+    """Would typing land in something? Only False when that is certain."""
+    return _worker.submit(_takes_text).result(timeout=10)
+
+
 @dataclass
 class Tab:
     title: str

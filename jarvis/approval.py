@@ -75,7 +75,7 @@ PRIVATE_TEXT = {name: what for name, what in OUTSIDE_TEXT.items() if name not in
     "read_notes": "your notes",
 }
 # Tools that can do damage with it.
-GUARDED = frozenset({"click", "type_text", "press_keys", "use_browser", "claude_code_start", "browser_tabs", "close_window",
+GUARDED = frozenset({"click", "type_text", "press_keys", "use_browser", "keep_doing", "claude_code_start", "browser_tabs", "close_window",
                      "save_routine"})  # its steps later run as the owner's own words
 
 # A clear yes is made ONLY of these words ("yes", "ok go ahead", "yes please,
@@ -279,6 +279,9 @@ def addresses(name: str, arguments: str) -> list[str]:
     args = _arguments(arguments)
     if name == "use_browser":
         return re.findall(r"""https?://[^\s'"`<>]+""", str(args.get("code", "")), re.I)
+    if name == "keep_doing":
+        url = str(args.get("url") or "").strip()
+        return ([url if url.startswith(("http://", "https://")) else "https://" + url] if url else []) + re.findall(r"""https?://[^\s'"`<>]+""", str(args.get("code", "")), re.I)
     if name in ("open_website", "read_webpage"):
         address = str(args.get("url", ""))
         # Completed exactly as those two tools do it, so both read the same site.
@@ -351,6 +354,9 @@ def describe(name: str, arguments: str) -> str:
         action = f"{what} {_short(address.split('://', 1)[1], 80)}"
         if site_of(address) is None:
             action += ", an address written in a misleading way"
+    elif name == "keep_doing":  # `what` is the model's own wording, so say where it runs too
+        sites = sorted({site_of(a) or "a misleading address" for a in addresses(name, arguments)})
+        action = f'keep a script running on {", ".join(sites) or "the page in front"} ("{_short(args.get("what"), 80)}")'
     else:  # use_browser
         # The addresses written in the script. One can be hidden (glued
         # together from pieces), so an unnamed site is said to be unknown.

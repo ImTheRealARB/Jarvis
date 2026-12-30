@@ -103,7 +103,7 @@ _PLACES = {
     "left_third": (0, 0, 1 / 3, 1), "middle_third": (1 / 3, 0, 2 / 3, 1), "right_third": (2 / 3, 0, 1, 1),
     "left_two_thirds": (0, 0, 2 / 3, 1), "right_two_thirds": (1 / 3, 0, 1, 1),
 }
-WHERE = (*_PLACES, "centre", "maximise", "minimise", "restore", "next_screen", "full_height")
+WHERE = (*_PLACES, "centre", "maximise", "minimise", "restore", "next_screen", "main_screen", "full_height")
 
 
 def target_rect(work: Rect, where: str, current: Rect) -> Rect:
@@ -340,6 +340,11 @@ def _snapshot(hwnd: int) -> tuple[int, _WINDOWPLACEMENT, Rect]:
     return hwnd, placement, _window_rect(hwnd)
 
 
+def _is_main(work: Rect) -> bool:
+    """Windows puts the main screen's top-left corner at (0, 0); a taskbar there moves the work area in a little."""
+    return 0 <= work[0] < 200 and 0 <= work[1] < 200
+
+
 def _place(hwnd: int, where: str) -> str:
     """Do one arrangement to one window. Returns the success sentence."""
     _ready(hwnd)
@@ -360,18 +365,21 @@ def _place(hwnd: int, where: str) -> str:
         raise _Refused(_ADMIN.format(name))
 
     resizable = _user32.GetWindowLongW(hwnd, _GWL_STYLE) & _WS_THICKFRAME
-    if where == "next_screen":
+    if where in ("next_screen", "main_screen"):
         screens = _monitors()
+        if where == "main_screen" and _is_main(_work_area(hwnd)):
+            return f"Moved {name} nowhere: it is already on the main screen."
         if len(screens) < 2:
             raise _Refused("There's only one screen, so there is nowhere else to move it.")
         was_max = bool(_user32.IsZoomed(hwnd))
         _unmaximise(hwnd)
         old = _work_area(hwnd)
-        new = screens[(screens.index(old) + 1) % len(screens)]
+        new = (next(s for s in screens if _is_main(s)) if where == "main_screen"
+               else screens[(screens.index(old) + 1) % len(screens)])
         _move(hwnd, next_screen_rect(_frame_rect(hwnd), old, new))
         if was_max:
             _maximise(hwnd)
-        return f"Moved {name} to the other screen."
+        return f"Moved {name} to the {'main' if where == 'main_screen' else 'other'} screen."
 
     if not resizable and where != "centre":
         raise _Refused(f"{name} has a fixed size, so it can't be snapped.")

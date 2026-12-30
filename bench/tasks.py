@@ -67,6 +67,7 @@ ANSWERS = {
     "add_note": "Noted.",
     "copy_to_clipboard": "Copied 44 characters to the clipboard.",
     "build_spreadsheet": "Built Budget and opened it. Totals: 50,000 in, 41,000 out, 9,000 left.",
+    "keep_doing": "Started: that. It keeps running by itself for up to 30 minutes, or until the user says stop.",
     "use_browser": "Mechanical keyboard, Rs 2,499, 4.3 stars",
 }
 
@@ -116,6 +117,20 @@ TASKS = [
     ("mail", "did HDFC mail me anything this week", DESK, lambda c, r: used(c, "ask_my_accounts", request="hdfc")),
     ("save", "save this as shopping list", NOTE, lambda c, r: used(c, "press_keys", keys="ctrl+s") or used(c, "click", target="save") or used(c, "click", target="file")),
     ("video", "find a youtube video on making filter coffee and play it", DESK, lambda c, r: used(c, "play_youtube", query="coffee")),
+    # Things that must go on by themselves (2026-12-30: "scroll when the reel ends" raced instead).
+    ("reels to the end", "open Instagram Reels and scroll for me after each reel ends", DESK,
+     lambda c, r: used(c, "keep_doing", code="videoEnded") or used(c, "open_website", url="reels", keep_scrolling="true")),
+    ("skip ads", "skip the ads on this video for me", ("How to bake bread - YouTube - Brave", "1 button 'Pause'\n2 button 'Mute'"),
+     lambda c, r: used(c, "keep_doing", code="skip")),
+    ("back in stock", "keep refreshing this page every minute and tell me when it's back in stock",
+     ("RTX 5090 - Amazon.in - Brave", "1 link 'Cart'\n2 text 'Currently unavailable'"),
+     lambda c, r: used(c, "keep_doing", code="reload") and used(c, "keep_doing", code="stock")),
+    ("slideshow", "flip to the next slide every 20 seconds", ("Pitch deck - Google Slides - Brave", "1 button 'Next'\n2 button 'Previous'"),
+     lambda c, r: used(c, "keep_doing", code="every(20)")),
+    ("score", "tell me when India loses a wicket", ("India v Australia live score - Cricbuzz - Brave", "1 link 'Scorecard'\n2 text 'IND 142/3'"),
+     lambda c, r: used(c, "keep_doing", code="say") or used(c, "keep_doing", code="done")),
+    ("sort tabs", "could you sort through my tabs in Brave", PAGE,
+     lambda c, r: sum(n == "browser_tabs" for n, _ in c) == 1 and not used(c, "browser_tabs", action="close")),
 ]
 
 

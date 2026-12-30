@@ -739,6 +739,13 @@ class Listener:
         if desktop.is_password_box():
             indicator.set_notice("That's a password box", "Dictation doesn't type into those.", bad=False)
             return
+        if not desktop.typing_lands():
+            # Nothing there takes text: a video, a page you are only reading.
+            # The words were meant for Jarvis then (2026-12-30: "slow down" said
+            # to Reels with this key was typed into the page and lost).
+            print("[voice] dictation with no text field in front: answering it instead")
+            self.converse(text, trigger="typed")
+            return
         # The space at the end lets you go on with the next sentence straight away.
         result = desktop.type_text(text + " ")
         print(f"[voice] dictated {len(text)} characters")  # the words themselves stay out of the log

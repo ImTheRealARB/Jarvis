@@ -108,6 +108,8 @@ def test_reels_and_youtube_confirmations():
     result = (f"Opened {REELS} in front. Scrolling every 10 seconds while a 'instagram' window "
               "is in front, for up to 30 minutes.")
     assert scroll.confirmation(result) == "Opened Reels. Scrolling every 10 seconds."
+    assert scroll.confirmation(f"Opened {REELS} in front. Scrolling. Started: next video when each one ends. It keeps "
+                               "running by itself for up to 30 minutes.") == "Opened Reels. Next one when each ends."
     # Opened, but the scrolling part didn't start: the model explains instead.
     assert scroll.confirmation(f"Opened {REELS} in front. Unknown key down.") is None
     assert _m("open reels", WEB).confirmation(f"Opened {REELS}; its Brave window ('Reels') is in front.") == "Opened Reels."

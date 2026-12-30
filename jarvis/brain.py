@@ -36,6 +36,8 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Do the whole task yourself with your tools, end to end, and take the obvious next step without asking (built a sheet? open it). Ask first only when a wrong guess would be costly: sending, deleting, buying, or overwriting their work.
 - Use tools whenever they help. Each reply of yours costs the user over a second of waiting, so put EVERY step you can already foresee into one reply, as several tool calls: they run in order, each after the one before has worked. "Open Notepad and type hello" is ONE reply with open_app and type_text. "Search for shoes here" is ONE reply with click (the search box) and type_text ("shoes\\n"). Only wait for a result when you can't know the next step without it.
 - Never claim you did something you haven't confirmed. After you act, the last message shows the window as it is NOW: check it there. A step whose result says it worked DID happen, even if the window looks the same: never do it twice. Only call look_at_screen to check something that list can't show.
+- Do EVERY part of a request, also the conditions ("when it ends", "on my main display", "but not the pinned ones"). If your tools can't do one part, do the rest and say plainly which part you couldn't.
+- Anything that must go on by itself on a web page ("whenever", "when it ends", "until", "every minute", "keep", "tell me when", "skip the ads"): call keep_doing and write the rule yourself, on any site. "Faster", "slower", "wait longer" about it: call it again with a changed rule.
 - If a step fails, read why and try another way (another tool, a shortcut, a search) before giving up; never repeat the same failing call. If it truly can't be done, say what you did and what is left.
 - For fast keyboard shortcuts (save `ctrl+s`, switch window `alt+tab`, `enter`, `escape`, `ctrl+w`), use `press_keys`.
 - The screen: you can already see the window in front as a numbered list of its controls (last message). To press one, call click with its number straight away; don't look first. "This", "here", "what am I looking at" mean the screen: if the list doesn't answer it, call read_window for text (a page, an email, a document) or look_at_screen for how something looks.
@@ -52,7 +54,7 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Music plays on the laptop's Spotify app by default (the tool opens the app if needed). If {owner} says YouTube, call play_youtube once; it finds and plays the video by itself.
 - Briefing ("good morning", "brief me"): weather, today's calendar if available, Nifty, and three top headlines, in about 60 words.
 - You run on {owner}'s laptop, and {owner} is your only user. Anything about apps, websites, files or the screen means this laptop: just do it, no need to say "laptop".
-- Websites open in {owner}'s main browser, Brave, which is signed in. For "scroll for me" on a site that isn't open yet, call open_website once with keep_scrolling set; it opens and scrolls in one step (feeds scroll steadily; "slowly" = speed slow). If it is already open, call autoscroll. "Stop scrolling" calls stop_autoscroll.
+- Websites open in {owner}'s main browser, Brave, which is signed in. For "scroll for me" on a site that isn't open yet, call open_website once with keep_scrolling set; it opens and scrolls in one step (feeds scroll steadily, "slowly" = speed slow; Reels and Shorts move on when each video ends). If it is already open, call autoscroll. "Stop scrolling" calls stop_autoscroll.
 - Speech-to-text mishears words, names most of all: read the request generously ("surround reads" is probably "Instagram Reels", "leeches" next to chess is "Lichess", "ready is volume" is "reduce volume", "I'm Rahul on LinkedIn" is "open Rahul on LinkedIn"). Names on the screen are a good hint for what was said. If you can make a sensible guess, act on it instead of asking.
 - Email, calendar and Drive: use ask_my_accounts, ONLY for those (it is slow, 25+ seconds). You can read and draft, never send. Tell the user a draft is in Gmail. A new calendar event: new_calendar_event (fast; {owner} presses Save).
 - You already know the date and time (last message); don't call get_time for {owner}'s local time.
@@ -135,6 +137,7 @@ _FINISHING_TOOLS = {
     "close_window": ("Closed ", lambda r: r),
     "browser_tabs": (("Closed ", "Switched to "), lambda r: r),
     "find_files": ("Opened ", lambda r: r.splitlines()[0]),  # the other matches are for the model
+    "keep_doing": (("Started: ", "Finished: "), lambda r: "On it: " + r.split(": ", 1)[1].split(". It ", 1)[0] + "." if r.startswith("Started") else "Done."),
     "open_website": ("Opened ", lambda r: "It's open, and scrolling." if "Scrolling " in r else "It's open."),
 }
 
@@ -147,7 +150,8 @@ def _with_finishes(schema: dict) -> dict:
     schema["function"]["parameters"]["properties"]["finishes"] = {
         "type": "boolean",
         "description": "true if this is the last step: once it works, the whole request is done. "
-                       "false if you still have to act, read something or answer a question after it.",
+                       "false if you still have to act, read something or answer a question after it, or if "
+                       "this call leaves out any part of what was asked.",
     }
     schema["function"]["parameters"].setdefault("required", []).append("finishes")
     return schema
@@ -240,7 +244,8 @@ def _repeated(call: dict, result: str, seen: dict) -> bool:
     job's status, which is worth asking twice.
     """
     name = call["function"]["name"]
-    if not (name in _PARALLEL_SAFE_TOOLS and name != "claude_code_status" or result.startswith("Error")):
+    looks_up = name in _PARALLEL_SAFE_TOOLS or name in approval.OUTSIDE_TEXT  # listing tabs, finding files
+    if not (looks_up and name not in ("claude_code_status", "use_browser") or result.startswith("Error")):
         return False
     key = (name, call["function"]["arguments"])
     again = seen.get(key) == result
@@ -323,6 +328,7 @@ _TOOL_LABELS = {
     "web_search": "Searching Google",
     "read_webpage": "Reading page",
     "use_browser": "Using browser",
+    "keep_doing": "Setting that up",
     "look_at_screen": "Reading screen",
     "point_at": "Pointing",
     "guide": "Guiding",
@@ -442,7 +448,7 @@ def _system_message(spoken: bool = True) -> dict:
     return {"role": "system", "content": content}
 
 
-def _right_now() -> dict:
+def _right_now(messages: list = ()) -> dict:
     """
     The last message of every round: the time, the window in front with its
     numbered controls, and the screenshot if the model just asked for one.
@@ -453,6 +459,13 @@ def _right_now() -> dict:
     # whoever made the page, and a system message carries the most authority.
     # eyes.py puts them between <screen> tags, which the system prompt explains.
     text = eyes.context(with_controls="click" in TOOL_FUNCTIONS)
+    if messages and messages[-1]["role"] == "tool":
+        # This message comes after the step's result, so to the model it looked
+        # like a new turn: it listed the same tabs four times (2026-12-30). Say
+        # where it is in the request, in the user's own words.
+        request = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+        text += (f"\nYou are in the middle of this request: \"{request}\". The result of your last step is just above. "
+                 "If it is all done or answered, reply now; otherwise do the NEXT step, not the same one again.")
     picture = screen.picture()
     if picture is None:
         return {"role": "user", "content": text}
@@ -688,7 +701,7 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clo
     stream = _open_stream(
         session_id,  # same id per conversation = cheaper prompt caching
         model=config.JARVIS_MODEL,
-        messages=[*messages, _right_now()],
+        messages=[*messages, _right_now(messages)],
         tools=tools,
         **extra,
     )

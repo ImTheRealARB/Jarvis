@@ -126,6 +126,7 @@ def test_scrolling_settles_for_the_browser_when_the_title_never_names_the_site(m
     now, presses = [0.0], []
     monkeypatch.setattr(desktop, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setattr(desktop, "_front_window_title", lambda: "Home - Brave")
+    monkeypatch.setattr(desktop, "_front_address", lambda: "")
     monkeypatch.setattr(desktop, "_press", lambda key: presses.append(now[0]))
 
     def wait(seconds):
