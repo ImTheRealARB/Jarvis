@@ -3,7 +3,7 @@ pictures.py: the small drawings on an answer card (hud.py): the weather, and
 the line that shows a trend.
 
 Drawn here from circles and lines instead of using an icon font, because
-Windows' own icon font has no weather, and emoji look like stickers on glass.
+Windows' own icon font has no weather, and emoji look like stickers.
 Each picture is drawn four times too large and shrunk, which smooths its edges,
 and kept: the same card is shown for many frames.
 """

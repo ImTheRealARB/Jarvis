@@ -230,8 +230,8 @@ class Api:
         return _task_state()
 
     def reset_pill(self) -> None:
-        """Forget where the overlay was dragged to (data/orb.json)."""
-        (DATA / "orb.json").unlink(missing_ok=True)
+        """Forget where the overlay was dragged to (data/notch.json)."""
+        (DATA / "notch.json").unlink(missing_ok=True)
 
     def open_log(self) -> None:
         os.startfile(DATA / "jarvis.log")

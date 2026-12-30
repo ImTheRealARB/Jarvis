@@ -4,13 +4,14 @@ chip and the app mark ("one quiet object" design, 2026-12-30; it replaced the
 cyan "Reactor" instrument look).
 
 The rules behind every colour here:
-- Surfaces are dark glass over whatever is behind them (voice/glass.py), or a
-  near-black with NO tint (INK) where there is no glass. On top, only white at
-  different strengths.
+- The overlay is a notch: plain black, as if it were part of the screen's
+  edge. Other surfaces are a near-black with NO tint (INK). On top, only white
+  at different strengths.
 - ONE accent (ACCENT), and only for state that matters: something is ready to
   send, selected, pointed at, or the safe next step. Never decoration.
-- RIM_LIGHT is that accent split by the glass edge. It too means something:
-  Jarvis hears you, works, or speaks. An answer that is finished is not lit.
+- The colour lives in the orb (the ORB pairs: its dim and its bright lights),
+  and it means something: your voice is cyan, work is violet, Jarvis's own
+  voice and a still orb are the accent.
 - RED is for errors (and falling prices). GREY for stopped or off.
 - Your voice is soft white (YOU); Jarvis's own voice is the accent.
 
@@ -35,15 +36,19 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 INK = (18, 18, 19)          # #121213: every Jarvis surface
 TEXT = (245, 245, 247)      # #F5F5F7: titles and anything you read
 MUTED = (152, 152, 158)     # #98989E: secondary text (timer, finished steps, your question)
-MUTED_ON_GLASS = (190, 190, 198)  # #BEBEC6: the same on glass, which can be lighter than ink (keeps 4.5:1)
 YOU = (235, 235, 240)       # #EBEBF0: your voice and what you type
 ACCENT = (112, 160, 255)    # #70A0FF: the one accent, a soft periwinkle blue
 ACCENT_DIM = (62, 82, 136)  # #3E5288: the accent behind selected text
 RED = (255, 105, 97)        # #FF6961: errors, and a price that fell
 GREEN = (88, 214, 141)      # #58D68D: a price that rose
 GREY = (118, 118, 126)      # #76767E: stopped / off
-# The light on the capsule's rim while Jarvis listens, works or speaks: the
-# accent and the colours next to it, as a glass edge splits white light.
+# The orb: (its dim lights, its bright lights). The brightest always turn white.
+ORB = ((58, 86, 224), ACCENT)
+ORB_VOICE = ((38, 92, 232), (112, 214, 255))
+ORB_WORK = ((94, 66, 232), (150, 150, 255))
+ORB_WRONG = ((178, 34, 46), RED)
+ORB_OFF = ((84, 84, 92), (150, 150, 158))
+# The colours round the ring of the app mark: the accent and its neighbours.
 RIM_LIGHT = ((112, 160, 255), (140, 220, 255), (112, 160, 255), (164, 140, 255), (255, 158, 196), (164, 140, 255))
 
 
@@ -89,8 +94,7 @@ def chip(draw: ImageDraw.ImageDraw, box: tuple[float, float, float, float], k: f
 
 # --- the Jarvis mark (the app icon) ----------------------------------------
 # A ring of light: a fine tail that swells into a round head as it runs
-# clockwise. It is the light on the capsule's rim (hud.py), caught for a
-# moment, and while Jarvis works the mark itself turns. One shape with no
+# clockwise: a light going round, caught for a moment. One shape with no
 # letters or inner detail, so it still reads at 16 px.
 #
 # Everything is a fraction of the icon's width. The outer edge is a true circle

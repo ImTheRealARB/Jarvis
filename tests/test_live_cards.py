@@ -1,4 +1,4 @@
-"""The running timer on the capsule, the cards tools show, and the display's small sums."""
+"""The running timer on the notch, the cards tools show, and the display's small sums."""
 
 import datetime
 
@@ -23,7 +23,7 @@ def timers(tmp_path, monkeypatch, cards):
     return cards
 
 
-def test_the_next_timer_is_the_one_on_the_capsule(timers):
+def test_the_next_timer_is_the_one_on_the_notch(timers):
     assert reminders.live() is None and reminders.time_left() == "No timer is running."
     reminders.set_timer(600, "Pasta")
     reminders.set_timer(90)
@@ -52,9 +52,9 @@ def test_clock_face(seconds, face):
 
 
 def test_a_throw_glides_on_in_its_direction():
-    x, y = indicator.thrown_to(100, 100, 2000, -1000)
-    assert 250 < x < 350 and 0 < y < 60
-    assert indicator.thrown_to(5, 5, 0, 0) == (5, 5)
+    assert 250 < indicator.thrown_to(100, 2000) < 350
+    assert -100 < indicator.thrown_to(100, -1000) < 100
+    assert indicator.thrown_to(5, 0) == 5
 
 
 def test_a_card_belongs_to_one_request():

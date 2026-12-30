@@ -651,7 +651,7 @@ function appRows() {
   return [
     data.task && rowOf("Start Jarvis when you log in", "", [switchControl(data.task !== "Disabled", (on, box) =>
       attempt(async () => { data.task = await api().set_run_at_login(on); }, () => { box.checked = !on; }), "Start Jarvis when you log in")]),
-    rowOf("Position on screen", "Drag the overlay anywhere. This puts it back at the top.",
+    rowOf("Position on screen", "Drag the notch along the top edge. This puts it back in the middle.",
       [button("Reset", () => api().reset_pill(), "It moves back when Jarvis restarts.")]),
     rowOf("Files", "What Jarvis heard and did, your reminders and notes.",
       [button("Open log", () => api().open_log()), button("Open folder", () => api().open_data())]),
@@ -777,7 +777,7 @@ function drawStatus() {
   if (talk) ways.push(["Hold ", key(talk), " to talk"]);
   if (type) ways.push([ways.length ? "tap " : "Tap ", key(type), " to type"]);
   if (value(setting("JARVIS_WAKE_WORD")) === "true") ways.push([ways.length ? "or say “Jarvis”" : "Say “Jarvis”"]);
-  if (!ways.length) ways.push(["Click the small capsule at the top of your screen"]);
+  if (!ways.length) ways.push(["Click the small black notch at the top of your screen"]);
   $("how").replaceChildren(...ways.flatMap((w, i) => i ? [", ", ...w] : w), ".");
 }
 let expectBy = 0;     // after a restart: Jarvis should have shown up by this time
@@ -860,10 +860,10 @@ function firstRun() {
   const [talk, type] = keysNow();
   const wake = value(setting("JARVIS_WAKE_WORD")) === "true";
   const spoken = text => talk ? ["Hold ", key(talk), ` and say “${text}”`]
-    : wake ? [`Say “Jarvis, ${text[0].toLowerCase()}${text.slice(1)}”`] : [`Click the capsule and say “${text}”`];
+    : wake ? [`Say “Jarvis, ${text[0].toLowerCase()}${text.slice(1)}”`] : [`Click the notch and say “${text}”`];
   const tries = [
     ["\uE916", "Set a timer for 5 minutes", spoken("Set a timer for 5 minutes")],
-    ["\uE765", "Open notepad", type ? ["Tap ", key(type), " and type “Open notepad”"] : ["Hover the capsule and type “Open notepad”"]],
+    ["\uE765", "Open notepad", type ? ["Tap ", key(type), " and type “Open notepad”"] : ["Hover the notch and type “Open notepad”"]],
     ["\uE823", "What time is it", spoken("What time is it")],
   ];
   return block("Three things to try", null, el("div", { className: "card" }, ...tries.map(([glyph, phrase, how]) => {

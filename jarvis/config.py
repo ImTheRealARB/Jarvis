@@ -239,8 +239,6 @@ WHISPER_DEVICE = os.getenv("JARVIS_WHISPER_DEVICE", "cuda")
 # up by mistake, lower it if it misses you.
 # Show the on-screen badge + waveform while Jarvis is active.
 INDICATOR = os.getenv("JARVIS_INDICATOR", "true").strip().lower() == "true"
-# The capsule as dark glass that shows what is behind it (voice/glass.py). Off = solid.
-GLASS = os.getenv("JARVIS_GLASS", "true").strip().lower() == "true"
 # Keep your requests and the replies on this laptop, for the History page and
 # the command bar (history.py).
 HISTORY = os.getenv("JARVIS_HISTORY", "true").strip().lower() == "true"
@@ -275,10 +273,10 @@ FOLLOW_UP_SECONDS = _number("JARVIS_FOLLOW_UP_SECONDS", os.getenv("JARVIS_FOLLOW
 # call; claude-haiku-5-5 7/8, 0.72 s, 0.000058.
 DECIDER = os.getenv("JARVIS_DECIDER", "true").strip().lower() == "true"
 DECIDER_MODEL = os.getenv("JARVIS_DECIDER_MODEL", "muse-ember-1.1")
-# The small capsule at the top of the screen while Jarvis is idle: hover it for
+# The small notch at the top of the screen while Jarvis is idle: hover it for
 # talk / type / Settings, click it to talk. Off = only the hotkey and tray.
 PILL = os.getenv("JARVIS_PILL", "true").strip().lower() == "true"
-# Speak replies out loud (Kokoro voice) or show them as text under the capsule,
+# Speak replies out loud (Kokoro voice) or show them as text under the notch,
 # like OpenAI's Skydive. Off (the default since 2026-12-16): replies are text,
 # Jarvis makes no sound (no voice, no chimes), and the voice model is not
 # loaded. On: it loads in the background after "ready", so it never slows

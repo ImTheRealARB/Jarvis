@@ -1,21 +1,21 @@
 """
-indicator.py: Jarvis's on-screen display: one capsule of dark glass at the top
-centre of the screen that changes shape to fit what it says.
+indicator.py: Jarvis's on-screen display: a black notch in the top edge of the
+screen that grows downwards to fit what it says.
 
 This file is the WINDOW and the messages other threads send it. How it looks
 is in hud.py, which draws pictures and knows nothing about windows.
 
 What you can do with it:
-- Hover the small capsule: Talk, Type and Settings, each showing the key that
-  does the same. Click the glyph (or the small capsule) to talk, or to stop
+- Hover the sliver: Talk, Type and Settings, each showing the key that
+  does the same. Click the orb (or the sliver) to talk, or to stop
   Jarvis while it is busy.
 - Type: the command bar finds apps, routines, commands and earlier requests
   while you type, and answers sums and conversions on the spot (suggest.py).
   Up and Down choose, Enter does it, Tab completes it.
-- While a timer runs, the small capsule shows the time left.
-- Drag or throw it anywhere; the place is saved in data/orb.json (Settings >
-  "Position on screen" resets it). In the lower half of the screen it opens
-  upwards, and it never runs off the edge.
+- While a timer runs, the sliver shows the time left.
+- Drag or throw it sideways, also onto another screen: it slides along the top
+  edge and never leaves it. The place is saved in data/notch.json (Settings >
+  "Position on screen" resets it).
 - A reply stays long enough to read, and longer while the mouse is on it. The
   ring round its button shows the time left. Scroll a long one with the wheel,
   copy it with the button, or click it away.
@@ -44,7 +44,7 @@ import numpy as np
 
 from jarvis import glance, stop
 from jarvis.glance import Glance
-from jarvis.voice import glass, hud
+from jarvis.voice import hud
 from jarvis.voice.glitches import GlitchLog
 from jarvis.voice.hud import Card, Look, Notice, Snapshot, layout_card  # noqa: F401 (used by others through here)
 
@@ -188,7 +188,7 @@ def set_deadline(seconds: float | None) -> None:
 
 
 def set_boot(progress: float | None) -> None:
-    """How far Jarvis's start-up is, 0..1 (a line fills in the small capsule); None = ready."""
+    """How far Jarvis's start-up is, 0..1 (a line fills in the sliver); None = ready."""
     global _boot
     _boot = progress
 
@@ -512,55 +512,54 @@ class _LayeredSurface:
             raise ctypes.WinError(ctypes.get_last_error())
 
 
-# --- where the capsule sits -----------------------------------------------------------------
-_ORB_POS = Path(__file__).resolve().parents[2] / "data" / "orb.json"
-_REST_Y = 32  # the middle of the first row, this far below the top of the screen (logical px)
+# --- where the notch sits -------------------------------------------------------------------
+_PLACE = Path(__file__).resolve().parents[2] / "data" / "notch.json"
 
 
-def _load_orb_pos() -> tuple[int, int] | None:
-    """The capsule's saved screen position (the middle of its first row), or None if it was never moved."""
+def _load_place() -> tuple[int, int] | None:
+    """The notch's saved place (the middle of its top edge, in screen pixels), or None if it was never moved."""
     try:
-        data = json.loads(_ORB_POS.read_text(encoding="utf-8"))
+        data = json.loads(_PLACE.read_text(encoding="utf-8"))
         return int(data["x"]), int(data["y"])
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError) as e:
         # A damaged or locked file must not kill the overlay thread: the position is only a convenience.
-        print(f"[hud] ignoring damaged {_ORB_POS.name} ({e}); using the default position")
+        print(f"[hud] ignoring damaged {_PLACE.name} ({e}); using the default position")
         return None
 
 
-def _save_orb_pos(x: int, y: int) -> None:
+def _save_place(x: int, y: int) -> None:
     try:
-        _ORB_POS.write_text(json.dumps({"x": x, "y": y}), encoding="utf-8")
+        _PLACE.write_text(json.dumps({"x": x, "y": y}), encoding="utf-8")
     except OSError as e:  # e.g. a sync program holds the file: it still moves, it just isn't remembered
         print(f"[hud] couldn't save the overlay's position: {e}")
 
 
-def keep_on_screen(x: float, y: float, area: tuple[int, int, int, int], k: float) -> tuple[int, int]:
-    """The nearest point to (x, y) where the small capsule, and one row of the open one, are inside this work area."""
-    across, down = (hud.REST_W / 2 + 6) * k, hud.ROW / 2 * k
-    left, top, right, bottom = area
-    return (int(min(max(x, left + across), right - across)), int(min(max(y, top + down), bottom - down)))
+def on_top_edge(x: float, area: tuple[int, int, int, int], k: float) -> tuple[int, int]:
+    """The point on this work area's top edge nearest to x where the whole sliver fits."""
+    across = (hud.REST_W / 2 + hud.FLARE) * k
+    left, top, right, _ = area
+    return int(min(max(x, left + across), right - across)), top
 
 
 def sideways(x: float, shape: hud.Shape, area: tuple[int, int, int, int], k: float) -> float:
-    """How far (px) an open capsule must slide so it stays inside the work area."""
+    """How far (px) an open notch must slide so it stays inside the work area."""
     left, _, right, _ = area
-    if (over := x + shape.right * k - (right - 10)) > 0:
+    if (over := x + (shape.right + hud.FLARE) * k - right) > 0:
         return -over
-    if (over := (left + 10) - (x + shape.left * k)) > 0:
+    if (over := left - (x + (shape.left - hud.FLARE) * k)) > 0:
         return over
     return 0.0
 
 
-def thrown_to(x: float, y: float, vx: float, vy: float) -> tuple[float, float]:
+def thrown_to(x: float, speed: float) -> float:
     """
     Where something let go at this speed (px a second) comes to rest: Apple's
     scrolling formula, with a quick slow-down. A small flick carries it far.
     """
     keeps = 0.99  # the part of the speed that is left after each millisecond
-    return x + vx / 1000 * keeps / (1 - keeps), y + vy / 1000 * keeps / (1 - keeps)
+    return x + speed / 1000 * keeps / (1 - keeps)
 
 
 def clock_face(seconds: float) -> str:
@@ -570,7 +569,7 @@ def clock_face(seconds: float) -> str:
 
 
 # --- the window ------------------------------------------------------------------------
-def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), see_through: bool = True) -> None:
+def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) -> None:
     import tkinter as tk
 
     try:
@@ -585,31 +584,28 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
     root.attributes("-topmost", True)
     root.attributes("-alpha", 0.0)  # invisible until the first frame is drawn
 
-    # --- where the capsule is ---------------------------------------------------------
-    def default_centre() -> tuple[int, int]:
+    # --- where the notch is -----------------------------------------------------------
+    def default_place() -> tuple[int, int]:
         """Top centre of the screen you're working on: where the eye goes for status."""
         left, top, right, _ = _active_work_area()
-        return left + (right - left) // 2, int(top + _REST_Y * k)
+        return left + (right - left) // 2, top
 
-    saved = _load_orb_pos()
-    place: dict = {"at": saved or default_centre(), "custom": saved is not None, "area": None, "up": False}
+    saved = _load_place()
+    place: dict = {"at": saved or default_place(), "custom": saved is not None, "area": None}
 
     def settle() -> None:
         """
-        Find the monitor the capsule is on and keep it fully visible there. A
+        Find the monitor the notch is on and keep it on that one's top edge. A
         place saved on a screen that is unplugged now lands on the nearest one.
         The saved file is left alone, so it goes back when that screen does.
         """
         place["area"] = area = _work_area_at(*place["at"])
-        place["at"] = keep_on_screen(*place["at"], area, k)
-        # In the lower part of the screen it opens upwards.
-        place["up"] = place["at"][1] > area[1] + (area[3] - area[1]) * 0.6
+        place["at"] = on_top_edge(place["at"][0], area, k)
 
     settle()
 
-    def window_xy(slide: float = 0.0, up: bool = False) -> tuple[int, int]:
-        cy = hud.CH - hud.CY if up else hud.CY
-        return int(place["at"][0] - hud.CX * k + slide), int(place["at"][1] - cy * k)
+    def window_xy(slide: float = 0.0) -> tuple[int, int]:
+        return int(place["at"][0] - hud.CX * k + slide), place["at"][1]
 
     wx, wy = window_xy()
     root.geometry(f"{renderer.w}x{renderer.h}+{wx}+{wy}")
@@ -624,13 +620,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
     # simple way ("-alpha" above). Switching the layered style off and on resets that.
     _u32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle & ~WS_EX_LAYERED)
     _u32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exstyle | WS_EX_LAYERED)
-    hidden = _u32.SetWindowDisplayAffinity(hwnd, 0x00000011)  # WDA_EXCLUDEFROMCAPTURE
-    # The glass shows a capture of what is behind this window. If Windows would
-    # not hide the window from captures (it can refuse over remote desktop), the
-    # capsule would see itself, like two facing mirrors: then it stays solid.
-    if see_through and not hidden:
-        print("[hud] Windows won't hide the display from captures here, so the capsule is solid, not glass")
-    backdrop = glass.Backdrop(renderer.w, renderer.h, k) if see_through and hidden else None
+    _u32.SetWindowDisplayAffinity(hwnd, 0x00000011)  # WDA_EXCLUDEFROMCAPTURE
     surface = _LayeredSurface(hwnd, renderer.w, renderer.h)
     blank = np.zeros((renderer.h, renderer.w, 4), np.uint8)
     surface.show(blank, wx, wy)
@@ -760,7 +750,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
 
     # --- motion ---------------------------------------------------------------------
     # About a third of a second. Width, height and the glyph use the same
-    # spring, so the capsule changes shape as ONE object (its corner radius
+    # spring, so the notch changes shape as ONE object (its corner radius
     # follows from its height). Opening and closing overshoot a hair, which
     # makes it feel like a thing with weight; from one card to the next it does
     # not, because words that bounce are hard to read. With Windows' animation effects
@@ -775,24 +765,23 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
     left, right = spring(hud.CLOSED.left, 0.34), spring(hud.CLOSED.right, 0.34)
     height = spring(hud.CLOSED.height, 0.34)
     appear = Spring(0.0, 0.26 if moving else 0.12)
-    presence = spring(1.0 if show_idle_orb else 0.0, 0.25)  # the small capsule is there from the first frame
+    presence = spring(1.0 if show_idle_orb else 0.0, 0.25)  # the sliver is there from the first frame
     slide, scroll = spring(0, 0.34), spring(0, 0.25)
-    glassy = Spring(0.0, 0.30 if moving else 0)  # ink turns into glass as the first picture of the page arrives
     bar = spring(0.0, 0.32)      # a level (volume, brightness) glides to its new value
     reveal = spring(0.0, 0.55)   # how many letters of the reply are in: new words fade in, line by line
     shape_springs = (lead, left, right, height)
-    springs = (*shape_springs, appear, presence, slide, scroll, glassy, bar, reveal)
-    fly: list[Spring] = []       # x and y while the capsule glides on after you threw it
+    springs = (*shape_springs, appear, presence, slide, scroll, bar, reveal)
+    fly: list[Spring] = []       # its x while the notch glides on after you threw it
     meter, auto = hud.Meter(), _AutoLevel()
     tone = hud.TONES["idle"].copy()
     card_now: Card | None = None
     card_old: Card | None = None
     fade = 1.0
     hover: str | None = None
-    press: dict = {"element": None, "x": 0, "y": 0, "dragging": False, "grab": (0, 0), "trail": []}
-    look_state: dict = {"look": None, "left_at": 0.0, "copied_at": 0.0, "widest": 0.0, "up": False,
+    press: dict = {"element": None, "x": 0, "y": 0, "dragging": False, "grab": 0, "trail": []}
+    look_state: dict = {"look": None, "left_at": 0.0, "copied_at": 0.0, "widest": 0.0,
                         "checked": 0.0, "cursor": "", "stale": True, "at": None,
-                        "said": "", "glass": False}
+                        "said": ""}
     last = time.monotonic()
     fast = False              # 1 ms timer resolution on (only while animating)
     winmm = ctypes.windll.winmm
@@ -821,11 +810,13 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
             moved = math.hypot(event.x_root - press["x"], event.y_root - press["y"])
             if press["element"] in ("orb", "pill") and (press["dragging"] or moved > 4):
                 press["dragging"] = True
-                place["at"] = (event.x_root - press["grab"][0], event.y_root - press["grab"][1])
+                # It follows the mouse sideways, on the top edge of the screen the mouse is on.
+                place["area"] = _work_area_at(event.x_root, event.y_root)
+                place["at"] = on_top_edge(event.x_root - press["grab"], place["area"], k)
                 place["custom"] = True
                 # Where the mouse was in the last tenth of a second: its speed when you let go.
                 now = time.monotonic()
-                press["trail"] = [p for p in press["trail"] if now - p[0] < 0.1] + [(now, *place["at"])]
+                press["trail"] = [p for p in press["trail"] if now - p[0] < 0.1] + [(now, place["at"][0])]
             return
         hover = element(event)
         if hover and hover.startswith("pick"):
@@ -841,28 +832,23 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
         hover = element(event)  # the highlight answers on the way down, not on release
         fly.clear()  # caught in flight: it stops in your hand
         press.update(element=hover, x=event.x_root, y=event.y_root, dragging=False,
-                     trail=[], grab=(event.x_root - place["at"][0], event.y_root - place["at"][1]))
+                     trail=[], grab=event.x_root - place["at"][0])
 
     def throw() -> None:
         """
-        You let go: it glides on at the speed your hand had and comes to rest
-        inside the screen. Near the middle of the screen it lands exactly on it.
+        You let go: it glides on along the edge at the speed your hand had.
+        Near the middle of the screen it lands exactly on it.
         """
-        x, y = place["at"]
-        trail = press["trail"]
-        vx = vy = 0.0
+        x = place["at"][0]
+        trail, speed = press["trail"], 0.0
         if len(trail) > 1 and time.monotonic() - trail[-1][0] < 0.05 and (took := trail[-1][0] - trail[0][0]) > 0.005:
-            vx, vy = (trail[-1][1] - trail[0][1]) / took, (trail[-1][2] - trail[0][2]) / took
-        to = thrown_to(x, y, vx, vy) if moving else (x, y)
-        area = _work_area_at(*to)
-        tx, ty = keep_on_screen(*to, area, k)
+            speed = (trail[-1][1] - trail[0][1]) / took
+        area = place["area"]
+        to, _ = on_top_edge(thrown_to(x, speed) if moving else x, area, k)
         middle = (area[0] + area[2]) // 2
-        if abs(tx - middle) < 30 * k:
-            tx = middle
-        for value, target, speed in ((x, tx, vx), (y, ty, vy)):
-            s = Spring(value, 0.38 if moving else 0, 0.8)  # a little overshoot, because the throw had momentum
-            s.target, s.velocity = target, speed
-            fly.append(s)
+        s = Spring(x, 0.38 if moving else 0, 0.8)  # a little overshoot, because the throw had momentum
+        s.target, s.velocity = middle if abs(to - middle) < 30 * k else to, speed
+        fly.append(s)
 
     def on_release(event) -> None:
         pressed, dragged = press["element"], press["dragging"]
@@ -898,7 +884,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
             clear_notice()
             say(_retry_text)
         elif pressed == "log":
-            run_apart(os.startfile, _ORB_POS.with_name("jarvis.log"))
+            run_apart(os.startfile, _PLACE.with_name("jarvis.log"))
         elif pressed == "settings":
             clear_notice()
             open_settings()
@@ -963,7 +949,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
         now = time.monotonic()
         dt, last = min(now - last, 0.1), now
         snap = _snapshot()
-        busy = snap.state != "idle" and show_hud  # JARVIS_INDICATOR=false: the small capsule only
+        busy = snap.state != "idle" and show_hud  # JARVIS_INDICATOR=false: the sliver only
         if _typing_requested.is_set():
             _typing_requested.clear()
             if not busy and not typing["open"]:
@@ -971,7 +957,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
         if busy and not was_busy:
             close_typing()  # a voice request started: typing gives way
             if not place["custom"]:
-                place["at"] = default_centre()  # follow you to the monitor you're on
+                place["at"] = default_place()  # follow you to the monitor you're on
             settle()
             _u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010)  # back on top
         elif now - look_state["checked"] > 3 and not press["dragging"] and not fly:
@@ -982,11 +968,11 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
             _hold(dt)  # you are reading: time stands still
 
         if fly:  # thrown: gliding to where it will rest
-            place["at"] = (round(fly[0].step(dt)), round(fly[1].step(dt)))
-            if all(s.settled(0.5) for s in fly):
+            place["at"] = (round(fly[0].step(dt)), place["at"][1])
+            if fly[0].settled(0.5):
                 fly.clear()
                 settle()
-                _save_orb_pos(*place["at"])
+                _save_place(*place["at"])
 
         # What to show.
         card = choose_card(snap, now, busy)
@@ -994,7 +980,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
         if not busy and card is not None and card.kind == "status":
             mode = "error" if (snap.notice and snap.notice.bad and now < snap.notice_until) else "replying"
         elif not busy and _is_paused and _is_paused():
-            mode = "stopped"  # listening is paused: two grey bars on the small capsule
+            mode = "stopped"  # listening is paused: two grey bars on the sliver
         if card is not None and card.kind == "live":
             mode, meter.part = "live", card.part
         if (card.fade_key() if card else None) != (card_now.fade_key() if card_now else None):
@@ -1019,12 +1005,10 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
             reveal.target = len(words) + 26.0
         look_state["said"] = words or look_state["said"]
         if card is not None:
-            if card_now is None:
-                look_state["up"] = place["up"]  # decided as it opens, so it never flips over while open
             card_now = card
         fade = min(1.0, fade + dt / 0.16)
 
-        # The capsule only gets wider during one request: shrinking and growing
+        # The notch only gets wider during one request: shrinking and growing
         # with every new step would make the words jump about.
         fresh = mode != was_mode and mode in ("listening", "error", "stopped")
         if card is None or card.kind != "status" or fresh:
@@ -1038,30 +1022,14 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
         appear.target = 1.0 if card is not None else 0.0
         presence.target = 1.0 if (card is not None or show_idle_orb or _boot is not None) else 0.0
 
-        # The glass: ask for pictures of the page only while a card is open.
-        x, y = window_xy(slide.value, look_state["up"])
-        pane = None
-        if backdrop is not None:
-            open_card = card is not None and card.kind != "live"
-            if open_card and not look_state["glass"]:
-                look_state["glass"] = glass.allowed()  # asked each time it opens, so the Windows switch works at once
-            if open_card and look_state["glass"]:
-                backdrop.look(x, y)
-                pane = backdrop.pane
-                glassy.target = 1.0 if pane is not None else 0.0
-            else:
-                glassy.target = 0.0
-                pane = backdrop.pane if glassy.value > 0.02 else None
-                if pane is None and look_state["glass"]:
-                    backdrop.rest()
-                    look_state["glass"] = False
+        x, y = window_xy(slide.value)
         level_card = card if card is not None and hud.is_level(card) else None
         if level_card is not None:
             if card_old is None and appear.value < 0.05:
                 bar.jump(level_card.glance.level)
             bar.target = level_card.glance.level
 
-        # Loudness moves the bars: your voice while listening, Jarvis's while speaking.
+        # Loudness moves the orb: your voice while listening, Jarvis's while speaking.
         if snap.state == "listening":
             level = auto.step(20 * math.log10(max(mic_rms, 1e-6)), dt)
         elif snap.state == "speaking":
@@ -1079,7 +1047,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
                     presence=min(1.0, max(0.0, presence.value)), appear=min(1.0, max(0.0, appear.value)),
                     card=card_now if appear.value > 0.01 else None, old_card=card_old if fade < 1.0 else None,
                     fade=fade, hover=hover, pressed=pressed, caret_on=(now % 1.06) < 0.62, scroll=scroll.value,
-                    up=look_state["up"], tone=tone, pane=pane, glassy=min(1.0, max(0.0, glassy.value)), at=(x, y),
+                    tone=tone,
                     reveal=reveal.value if words and reveal.value < len(words) + 24 else math.inf,
                     level=min(1.0, max(0.0, bar.value)) if hud.is_level(card_now) else None)
         if appear.value <= 0.01 and appear.target == 0:
@@ -1089,8 +1057,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
             look_state["cursor"] = cursor
             root.configure(cursor=cursor)
 
-        # Two speeds. The shape in motion gets 60 frames a second; when only
-        # the glyph moves (bars, the working arc) 30 look the same and cost half.
+        # 60 frames a second while anything moves. One with only the orb in it costs half a millisecond.
         morphing = bool(fly) or not all(s.settled() for s in springs) or fade < 1.0 or np.abs(target - tone).max() > 0.004
         animating = busy or morphing
         set_fast(animating)
@@ -1112,7 +1079,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
         if animating:
             # Aim at fixed moments apart instead of waiting that long after
             # each frame: the small delays of the timer then don't add up.
-            next_at = max(next_at + 1 / (60 if morphing else 30), now)
+            next_at = max(next_at + 1 / 60, now)
             return max(1, round((next_at - time.monotonic()) * 1000))
         # At rest nothing moves, so nothing is drawn: just look for news. A
         # little more often while a card is out, so it answers the mouse and
@@ -1142,11 +1109,10 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", ""), 
     root.mainloop()
 
 
-def start(show_hud: bool = True, show_pill: bool = True, keys: tuple[str, str] = ("", ""), see_through: bool = True) -> None:
+def start(show_hud: bool = True, show_pill: bool = True, keys: tuple[str, str] = ("", "")) -> None:
     """
     Open the overlay window in its own background thread.
-    show_pill: the small capsule while idle. keys: the talk and type keys' names, shown on the buttons.
-    see_through: glass (JARVIS_GLASS) or solid.
+    show_pill: the sliver while idle. keys: the talk and type keys' names, shown on the buttons.
     """
     glance.set_sink(set_glance)
-    threading.Thread(target=_run, args=(show_hud, show_pill, keys, see_through), daemon=True, name="indicator").start()
+    threading.Thread(target=_run, args=(show_hud, show_pill, keys), daemon=True, name="indicator").start()

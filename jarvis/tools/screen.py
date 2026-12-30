@@ -12,7 +12,7 @@ words, which the brain then read: one extra model call (2-3 s) for every look,
 and the brain only knew what that description happened to mention.
 
 Screenshots are taken only when the model asks or when you press the
-hotkey / click the capsule (never on a timer), and they are not saved to disk.
+hotkey / click the notch (never on a timer), and they are not saved to disk.
 
 The screenshot at the press: when you start talking, capture_at_press()
 grabs the screen (about 50 ms) and keeps it in memory. That is the screen
@@ -126,7 +126,7 @@ def capture_at_press() -> None:
     box = front_monitor_box()
     origin = _desktop_origin()
     # Hidden now, not when it is sent: by then the windows may have moved.
-    # grab.desktop, not ImageGrab: this runs while the capsule opens and a typed
+    # grab.desktop, not ImageGrab: this runs while the notch opens and a typed
     # request is on its way, and ImageGrab would hold both up.
     image = privacy.hide(grab.desktop(), origin)
     with _press_lock:

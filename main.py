@@ -1,7 +1,7 @@
 """
 main.py: starts everything. This is what runs at login.
 
-  python main.py            voice (hotkey, capsule, optional wake word) + reminders clock
+  python main.py            voice (hotkey, notch, optional wake word) + reminders clock
   python main.py --server   also the web API (server.py) on 127.0.0.1:8000
   python main.py --no-voice reminders (+ server) only, no microphone
 
@@ -192,14 +192,13 @@ if not args.no_voice:
 
     if config.INDICATOR or config.PILL:
         # The display opens first, so you see at once that Jarvis is starting:
-        # the capsule's six arcs light up one by one (set_boot below) until it is
+        # a short line fills in the notch (set_boot below) until it is
         # ready. Before, nothing showed for the whole start.
         from jarvis.voice import hotkey, indicator  # noqa: E402
 
         indicator.set_boot(0.2)
         indicator.start(show_hud=config.INDICATOR, show_pill=config.PILL,
-                        keys=(hotkey.key_label(config.HOTKEY), hotkey.key_label(config.TYPE_HOTKEY)),
-                        see_through=config.GLASS)
+                        keys=(hotkey.key_label(config.HOTKEY), hotkey.key_label(config.TYPE_HOTKEY)))
 
 from jarvis import brain, tray  # noqa: E402  (brain loads tools; prints which are on)
 from jarvis.tools import reminders  # noqa: E402
@@ -303,7 +302,7 @@ else:
                           resume=lambda: listener_mod.set_paused(False), live=reminders.live, suggest=suggest.find)
     indicator.set_boot(0.85)
     listener = Listener()
-    # The capsule (or its mic) and a left-click on the tray icon: talk, or stop if busy.
+    # The notch (or its mic) and a left-click on the tray icon: talk, or stop if busy.
     indicator.set_talk_handler(listener.request_talk)
     indicator.set_type_handler(listener.request_typed)  # Enter in the typing box, and the display's buttons
     tray.set_talk_action(listener.request_talk)

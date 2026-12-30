@@ -4,7 +4,7 @@ grab.py: a screenshot that doesn't freeze Jarvis while it is taken.
 Pillow's ImageGrab copies the screen in one step that keeps Python's lock (the
 "GIL": only one thread at a time can run Python code), so for ~110 ms on a
 3420 x 2149 screen NOTHING else in Jarvis moved. That happened at every press
-of the talk key and every Enter: the capsule stuttered just as it opened, and
+of the talk key and every Enter: the notch stuttered just as it opened, and
 a typed request waited for it (measured 2026-12-30: 140 to 200 ms each).
 
 Here the copy is done through ctypes, which lets go of the lock during a

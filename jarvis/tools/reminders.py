@@ -176,7 +176,7 @@ def cancel_reminder(id: int) -> str:
 
 def live() -> tuple[float, float, int] | None:
     """
-    The next timer to ring, for the capsule: (seconds left, seconds in all, how
+    The next timer to ring, for the notch: (seconds left, seconds in all, how
     many more timers run). None without a timer. Alarms and reminders are not
     counted down: "7 hours" on the screen all evening helps nobody.
     """

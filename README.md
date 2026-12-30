@@ -15,13 +15,13 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/jarvis-listening.png" alt="A dark glass capsule with small voice bars and the words you are saying" width="640"><br>
-  <img src="docs/screenshots/jarvis-thinking.png" alt="The capsule while Jarvis works: the step it is on, the seconds so far and your request" width="640"><br>
+  <img src="docs/screenshots/jarvis-listening.png" alt="A black notch in the top edge of the screen: an orb of small lights that ripples with your voice, and the words you are saying" width="640"><br>
+  <img src="docs/screenshots/jarvis-thinking.png" alt="The notch while Jarvis works: the step it is on, the seconds so far and your request" width="640"><br>
   <img src="docs/screenshots/jarvis-reply.png" alt="A weather card: the temperature large, the forecast, and a ring round the Copy button that shows how long it stays" width="640"><br>
   <img src="docs/screenshots/jarvis-type.png" alt="The command bar: typing sp offers Spotify, a routine and an earlier request" width="640">
 </p>
 
-Hold a key and talk, or tap another and type. Jarvis turns speech into text with Whisper, lets a tool-calling language model do the task, and shows the answer in a small capsule at the top of the screen, or speaks it with Kokoro if you switch that on. Speech recognition and voice run on your machine; the text of your request goes to the model you choose, along with a screenshot when it needs to see the screen and your memory notes if you use them.
+Hold a key and talk, or tap another and type. Jarvis turns speech into text with Whisper, lets a tool-calling language model do the task, and shows the answer in a small notch at the top of the screen, or speaks it with Kokoro if you switch that on. Speech recognition and voice run on your machine; the text of your request goes to the model you choose, along with a screenshot when it needs to see the screen and your memory notes if you use them.
 
 ## Installation
 
@@ -89,14 +89,14 @@ Optional integrations add Spotify, Obsidian memory, app and browser control, and
 
 The Jarvis window (right-click the tray icon and choose **Settings...**) also has your running timers, a searchable history, your routines and the list of phrases that skip the model. To start a request from a shortcut or a Stream Deck button, run `python -m jarvis.remote "open notepad"`.
 
-Both keys can be changed in Settings > Activation: click the key, then press the one you want. Replies are text; for spoken ones, turn on Settings > Voice > "Speak replies out loud". Your words appear in the capsule as you speak. You can also hover the capsule for its Talk, Type and Settings buttons, or left-click the tray icon. To hide the capsule while Jarvis is idle, use Settings > App. Follow-ups within about 4 seconds need no key. Prefer a wake word? Set `JARVIS_WAKE_WORD=true` and say "Jarvis, what's the weather?". Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`. Each request also writes one line of stage times to `runs\timing.jsonl` (key release to transcript, first model word, tools and first sound); `python -m jarvis.timing` shows the median and 95th percentile of each over the last 50 requests (`-n 200`, `--path instant`).
+Both keys can be changed in Settings > Activation: click the key, then press the one you want. Replies are text; for spoken ones, turn on Settings > Voice > "Speak replies out loud". Your words appear in the notch as you speak. You can also hover the notch for its Talk, Type and Settings buttons, or left-click the tray icon. To hide the notch while Jarvis is idle, use Settings > App. Follow-ups within about 4 seconds need no key. Prefer a wake word? Set `JARVIS_WAKE_WORD=true` and say "Jarvis, what's the weather?". Say "stop" or use the tray icon to interrupt, pause listening or quit. Logs go to `data\jarvis.log`. Each request also writes one line of stage times to `runs\timing.jsonl` (key release to transcript, first model word, tools and first sound); `python -m jarvis.timing` shows the median and 95th percentile of each over the last 50 requests (`-n 200`, `--path instant`).
 
 To start Jarvis at login (hidden, restarted if it crashes), run `powershell -ExecutionPolicy Bypass -File install_startup.ps1`; run it again to remove it.
 
 <details>
 <summary><b>Configuration</b></summary>
 
-Settings live in `.env`; only the key and your name are required. To change them without editing the file, hover the capsule and click the gear, or right-click the tray icon and choose **Settings...**, or say "open settings" (or run `python -m jarvis.settings`). Changes apply after you restart Jarvis from that window. [`.env.example`](.env.example) lists all of them.
+Settings live in `.env`; only the key and your name are required. To change them without editing the file, hover the notch and click the gear, or right-click the tray icon and choose **Settings...**, or say "open settings" (or run `python -m jarvis.settings`). Changes apply after you restart Jarvis from that window. [`.env.example`](.env.example) lists all of them.
 
 | Name | Default | What it does |
 |---|---|---|
@@ -107,7 +107,6 @@ Settings live in `.env`; only the key and your name are required. To change them
 | `JARVIS_HOTKEY` | `right_alt` | Hold to talk |
 | `JARVIS_TYPE_HOTKEY` | `right_ctrl` | Tap to type |
 | `JARVIS_DICTATION` | `true` | Hold the type key and talk to type what you say |
-| `JARVIS_GLASS` | `true` | See-through capsule; `false` makes it solid |
 | `JARVIS_HISTORY` | `true` | Keep requests and replies on this laptop, in `data\history.jsonl` |
 | `JARVIS_VOICE_REPLIES` | `false` | Speak replies out loud instead of showing text |
 | `JARVIS_TTS_VOICE` | `bm_george` | Kokoro voice (`bm_daniel`, `bf_emma`, ...) |
@@ -166,4 +165,4 @@ $env:OPENCODE_GO_API_KEY = "test"; $env:JARVIS_OWNER_NAME = "Test"; python -m py
 
 ## License
 
-[MIT](LICENSE). The HUD's microphone auto-level (`_AutoLevel` in `jarvis/voice/indicator.py`) is a port from [Hex](https://github.com/anomalyco/hex) (MIT, Copyright (c) 2026 Christopher Langton); until 2026-12-16 the HUD also used Hex's "dot scope" waveform. The overlay is one capsule that changes shape, in the spirit of the system overlays on phones and desktops; the Jarvis mark and all drawing code are original, and it uses no studio artwork. The pointing cursor borrows two ideas, written fresh for Jarvis: a cursor that flies to what the model points at, from [Clicky](https://github.com/farzaa/clicky) (MIT), and reading the front window's controls as a numbered list, from [Nus Companion](https://github.com/potlakai/nus-companion) (Apache-2.0). Ideas from [Freefall](https://github.com/walidboulanouar/freefall) (MIT), also written fresh: instant commands, routines, the follow-up check, dry run, background mode, per-stage timing and the MCP server. The Kokoro, Whisper and openWakeWord models are downloaded from their own sources and keep their own licences. Built on [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and [openWakeWord](https://github.com/dscripka/openWakeWord).
+[MIT](LICENSE). The HUD's microphone auto-level (`_AutoLevel` in `jarvis/voice/indicator.py`) is a port from [Hex](https://github.com/anomalyco/hex) (MIT, Copyright (c) 2026 Christopher Langton); the orb takes from Hex's "dot scope" the idea of showing a voice as a field of small lights whose history travels outwards. The overlay is a notch that grows out of the edge of the screen, in the spirit of the ones on laptops and phones; the Jarvis mark and all drawing code are original, and it uses no studio artwork. The pointing cursor borrows two ideas, written fresh for Jarvis: a cursor that flies to what the model points at, from [Clicky](https://github.com/farzaa/clicky) (MIT), and reading the front window's controls as a numbered list, from [Nus Companion](https://github.com/potlakai/nus-companion) (Apache-2.0). Ideas from [Freefall](https://github.com/walidboulanouar/freefall) (MIT), also written fresh: instant commands, routines, the follow-up check, dry run, background mode, per-stage timing and the MCP server. The Kokoro, Whisper and openWakeWord models are downloaded from their own sources and keep their own licences. Built on [Kokoro](https://github.com/thewh1teagle/kokoro-onnx), [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and [openWakeWord](https://github.com/dscripka/openWakeWord).

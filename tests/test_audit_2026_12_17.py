@@ -381,7 +381,7 @@ def fake_overlay(monkeypatch):
     monkeypatch.setattr(ctypes.windll, "winmm", _FakeDll(), raising=False)
     monkeypatch.setattr(indicator, "_LayeredSurface", surface)
     monkeypatch.setattr(indicator, "_active_work_area", lambda: (0, 0, 1920, 1040))
-    monkeypatch.setattr(indicator, "_load_orb_pos", lambda: None)
+    monkeypatch.setattr(indicator, "_load_place", lambda: None)
     if hasattr(indicator, "_glitches"):  # a fresh once-a-minute log per test
         monkeypatch.setattr(indicator, "_glitches", type(indicator._glitches)("hud"))
     indicator._typing_requested.clear()
@@ -398,7 +398,7 @@ def test_h4_overlay_keeps_drawing_after_a_failed_frame(fake_overlay):
 def test_h4_overlay_logs_a_repeating_failure_once(fake_overlay, capsys):
     fake_overlay.settings.fail_shows = "all"
     fake_overlay.module.set_state("thinking")  # animating: it tries every frame
-    fake_overlay.module._run(show_hud=True, show_idle_orb=True, see_through=False)
+    fake_overlay.module._run(show_hud=True, show_idle_orb=True)
     assert _FakeSurface.made.shows >= 10
     assert capsys.readouterr().out.count("[hud]") == 1
 
@@ -1620,9 +1620,9 @@ def test_l3_no_owner_name_in_the_code():
     assert [p.name for p in files if name in p.read_text(encoding="utf-8")] == []
 
 
-def test_l3_ready_line_names_the_capsule():
+def test_l3_ready_line_names_the_notch():
     source = (ROOT / "jarvis" / "voice" / "listener.py").read_text(encoding="utf-8")
-    assert "click the capsule to talk" in source
+    assert "click the notch to talk" in source
     assert "pill's mic" not in source
 
 

@@ -60,7 +60,7 @@ def test_a_long_reply_is_kept_whole_and_scrolls():
     card = _card("idle", reply=LONG)
     assert " ".join(card.lines) == LONG  # nothing is cut off any more
     assert hud.visible_lines(card) == hud.MAX_LINES and hud.max_scroll(card) > 0
-    assert hud.shape_for(card).height < hud.CH - hud.CY - 20  # and it fits in the window
+    assert hud.shape_for(card).height < hud.CH - hud.SHADOW_BOTTOM  # and it fits in the window
     assert hud.max_scroll(_card("idle", reply="Short.")) == 0
 
 
@@ -88,15 +88,15 @@ def test_wrapped_lines_fit_and_lose_nothing(text):
 
 
 # --- where a click lands ---------------------------------------------------------------------
-def test_the_resting_capsule_offers_talk_type_and_settings():
+def test_the_resting_notch_offers_talk_type_and_settings():
     card = hud.Card(kind="controls", keys=("Right Alt", "Right Ctrl"))
     look = hud.look_for(card, "idle")
     for name, x0, y0, x1, y1 in hud.regions(look, card):
         assert hud.element_at(look, (x0 + x1) / 2, (y0 + y1) / 2) == name
     assert [r[0] for r in hud.regions(look, card)] == ["mic", "keys", "gear"]
-    assert hud.element_at(look, hud.CX, hud.CY) == "orb"
+    assert hud.element_at(look, *hud.lead_point(look)) == "orb"
     assert hud.element_at(look, 5, hud.CH - 5) is None  # see-through: the click goes to the app below
-    # The small capsule, before it has opened: clicking it talks.
+    # The sliver, before it has opened: clicking it talks.
     small = hud.look_for(None, "idle")
     x, y = hud.lead_point(small)
     assert hud.element_at(small, x, y) == "orb" and hud.element_at(small, x, y + 40) is None
@@ -109,12 +109,11 @@ def test_every_button_can_be_clicked_and_stays_inside_the_plate():
         _card("idle", notice=hud.Notice("No connection", "Check it.", buttons=("retry", "log")), notice_until=NOW + 5),
     ]
     for card in cards:
-        for up in (False, True):  # also when the plate opens upwards
-            look = hud.look_for(card, "idle", up=up)
-            left, top, right, bottom = hud.plate_box(look)
-            for name, x0, y0, x1, y1 in hud.regions(look, card):
-                assert hud.element_at(look, (x0 + x1) / 2, (y0 + y1) / 2) == name
-                assert left < x0 and x1 < right and top < y0 and y1 < bottom, name
+        look = hud.look_for(card, "idle")
+        left, top, right, bottom = hud.plate_box(look)
+        for name, x0, y0, x1, y1 in hud.regions(look, card):
+            assert hud.element_at(look, (x0 + x1) / 2, (y0 + y1) / 2) == name
+            assert left < x0 and x1 < right and top < y0 and y1 < bottom, name
 
 
 def test_send_shows_only_with_text():
@@ -147,7 +146,8 @@ def test_every_state_draws_at_every_screen_scale(k):
             assert alpha.shape == (round(hud.CH * k), round(hud.CW * k))
             look = hud.look_for(card, mode)
             x, y = hud.lead_point(look)
-            assert alpha[int(y * k), int(x * k)] > 200  # the capsule is solid
+            assert alpha[int(y * k), int(x * k)] > 200  # the notch is solid
+            assert alpha[0, int(hud.CX * k)] == 255  # and touches the edge of the screen
             assert alpha[-1, 0] == 0  # the corner is see-through
     finally:
         hud.set_scale(1.0)
@@ -211,18 +211,49 @@ def test_a_partly_drawn_frame_equals_a_fresh_one():
     assert np.array_equal(used, hud.Renderer(1.0).frame(meter, look))
 
 
-def test_the_bars_follow_loudness_and_the_arc_turns():
-    xs = ((np.arange(36) - 17.5)[None, :]).astype(np.float32)
-    ys = ((np.arange(26) - 12.5)[:, None]).astype(np.float32)
+def _orb(tone, level=0.0, frames=30, moving=True, k=1.0):
+    meter = hud.Meter()
+    for _ in range(frames):
+        meter.advance(1 / 40, level, moving)
+    return hud.paint_orb(k, meter, hud.TONES[tone])
 
-    def picture(tone, level=0.0, frames=30):
-        meter = hud.Meter()
-        for _ in range(frames):
-            meter.advance(1 / 40, level)
-        return hud.paint_lead(xs, ys, 1.0, meter, hud.TONES[tone])[..., 3]
 
-    assert picture("listening", 0.9).sum() > picture("listening", 0.0).sum() * 2  # louder: taller bars
-    assert not np.array_equal(picture("thinking", frames=10), picture("thinking", frames=20))
+def test_the_orb_follows_loudness_and_moves_while_working():
+    assert _orb("listening", 0.9)[..., :3].sum() > _orb("listening", 0.0)[..., :3].sum() * 1.4  # louder: brighter
+    assert not np.array_equal(_orb("thinking", frames=10), _orb("thinking", frames=20))
+    assert np.array_equal(_orb("replying", frames=10), _orb("replying", frames=20))  # still: costs nothing
+
+
+def test_the_orb_holds_still_with_reduced_motion():
+    assert np.array_equal(_orb("thinking", frames=10, moving=False), _orb("thinking", frames=20, moving=False))
+    assert _orb("listening", 0.9, moving=False).sum() > _orb("listening", 0.0, moving=False).sum()  # it still answers the voice
+
+
+@pytest.mark.parametrize("rate", [30, 144])
+def test_the_rings_run_equally_fast_at_every_frame_rate(rate):
+    """A burst of sound, then silence: the ring it left must be in the same place whatever the frame rate."""
+    meter = hud.Meter()
+    for i in range(rate):
+        meter.advance(1 / rate, 1.0 if i < rate // 2 else 0.0)
+    assert len(meter.history) == hud._TRAVEL + 1 and meter.time == pytest.approx(1.0)
+    assert meter.history[-1] > meter.history[0]  # the edge still shows what the middle has forgotten
+
+
+@pytest.mark.parametrize("k", [1.0, 1.25, 1.5, 2.25])
+def test_the_notch_runs_smoothly_into_the_edge_of_the_screen(k):
+    """No gap along the top, wider at the top than below it, and nothing left standing beside the lower corners."""
+    try:
+        card = _card("listening", caption="open spotify")
+        left, _, right, bottom = hud.plate_box(hud.look_for(card, "listening"))
+        solid = np.asarray(hud.render_preview("listening", card, k=k))[..., 3] == 255
+        widths = [int(row.sum()) for row in solid[:int(bottom * k)]]
+        assert widths[0] > (right - left + hud.FLARE) * k
+        assert all(a >= b for a, b in zip(widths, widths[1:])), "it only ever gets narrower downwards"
+        for row in solid[:int(bottom * k) - 1]:
+            on = np.nonzero(row)[0]
+            assert on[-1] - on[0] + 1 == len(on), "one piece, no gaps"
+    finally:
+        hud.set_scale(1.0)
 
 
 def test_the_timer_digits_all_take_the_same_room():
@@ -288,11 +319,12 @@ def test_yes_and_no_show_only_under_the_question_they_answer():
         indicator.set_sources()
 
 
-# --- where the dial sits ----------------------------------------------------------------------
-def test_a_place_on_a_missing_screen_moves_onto_this_one():
-    area = (0, 0, 1920, 1040)
-    assert indicator.keep_on_screen(3500, -200, area, 1.0) == (1892, 22)
-    assert indicator.keep_on_screen(900, 34, area, 1.0) == (900, 34)
+# --- where the notch sits ----------------------------------------------------------------------
+def test_the_notch_stays_on_the_top_edge():
+    area = (0, 40, 1920, 1040)  # a taskbar at the top: the edge is below it
+    assert indicator.on_top_edge(900, area, 1.0) == (900, 40)
+    assert indicator.on_top_edge(3500, area, 1.0) == (1873, 40)
+    assert indicator.on_top_edge(-50, area, 2.0) == (94, 40)
 
 
 def test_an_open_plate_slides_back_onto_the_screen():

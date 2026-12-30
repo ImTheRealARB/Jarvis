@@ -62,7 +62,7 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Memory: use what you know about {owner} (below) naturally, without reciting it. Call remember ONLY when {owner} asks you to remember something. Never save a fact you worked out yourself: speech is misheard, and a wrong fact would mislead you every day after."""
 
 # How to reply depends on whether the reply is spoken or shown as text under
-# the capsule (JARVIS_VOICE_REPLIES). Text is read at a glance while you keep
+# the notch (JARVIS_VOICE_REPLIES). Text is read at a glance while you keep
 # working, like Skydive, so it is much shorter, and the overlay already shows
 # each step ("Opening excalidraw.com"), so the model doesn't announce them.
 _SPOKEN_RULES = (
@@ -323,7 +323,7 @@ _NOT_ASKED = ("Not saved: the user didn't ask to remember anything. This was pro
 _NOT_A_ROUTINE = "Not saved: the user didn't ask for a routine. Do what they asked instead."
 
 
-# Friendly status labels shown on the HUD capsule while each tool runs.
+# Friendly status labels shown on the HUD notch while each tool runs.
 _TOOL_LABELS = {
     "web_search": "Searching Google",
     "read_webpage": "Reading page",
@@ -696,7 +696,7 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clo
 
     if answer_now:
         extra["tool_choice"] = "none"  # the tools stay in the request, so its cached start still matches
-    if on_sentence:  # voice only: chat.py has no capsule
+    if on_sentence:  # voice only: chat.py has no notch
         extra["on_slow"] = on_slow
     stream = _open_stream(
         session_id,  # same id per conversation = cheaper prompt caching
@@ -856,7 +856,7 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
     Answer one request. Returns the full reply text.
     on_sentence: optional function called with each sentence as soon as it
     is ready (the voice loop passes the speaker or the text reply here; chat.py doesn't).
-    spoken: the reply is spoken (True) or shown as text under the capsule (False);
+    spoken: the reply is spoken (True) or shown as text under the notch (False);
     this picks the reply rules in the system prompt.
     clock: the request's timing.Clock (the voice loop passes one; chat.py and
     server.py don't). ask() notes on it which path answered, when the model's

@@ -139,10 +139,8 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_SECRET", "Alexa bridge secret", "Keys and integrations", "secret", hint="Unused unless you run server.py.", advanced=True),
     # --- App
     Setting("JARVIS_INDICATOR", "Show what Jarvis hears, does and answers", "App", "bool", "true"),
-    Setting("JARVIS_PILL", "Keep the capsule on screen while Jarvis waits", "App", "bool", "true",
+    Setting("JARVIS_PILL", "Keep the notch on screen while Jarvis waits", "App", "bool", "true",
             "Hover it to talk, type or open Settings."),
-    Setting("JARVIS_GLASS", "See-through capsule", "App", "bool", "true",
-            "Goes solid while the battery saver is on."),
     Setting("JARVIS_HISTORY", "Keep a history of requests", "App", "bool", "true",
             "Stays on this laptop."),
 ]
@@ -200,5 +198,5 @@ def validate_together(values: dict[str, str]) -> dict[str, str]:
     if on("JARVIS_MCP") and len(value("JARVIS_MCP_TOKEN")) < 32:
         problems["JARVIS_MCP_TOKEN"] = "Needs at least 32 characters while other programs may use Jarvis."
     if not (talk or typed or on("JARVIS_WAKE_WORD") or on("JARVIS_PILL")):
-        problems["JARVIS_HOTKEY"] = "With both keys, the wake word and the capsule off, you couldn't start Jarvis at all."
+        problems["JARVIS_HOTKEY"] = "With both keys, the wake word and the notch off, you couldn't start Jarvis at all."
     return problems

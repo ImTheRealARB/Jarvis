@@ -420,15 +420,15 @@ def test_m5_reset_devices_restarts_portaudio(monkeypatch):
     assert calls == ["terminate", "initialize"]
 
 
-# --- L2: a damaged orb.json does not kill the overlay ------------------------
+# --- L2: a damaged notch.json does not kill the overlay ------------------------
 @pytest.mark.parametrize("content", ["{not json", '{"x": 5}', '["a list"]'])
-def test_l2_damaged_orb_position_file_is_ignored(monkeypatch, tmp_path, content):
+def test_l2_damaged_position_file_is_ignored(monkeypatch, tmp_path, content):
     from jarvis.voice import indicator
 
-    bad = tmp_path / "orb.json"
+    bad = tmp_path / "notch.json"
     bad.write_text(content, encoding="utf-8")
-    monkeypatch.setattr(indicator, "_ORB_POS", bad)
-    assert indicator._load_orb_pos() is None
+    monkeypatch.setattr(indicator, "_PLACE", bad)
+    assert indicator._load_place() is None
 
 
 # --- M1: one speaker stream per reply; Stop aborts it ------------------------

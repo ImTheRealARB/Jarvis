@@ -2,26 +2,31 @@
 hud.py: how Jarvis looks on screen. Pure drawing: no windows, no threads.
 (indicator.py owns the window and calls this.)
 
-The look ("one quiet object", 2026-12-30). One near-black capsule at the top
-of the screen that changes shape to fit what it has to say:
+The look ("the notch", 2026-12-31). One black shape that belongs to the top
+edge of the screen, like the camera notch of a laptop. It grows down out of the
+edge to say something and goes back into it:
 
-         (  --  )                      at rest: very small
-    ( Talk   j   Type   * )            under the mouse: its controls
-    ( |||||  open spotify       [ ] )  listening: your voice, and your words
-    ( o  Searching the web 1.4s [ ] )  working: one line, finished steps below
-    ( j  It is 24 degrees...     [] )  speaking / reply: opens into a card
+    ----[____________]----               at rest: a thin sliver
+    ----[ Talk (o) Type * ]----          under the mouse: its controls
+    ----[ (o) open spotify  [] ]----     listening: your voice, and your words
+    ----[ (o) Searching 1s  [] ]----     working: one line, finished steps below
+    ----[ (o) It is 24 degrees ]----     speaking / reply: opens into a card
 
-The small glyph at the left (the "lead") is the only thing that says which
-state this is:
-  white bars     your voice, as the microphone hears it
-  accent bars    Jarvis's voice while it speaks
-  the mark       a reply, a question, the typing box
-  the mark turning, in the accent: Jarvis is working
-  red "!"        something went wrong
-  grey square    stopped (two grey bars on the small capsule: listening is paused)
+The orb at the left (the "lead") is the only thing that says which state this
+is. It is a ball made of small lights, and it is alive:
+  your voice     rings of light run outwards from its middle, as loud as you are
+  working        bands of light wind round it, as if it turned
+  Jarvis speaks  a wave runs through it
+  at rest        a still ball: a reply, a question, the typing box
+  red, "!"       something went wrong
+  grey square    stopped (two grey bars on the sliver: listening is paused)
 A fine ring shows time: how far through a spoken sentence Jarvis is, or how
 long before a reply tucks away or the microphone closes. It goes round the
-Stop or Copy button, or round the glyph when the card has neither.
+Stop or Copy button, or round the orb when the card has neither.
+
+The idea of showing a voice as a field of small lights, and of letting its
+history travel outwards from the middle, comes from Hex's "dot scope"
+(github.com/anomalyco/hex, MIT). The ball and its drawing are Jarvis's own.
 
 Sizes here are in "logical" pixels: what they measure on a 100% screen. The
 Renderer is told the screen's scale (1.5 on a 150% screen) and works each
@@ -44,40 +49,39 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw
 
 from jarvis.glance import Glance
-from jarvis.voice import glass, pictures, style
+from jarvis.voice import pictures, style
 
 TAU = 2 * math.pi
 
 # --- geometry (logical pixels) ---------------------------------------------------
-CW, CH = 640, 450            # the window; everything outside the capsule and its shadow is see-through
-CX, CY = CW / 2, 56.0        # where the middle of the capsule's first row sits
-ROW = 44.0                   # height of a capsule with one line in it
-REST_W, REST_H = 44.0, 14.0  # the small capsule that waits
-CORNER = 24.0                # the largest corner radius (a one-line capsule is simply round-ended)
-LEAD_X = 24.0                # from the left edge to the middle of the lead glyph
-TEXT_X = 48.0                # from the left edge to the words
+CW, CH = 640, 450            # the window; everything outside the notch and its shadow is see-through
+CX = CW / 2                  # the middle of the notch at rest; its top is the window's top, the screen's edge
+ROW = 44.0                   # height of a notch with one line in it
+REST_W, REST_H = 72.0, 7.0   # the sliver that waits
+CORNER = 20.0                # the largest radius of the two lower corners
+FLARE = 11.0                 # the curve at the top, where the notch runs into the edge of the screen
+LEAD_X = 26.0                # from the left edge to the middle of the orb
+TEXT_X = 51.0                # from the left edge to the words
 RIGHT_ROOM = 44.0            # room at the right end for the round Stop / Copy button
 PAD_R = 20.0                 # right padding when there is no button there
 PAD_Y = 12.0                 # above the first row of words and below the last
-INSET = 8.0                  # buttons sit this far inside the edge, so their curve matches the capsule's
+INSET = 8.0                  # buttons sit this far inside the edge, so their curve matches the notch's
 TITLE_H, BODY_H, STEP_H = 20.0, 21.0, 19.0  # row heights
 BUTTON_H, BUTTON_GAP = 32.0, 10.0           # the row of buttons (Yes, No, Try again...)
 ACTION_R = 14.0              # the round button at the right end (Stop, Copy, Send)
 MAX_LINES = 10               # reply lines shown at once; the rest scrolls
 MAX_STEPS = 4                # finished steps listed at once (the newest)
-WIDTHS = (220.0, 320.0, 440.0, 560.0)       # a capsule with words only ever has one of these widths
+WIDTHS = (220.0, 320.0, 440.0, 560.0)       # a notch with words only ever has one of these widths
 INPUT_W = 560.0              # the command bar...
 FIELD_H, FIELD_LINE = 52.0, 24.0  # ...its text row, and each further line of a long text
 RESULT_H, ANSWER_H = 42.0, 66.0   # ...and what it found: a row, and a row with an answer in it
-LIVE_H = 26.0                # the small capsule while a timer runs
-LEVEL_W = 300.0              # the capsule that shows a level (volume, brightness)
+LIVE_H = 26.0                # the sliver while a timer runs
+LEVEL_W = 300.0              # the notch that shows a level (volume, brightness)
 HERO_X = 24.0                # an answer card: from the left edge to its words...
 HERO_LABEL, HERO_VALUE, HERO_DETAIL = 19.0, 46.0, 19.0  # ...and its three rows
 TREND_W, TREND_H = 132.0, 44.0
-ORB_R = 17.0                 # how close to the lead glyph a click counts as "talk"
-SHADOW_SIDE, SHADOW_TOP, SHADOW_BOTTOM = 34.0, 24.0, 46.0  # how far the shadow reaches past the capsule
-RIM = 15.0                   # how deep the bent edge of the glass goes
-GLOW_IN, GLOW_OUT = 9.0, 13.0  # how far the light on the rim reaches inwards and outwards
+ORB_R = 20.0                 # how close to the middle of the orb a click counts as "talk"
+SHADOW_SIDE, SHADOW_BOTTOM = 34.0, 40.0  # how far the shadow reaches past the notch
 
 
 # --- text ------------------------------------------------------------------------
@@ -196,7 +200,7 @@ def cut_short(text: str, kind: str, max_w: float) -> str:
     return text.rstrip() + "..."
 
 
-# --- what the capsule says ----------------------------------------------------------
+# --- what the notch says ----------------------------------------------------------
 @dataclass(frozen=True)
 class Notice:
     """Something Jarvis must tell you outside a reply: an error, "listening is paused"..."""
@@ -237,11 +241,11 @@ class Result:
 @dataclass(frozen=True)
 class Card:
     """
-    What the capsule shows. kind:
+    What the notch shows. kind:
       "status"   words: what Jarvis heard, is doing or answers
-      "controls" the buttons of the resting capsule: Talk, Type, Settings
+      "controls" the buttons of the resting notch: Talk, Type, Settings
       "input"    the command bar: what you type and what it finds
-      "live"     the small capsule while a timer runs: a ring and the time left
+      "live"     the sliver while a timer runs: a ring and the time left
     A status card with a `glance` shows that answer large (or, if it is a
     level, as one bar), and its words under it.
     """
@@ -292,7 +296,7 @@ TEXT_MAX = WIDTHS[-1] - TEXT_X - RIGHT_ROOM - 4  # the widest a line can be (abo
 
 def layout_card(snap: Snapshot, now: float) -> Card | None:
     """
-    The capsule's content for this moment, or None for none (the small capsule).
+    The notch's content for this moment, or None for none (the sliver).
       listening  your own words, live. Before you speak: the word "Listening",
                  or Jarvis's last reply, still readable, during the follow-up.
       thinking   what Jarvis is doing now, with a clock, and the steps it has done
@@ -385,7 +389,7 @@ def hero_width(g: Glance) -> float:
 
 
 def content_height(card: Card) -> float:
-    """The height of the words in the capsule (no padding, no buttons)."""
+    """The height of the words in the notch (no padding, no buttons)."""
     if is_level(card):
         return BODY_H
     if card.glance is not None:
@@ -408,7 +412,7 @@ def _card_height(card: Card) -> float:
 
 @dataclass(frozen=True)
 class Shape:
-    """Where the capsule should be for a card, relative to the anchor. lead: where its glyph sits."""
+    """Where the notch should be for a card, relative to the anchor. lead: where its orb sits."""
     lead: float
     left: float
     right: float
@@ -425,14 +429,14 @@ def _segment_width(word: str, key: str) -> float:
 
 def shape_for(card: Card | None, at_least: float = 0.0) -> Shape:
     """
-    The capsule's shape for a card, centred on the spot where it rests. Widths
-    come from a short list (WIDTHS): a capsule that hugged its text exactly
+    The notch's shape for a card, centred on the spot where it rests. Widths
+    come from a short list (WIDTHS): a notch that hugged its text exactly
     would twitch with every word of a live reply. at_least: don't get narrower
     than this.
     """
     if card is None:
         return CLOSED
-    if card.kind == "controls":  # the mark stays where the small capsule was; buttons come out on both sides
+    if card.kind == "controls":  # the orb stays where the sliver was; buttons come out on both sides
         return Shape(0.0, -(ORB_R + _segment_width("Talk", card.keys[0]) + 6),
                      ORB_R + _segment_width("Type", card.keys[1]) + 4 + 32 + 6, ROW)
     if card.kind == "input":
@@ -479,7 +483,7 @@ def result_heights(card: Card) -> list[float]:
 @dataclass
 class Look:
     """Everything one frame shows, after the springs have moved. Positions are relative to the anchor."""
-    lead: float = 0.0                # the lead glyph's middle
+    lead: float = 0.0                # the orb's middle
     left: float = -REST_W / 2
     right: float = REST_W / 2
     height: float = REST_H
@@ -494,28 +498,16 @@ class Look:
     scroll: float = 0.0              # how far a long reply is scrolled down
     reveal: float = math.inf         # how many letters of the reply have come in: new words fade in, they don't pop
     level: float | None = None       # where a level bar is on its way to its value (None = there)
-    up: bool = False                 # the capsule grows upwards (it was dragged to the lower half)
-    pane: glass.Pane | None = None   # what is behind the capsule, as glass; None = solid
-    glassy: float = 1.0              # 0 = solid ink, 1 = glass (it turns into glass as the first picture arrives)
-    at: tuple[int, int] = (0, 0)     # where the window is on the screen, to find the right part of that picture
     tone: np.ndarray = field(default_factory=lambda: TONES["idle"])
-
-    @property
-    def cy(self) -> float:
-        return CH - CY if self.up else CY
 
 
 def plate_box(look: Look) -> tuple[float, float, float, float]:
-    """The capsule's (left, top, right, bottom) in the window, where it is now."""
-    if look.up:  # the bottom edge stays put and it grows upwards
-        bottom = look.cy + ROW / 2
-        return CX + look.left, bottom - look.height, CX + look.right, bottom
-    top = look.cy - ROW / 2  # the top edge stays put and it grows downwards
-    return CX + look.left, top, CX + look.right, top + look.height
+    """The notch's (left, top, right, bottom) in the window, where it is now, without the curves beside its top."""
+    return CX + look.left, 0.0, CX + look.right, look.height
 
 
 def lead_point(look: Look) -> tuple[float, float]:
-    """The middle of the lead glyph: in the first row, or the middle of the small capsule."""
+    """The middle of the orb: in the first row, or the middle of the sliver."""
     _, top, _, _ = plate_box(look)
     row = FIELD_H if look.card is not None and look.card.kind == "input" else ROW
     return CX + look.lead, top + min(look.height, row) / 2
@@ -566,16 +558,16 @@ def regions(look: Look, card: Card) -> list[Region]:
 def element_at(look: Look | None, x: float, y: float) -> str | None:
     """
     What is at this point of the window (logical pixels): a button's name,
-    "orb" (the lead glyph, or the whole small capsule: clicking it talks),
-    "pill" (the rest of the capsule) or None (see-through).
+    "orb" (the orb, or the whole sliver: clicking it talks),
+    "pill" (the rest of the notch) or None (see-through).
     """
     if look is None or look.presence < 0.5:
         return None
     left, top, right, bottom = plate_box(look)
     if look.card is None or look.appear < 0.5:
-        # The small capsule is a small target, so the area that counts is a little bigger.
+        # The sliver is a small target, so the area that counts is a little bigger.
         return "orb" if left - 6 <= x <= right + 6 and top - 6 <= y <= bottom + 6 else None
-    if look.card.kind == "live":  # the small capsule with a timer in it is still the small capsule
+    if look.card.kind == "live":  # the sliver with a timer in it is still the sliver
         return "orb" if left - 4 <= x <= right + 4 and top - 4 <= y <= bottom + 4 else None
     lx, ly = lead_point(look)
     if look.card.kind != "input" and has_lead(look.card) and math.hypot(x - lx, y - ly) <= ORB_R:
@@ -587,153 +579,170 @@ def element_at(look: Look | None, x: float, y: float) -> str | None:
     return "pill" if left <= x <= right and top <= y <= bottom else None
 
 
-# --- the lead glyph ----------------------------------------------------------------------
-# A state's look as one row of numbers, so one glyph cross-fades into the next:
-# colour (3), then how much of the mark, the bars, the turning mark, the "!",
-# the square, the timer's ring.
-def _tone(rgb, mark=0.0, bars=0.0, spin=0.0, alert=0.0, halt=0.0, clock=0.0) -> np.ndarray:
-    return np.array([*np.array(rgb) / 255, mark, bars, spin, alert, halt, clock], np.float32)
+# --- the orb -----------------------------------------------------------------------------
+# A state's look as one row of numbers, so one state cross-fades into the next:
+# two colours (3 + 3: the lights' dim and bright ones), then how much of each
+# pattern there is: your voice, working, Jarvis's voice, still, "!", the square,
+# the timer's ring.
+LISTEN, WORK, SPEAK, CALM, ALERT, HALT, CLOCK = range(6, 13)
+
+
+def _tone(rgb: tuple, *parts: int) -> np.ndarray:
+    tone = np.zeros(13, np.float32)
+    tone[:6] = np.array(rgb, np.float32).reshape(-1) / 255
+    tone[list(parts)] = 1
+    return tone
 
 
 TONES = {
-    "idle":      _tone(style.TEXT, mark=1),
-    "listening": _tone(style.YOU, bars=1),
-    "thinking":  _tone(style.ACCENT, spin=1),
-    "speaking":  _tone(style.ACCENT, bars=1),
-    "replying":  _tone(style.TEXT, mark=1),
-    "error":     _tone(style.RED, alert=1),
-    "stopped":   _tone(style.GREY, halt=1),
-    "live":      _tone(style.ACCENT, clock=1),
+    "idle":      _tone(style.ORB, CALM),
+    "listening": _tone(style.ORB_VOICE, LISTEN),
+    "thinking":  _tone(style.ORB_WORK, WORK),
+    "speaking":  _tone(style.ORB, SPEAK),
+    "replying":  _tone(style.ORB, CALM),
+    "error":     _tone(style.ORB_WRONG, ALERT),
+    "stopped":   _tone(style.ORB_OFF, HALT),
+    "live":      _tone(style.ORB, CLOCK),
 }
-BARS = 7                                                             # voice bars, newest in the middle
-_BAR_REACH = np.array([0.42, 0.68, 0.88, 1.0, 0.88, 0.68, 0.42], np.float32)  # the outer ones reach less far
-_BAR_AGE = np.abs(np.arange(BARS) - BARS // 2)                       # how old a loudness each bar shows
-_BAR_W, _BAR_PITCH, _BAR_MIN, _BAR_GROW = 2.5, 4.5, 3.0, 17.0
-LEAD_W, LEAD_H = 36.0, 26.0  # the little patch the glyph is drawn in
+LIGHT_R = 13.0               # the ball's radius (it swells a little with a voice)
+LEAD_W, LEAD_H = 56.0, 44.0  # the patch it is drawn in, with room for its glow
+_TRAVEL = 16                 # sixtieths of a second a sound takes from the middle of the ball to its edge
 
 
 @dataclass
 class Meter:
-    """The lead glyph's moving parts, fed by indicator.py each frame."""
+    """The orb's moving parts, fed by indicator.py each frame."""
     level: float = 0.0                       # loudness now, smoothed (0..1)
-    history: np.ndarray = field(default_factory=lambda: np.zeros(BARS // 2 + 1, np.float32))  # newest first
-    bars: np.ndarray = field(default_factory=lambda: np.zeros(BARS, np.float32))  # each bar's height now, 0..1
-    turn: float = 0.0                        # how far the working mark has turned
+    history: np.ndarray = field(default_factory=lambda: np.zeros(_TRAVEL + 1, np.float32))  # newest first
+    time: float = 0.0                        # seconds the patterns have been moving
     part: float = 0.0                        # how much of a running timer is left (0..1)
-    flow: float = 0.0                        # where the light on the rim is (turns, slower)
-    _since_bar: float = 0.0
+    _since: float = 0.0
 
     def advance(self, dt: float, level: float, moving: bool = True) -> None:
         dt = min(dt, 0.25)  # after a stall, don't jump
         tau = 0.04 if level > self.level else 0.14  # rise fast, fall slower, like a meter needle
         self.level += (level - self.level) * (1 - math.exp(-dt / tau))
-        # A short history of loudness: a new value about 30 times a second.
-        # The middle bar shows it first and it travels outwards.
-        self._since_bar += dt
-        while self._since_bar > 0.033:
-            self._since_bar -= 0.033
-            self.history = np.concatenate(([self.level], self.history[:-1])).astype(np.float32)
-        target = self.history[_BAR_AGE] * _BAR_REACH
-        self.bars += (target - self.bars) * (1 - math.exp(-dt / 0.05))  # no bar ever jumps
-        if moving:
-            self.turn = (self.turn + 0.9 * dt) % 1.0
-            self.flow = (self.flow + 0.17 * dt) % 1.0
-
-    def bar_heights(self) -> np.ndarray:
-        return _BAR_MIN + self.bars * _BAR_GROW
-
-
-MARK_R = 10.2  # the ring's outer edge, in the lead slot
-
-
-def _ring_of_light(xs: np.ndarray, ys: np.ndarray, turn: float) -> np.ndarray:
-    """
-    Distance from the Jarvis mark (style.glyph's shape), turned by `turn`.
-    Worked out here instead of using style's picture, because this one turns:
-    a turned picture would be blurred again in every frame.
-    """
-    scale = MARK_R / style.MARK_R
-    span, r = style.MARK_SPAN, np.hypot(xs, ys)
-    along = (np.arctan2(xs, -ys) / TAU - style.MARK_START - turn) % 1.0
-    t = np.clip(along / span, 0, 1)
-    thin = style.mark_stroke(0, 27) * scale
-    thick = style.mark_stroke(1, 27) * scale
-    stroke = thin + (thick - thin) * t ** 1.25
-    d = np.where(along <= span, np.abs(r - (MARK_R - stroke / 2)) - stroke / 2, 99.0)
-    for end, wide in ((0.0, thin), (span, thick)):  # the round ends
-        angle = (style.MARK_START + turn + end) * TAU
-        middle = MARK_R - wide / 2
-        d = np.minimum(d, np.hypot(xs - middle * math.sin(angle), ys + middle * math.cos(angle)) - wide / 2)
-    return d
-
-
-def paint_lead(xs: np.ndarray, ys: np.ndarray, k: float, meter: Meter, tone: np.ndarray,
-               opened: float = 1.0, boot: float | None = None) -> np.ndarray:
-    """
-    The glyph as a premultiplied H x W x 4 picture (0..1, red first).
-    xs, ys: each pixel's offset from the glyph's middle, in logical pixels
-    (xs is one row, ys one column). opened: 0 = the small capsule, which shows
-    only a short line; 1 = an open one. boot: 0..1 while Jarvis starts up.
-    """
-    h, w = ys.shape[0], xs.shape[1]
-    out = np.zeros((h, w, 4), np.float32)
-    colour = tone[:3]
-    mark, bars, spin, alert, halt, clock = (float(v) for v in tone[3:9])
-
-    def lay(cover: np.ndarray, rgb, alpha: float) -> None:
-        if alpha <= 0.004:
+        if not moving:  # reduced motion: the ball gets brighter with the voice, and nothing travels
+            self.history[:] = self.level
             return
-        a = (cover * alpha)[..., None]
-        out[...] = out * (1 - a) + np.concatenate([np.asarray(rgb, np.float32), [1.0]]).astype(np.float32) * a
+        self.time += dt
+        # A short history of loudness, always 60 values a second, so every
+        # frame rate draws the same rings.
+        self._since += dt
+        steps = int(self._since * 60)
+        if steps:
+            self._since -= steps / 60
+            self.history = np.concatenate((np.full(steps, self.level, np.float32), self.history))[:_TRAVEL + 1]
 
-    def cover(distance: np.ndarray) -> np.ndarray:
-        return np.clip(0.5 - distance * k, 0.0, 1.0)
 
-    closed = 1 - opened
-    if closed > 0.01:
-        if boot is not None:  # starting up: a short line that fills
-            lay(cover(_box(xs, ys, -14, -1.5, 14, 1.5, 1.5)), (1, 1, 1), 0.18 * closed)
-            done = -14 + 28 * min(max(boot, 0.0), 1.0)
-            lay(cover(_box(xs, ys, -14, -1.5, max(done, -11), 1.5, 1.5)), (1, 1, 1), 0.85 * closed)
-        elif halt > 0.5:  # listening is paused: two short bars
-            for x in (-3.0, 3.0):
-                lay(cover(_box(xs, ys, x - 1.2, -3.5, x + 1.2, 3.5, 1.2)), colour, closed)
-        else:
-            lay(cover(_box(xs, ys, -8, -1.5, 8, 1.5, 1.5)), (1, 1, 1), 0.34 * closed)
+@functools.lru_cache(maxsize=4)
+def _lights(k: float) -> tuple:
+    """
+    Where the lights are, at screen scale k. They stand a whole number of
+    screen pixels apart: otherwise some would be sharp and their neighbours
+    smeared over two pixels.
+    Returns (columns' and rows' distance from the middle, in ball radii when
+    divided by LIGHT_R; for every pixel of the patch which light is nearest
+    and how far off its middle it is; each pixel's distance from the ball's middle).
+    """
+    pitch = max(3, round(2.75 * k))
+    w, h = round(LEAD_W * k / 2), round(LEAD_H * k / 2)  # half the patch
+    many = math.ceil((LIGHT_R + 3) * k / pitch)
+    ax, ay = np.arange(-w, w + 1), np.arange(-h, h + 1)
+    ix, iy = np.rint(ax / pitch), np.rint(ay / pitch)
+    off = np.hypot((ax - ix * pitch)[None, :], (ay - iy * pitch)[:, None]).astype(np.float32)
+    off[np.abs(iy) > many] = 99  # outside the ball: never lit
+    off[:, np.abs(ix) > many] = 99
+    side = 2 * many + 1
+    nearest = ((np.clip(iy, -many, many) + many)[:, None] * side + np.clip(ix, -many, many) + many).astype(np.intp)
+    at = (np.arange(-many, many + 1) * pitch / k).astype(np.float32)
+    far = (np.hypot(ax[None, :], ay[:, None]) / k).astype(np.float32)
+    return at, pitch, nearest, off, far
 
-    if (mark + spin) * opened > 0.01:  # the mark; while Jarvis works it turns
-        # Starting from a standstill and coming back to it: `spin` fades in and
-        # out with the state, and the mark ends upright because the turn is
-        # scaled down with it by the shortest way.
-        turn = (meter.turn if meter.turn < 0.5 else meter.turn - 1) * min(1.0, spin * 1.0) if spin < 0.99 else meter.turn
-        lay(cover(_ring_of_light(xs, ys, turn)), colour, min(1.0, mark + spin) * opened)
 
-    if bars * opened > 0.01:
-        total = np.zeros((h, w), np.float32)
-        for i, height in enumerate(meter.bar_heights()):
-            x = (i - BARS // 2) * _BAR_PITCH
-            total = np.maximum(total, cover(_box(xs, ys, x - _BAR_W / 2, -height / 2, x + _BAR_W / 2, height / 2,
-                                                 _BAR_W / 2)))
-        lay(total, colour, bars * opened)
+# The signs drawn in lights, as (column, row) from the middle.
+_EXCLAMATION = ((0, -2), (0, -1), (0, 0), (0, 2))
+_SQUARE = tuple((x, y) for x in (-1, 0, 1) for y in (-1, 0, 1))
 
-    if alert * opened > 0.01:  # a red disc with a "!" cut out of it
-        disc = cover(np.hypot(xs, ys) - 9.0)
-        cut = np.maximum(cover(_box(xs, ys, -1.2, -5.2, 1.2, 1.4, 1.2)), cover(np.hypot(xs, ys - 4.6) - 1.4))
-        lay(disc * (1 - cut), colour, alert * opened)
 
-    if clock * opened > 0.01:  # a timer: what is left of its ring
-        ring = np.clip((1.15 - np.abs(np.hypot(xs, ys) - 5.2)) * k + 0.5, 0.0, 1.0)
-        turn = (np.arctan2(xs, -ys) / TAU) % 1.0
-        lay(ring, (1, 1, 1), 0.18 * clock * opened)
-        lay(ring * np.clip((meter.part - turn) * TAU * 5.2 * k + 0.5, 0, 1), colour, clock * opened)
+def _shine(at: np.ndarray, radius: float, meter: Meter, tone: np.ndarray) -> np.ndarray:
+    """How bright each light is (0..1), a square of numbers: every pattern in use, by its weight."""
+    u, v = np.clip(at / radius, -1, 1)[None, :], np.clip(at / radius, -1, 1)[:, None]
+    r = np.minimum(np.hypot(u, v), 1.0)
+    z = np.sqrt(1 - r * r)  # how far this spot of the ball comes towards you: 1 in the middle, 0 at the edge
+    t, total = meter.time, np.zeros((len(at), len(at)), np.float32)
+    listen, work, speak, calm, alert, halt = (float(w) for w in tone[LISTEN:CLOCK])
+    if listen > 0.01:
+        # What the middle shows now, the edge shows a quarter of a second later.
+        heard = np.interp(r, np.linspace(0, 1, _TRAVEL + 1), meter.history)
+        # Rings that run outwards, a little uneven, like a drop falling into water.
+        bent = r + 0.05 * np.sin(2 * np.arctan2(v, u) + 1.9 * t)
+        rings = (0.5 + 0.5 * np.cos(TAU * (1.25 * bent - 1.9 * t))) ** 1.6
+        breath = 0.10 * (0.5 + 0.5 * np.sin(2.6 * t - 3.5 * r))  # so it is clearly awake while you are silent
+        total += listen * (0.10 + 0.14 * z + breath + heard * (0.14 + 1.05 * rings))
+    if work > 0.01:
+        # Two bands that wind round the ball from top to bottom, like a barber's pole.
+        turned = np.arctan2(u, z + 0.05) + 1.3 * np.arcsin(np.broadcast_to(v, r.shape)) - 3.4 * t
+        total += work * (0.10 + 0.08 * z + 0.95 * np.clip(np.sin(turned * 2), 0, 1) ** 1.8 * (0.30 + 0.70 * z))
+    if speak > 0.01:
+        wave = 0.62 * meter.level * np.sin(4.6 * u - 8.0 * t) * (1 - u * u)
+        total += speak * (0.13 + 0.10 * z + 0.92 * np.exp(-np.square((v - wave) / (0.17 + 0.16 * meter.level))))
+    if calm + alert + halt > 0.01:
+        lit = np.clip(0.46 - 0.30 * u - 0.46 * v, 0, 1) * (0.45 + 0.55 * z)  # a lamp above and to the left
+        total += calm * (0.14 + 1.15 * lit) + (alert + halt) * (0.05 + 0.24 * lit)
+        middle = len(at) // 2
+        for sign, amount in ((_EXCLAMATION, alert), (_SQUARE, halt)):
+            for x, y in sign:
+                total[middle + y, middle + x] += amount
+    return np.clip(total, 0, 1)
 
-    if halt * opened > 0.01:  # stopped: a ring with a square in it
-        lay(np.clip((0.9 - np.abs(np.hypot(xs, ys) - 9.0)) * k + 0.5, 0.0, 1.0), colour, halt * opened)
-        lay(cover(_box(xs, ys, -3.5, -3.5, 3.5, 3.5, 1.5)), colour, halt * opened)
+
+def paint_orb(k: float, meter: Meter, tone: np.ndarray, opened: float = 1.0) -> np.ndarray:
+    """
+    The orb as a premultiplied H x W x 4 picture (0..1, red first), its middle
+    in the picture's middle pixel. opened: 0..1, how far the notch has opened:
+    the lights come on from the middle outwards.
+    """
+    at, pitch, nearest, off, far = _lights(k)
+    voice = float(tone[LISTEN] + tone[SPEAK])
+    radius = max(0.5, (LIGHT_R + 1.8 * meter.level * voice) * opened)
+    there = min(1.0, float(tone[LISTEN:CLOCK].sum()))  # 0 while a timer's ring stands here instead
+    power = _shine(at, radius, meter, tone)
+    r = np.hypot(at[None, :], at[:, None])
+    inside = np.clip((radius - r) * k / pitch + 0.5, 0, 1) * there
+    dim, bright = tone[:3], tone[3:6]
+    # Dim lights have the deep colour, stronger ones the bright one, and the strongest turn white.
+    colour = dim + (bright - dim) * np.clip(power * 1.7, 0, 1)[..., None]
+    colour = colour + (1 - colour) * (np.clip((power - 0.55) / 0.45, 0, 1) ** 1.4)[..., None]
+    # A light is smaller towards the edge of the ball, where it faces away from you.
+    size = (0.27 + 0.23 * power ** 0.6) * (1 - 0.22 * np.square(np.minimum(r / radius, 1))) * pitch
+    solid = inside * (0.34 + 0.66 * power ** 0.7)
+    cover = np.clip(0.5 + size.reshape(-1)[nearest] - off, 0, 1) * solid.reshape(-1)[nearest]
+    # The glow on the black round it: faint, and stronger with a voice.
+    work = float(tone[WORK] + tone[ALERT])
+    glow = np.exp(-np.square(np.maximum(far - radius * 0.7, 0) / 5.0)) * there * opened ** 3
+    glow = glow * (0.05 + 0.10 * work + voice * (0.09 + 0.26 * meter.level))
+    out = np.empty((*far.shape, 4), np.float32)
+    haze = dim * 0.5 + bright * 0.5
+    out[..., :3] = haze * (glow * (1 - cover))[..., None] + colour.reshape(-1, 3)[nearest] * cover[..., None]
+    out[..., 3] = glow * (1 - cover) + cover
     return out
 
 
-# --- the capsule ---------------------------------------------------------------------------
+def paint_sliver(xs: np.ndarray, ys: np.ndarray, k: float, tone: np.ndarray, boot: float | None) -> np.ndarray | None:
+    """What the closed notch shows, as a premultiplied picture: how far the start-up is, or that listening is paused."""
+    def cover(x0: float, y0: float, x1: float, y1: float, strength: float) -> np.ndarray:
+        return np.clip(0.5 - _box(xs, ys, x0, y0, x1, y1, 1.0) * k, 0, 1) * strength
+
+    if boot is not None:  # a short line that fills
+        light = np.maximum(cover(-20, -1, 20, 1, 0.22), cover(-20, -1, -20 + 40 * min(max(boot, 0.05), 1.0), 1, 0.95))
+    elif tone[HALT] > 0.5:
+        light = np.maximum(cover(-3.5, -2, -1.5, 2, 0.75), cover(1.5, -2, 3.5, 2, 0.75))
+    else:
+        return None
+    return np.repeat(light[..., None], 4, axis=2)
+
+
 def _rgb(rgb) -> np.ndarray:
     return np.array(rgb, np.float32) / 255
 
@@ -741,26 +750,9 @@ def _rgb(rgb) -> np.ndarray:
 _COLOURS = {"jarvis": _rgb(style.TEXT), "you": _rgb(style.YOU), "muted": _rgb(style.MUTED),
             "accent": _rgb(style.ACCENT), "ink": _rgb(style.INK), "select": _rgb(style.ACCENT_DIM),
             "white": _rgb((255, 255, 255)), "good": _rgb(style.GREEN), "bad": _rgb(style.RED)}
-# A control on the capsule is white light laid over it, not a colour of its
-# own, so it stands out on ink and on glass alike: at rest, under the mouse, pressed.
+# A control on the notch is white light laid over it, not a colour of its
+# own: at rest, under the mouse, pressed.
 _RAISED, _HOVER, _DOWN = 0.13, 0.22, 0.32
-
-# The light that runs along the rim, as a circle of 512 colours: the accent and
-# its neighbours, the way a glass edge splits white light.
-def _spectrum() -> np.ndarray:
-    stops = np.array([*style.RIM_LIGHT, style.RIM_LIGHT[0]], np.float32) / 255
-    at = np.linspace(0, len(stops) - 1, 512, endpoint=False)
-    i = at.astype(int)
-    part = (at - i)[:, None]
-    part = part * part * (3 - 2 * part)  # ease between the stops, so no colour shows a seam
-    return stops[i] * (1 - part) + stops[i + 1] * part
-
-
-_SPECTRUM = _spectrum()
-
-
-_LAMP = (-0.42, -0.91)  # where the light comes from: up, and a little left (length 1)
-
 
 def _corner(r: float, hw: float, hh: float) -> tuple[float, float]:
     """
@@ -768,7 +760,7 @@ def _corner(r: float, hw: float, hh: float) -> tuple[float, float]:
     it starts bending, the exponent of its curve). A circle has exponent 2 and
     starts bending abruptly at r. Starting 28% earlier with a slightly higher
     exponent removes that jolt while passing through the same diagonal point.
-    A capsule has no room to start earlier, so it stays a circle.
+    A shape with no room to start earlier keeps a circle.
     """
     reach = min(r * 1.28, hw, hh)
     r = min(r, reach)
@@ -788,19 +780,28 @@ def _box(xs, ys, x0: float, y0: float, x1: float, y1: float, r: float, smooth: b
     return out + np.minimum(np.maximum(qx, qy), 0) - reach
 
 
-def _facing(xs, ys, x0: float, y0: float, x1: float, y1: float, r: float) -> tuple[np.ndarray, np.ndarray]:
+def _notch(xs, ys, left: float, right: float, bottom: float) -> np.ndarray:
     """
-    Which way the capsule's edge faces near each point: (right, down), of length 1.
-    Light and the bend of the glass both need it. (0, 0) deep inside, where
-    neither is drawn.
+    Distance from the edge of the notch (negative inside). It is a rounded
+    rectangle whose upper corners lie far above the screen, plus on each side
+    a small curve that leads its wall into the edge of the screen.
     """
-    hw, hh = (x1 - x0) / 2, (y1 - y0) / 2
-    reach, n = _corner(r, hw, hh)
-    dx, dy = xs - (x0 + x1) / 2, ys - (y0 + y1) / 2
-    px, py = np.maximum(np.abs(dx) - (hw - reach), 0), np.maximum(np.abs(dy) - (hh - reach), 0)
-    nx, ny = px ** (n - 1), py ** (n - 1)
-    size = np.maximum(np.hypot(nx, ny), 1e-6)
-    return nx / size * np.sign(dx), ny / size * np.sign(dy)
+    d = _box(xs, ys, left, -200.0, right, bottom, _lower_corner(right - left, bottom), smooth=True)
+    f = _flare(bottom)
+    # Each curve is the space between the wall, the screen's edge and a circle
+    # of radius f. Lower down there is only the wall, so it stops there.
+    out = np.minimum(np.maximum(left - xs, xs - right), f)  # how far to the side of the wall
+    curve = f - np.hypot(out - f, ys - f)
+    return np.minimum(d, np.where((out > -2) & (ys < f), curve, 99.0))
+
+
+def _lower_corner(width: float, height: float) -> float:
+    """The lower corners' radius: they start bending 28% earlier than that (see _corner), below the upper curves."""
+    return min(CORNER, (height - _flare(height)) / 1.28, width / 2)
+
+
+def _flare(height: float) -> float:
+    return min(FLARE, height * 0.36)
 
 
 def _union(a: tuple | None, b: tuple | None) -> tuple | None:
@@ -812,8 +813,8 @@ def _union(a: tuple | None, b: tuple | None) -> tuple | None:
 
 class _Grid:
     """
-    Points at which a capsule is worked out, "squeezed": everything about a
-    capsule happens near its corners. Every column in the long straight middle
+    Points at which a notch is worked out, "squeezed": everything about a
+    notch happens near its corners. Every column in the long straight middle
     is identical, and so is every row. So only the corner areas are kept, plus
     one column and one row that stand for all the rest; spread() puts the
     repeats back.
@@ -848,23 +849,23 @@ class Renderer:
     each colour already multiplied by its opacity.
 
     Three layers, so little is redone per frame:
-      surface  the capsule's body and shadow. Redrawn only while its shape changes.
-      base     surface + glass + words. Redrawn when the words change (or the
-               timer ticks, or the page behind the glass does).
-      moving   the light on the rim, the lead glyph and the time ring, laid on top.
+      surface  the notch's outline and shadow. Redrawn only while its shape changes.
+      base     surface + words. Redrawn when the words change (or the timer ticks).
+      moving   the orb and the time ring, laid on top.
 
     After each call, `dirty` is the rectangle of pixels (left, top, right,
     bottom) that changed, or None if the frame is identical to the last one.
     indicator.py hands only that rectangle to Windows, or nothing at all.
 
-    What makes this fast enough at 225% scale, where a tall card is close to a
-    million pixels (numpy alone would need 100 ms a frame):
-      * Everything soft (the shadow, the glass, the glow) is worked out on a
-        small picture, one point per `step` screen pixels, and enlarged by PIL,
-        whose loops are written in C. Soft things lose nothing by that.
-      * Only what is sharp is done at full size: the 2-3 pixels of the outline.
+    What keeps it fast on a high-resolution screen, where a tall card is close
+    to a million pixels (numpy alone would need 100 ms a frame):
+      * The shadow is worked out on a small picture, one point per `step`
+        screen pixels, and enlarged by PIL, whose loops are written in C. Soft
+        things lose nothing by that.
+      * The notch is plain black, so inside it there is nothing to work out.
+        Only the 2-3 pixels of its outline are mixed.
       * Shapes are worked out "squeezed" (see _Grid): the long straight middle
-        of a capsule is one column repeated, so a tall card costs the same as
+        of a notch is one column repeated, so a tall card costs the same as
         a small one.
     """
 
@@ -875,20 +876,16 @@ class Renderer:
         # Each pixel's position in logical pixels: this is where the scale goes in.
         self._xs = ((np.arange(self.w, dtype=np.float32) + 0.5) / k)[None, :]
         self._ys = ((np.arange(self.h, dtype=np.float32) + 0.5) / k)[:, None]
-        self.step = glass.step_for(k)                       # screen pixels per point of the small pictures
+        self.step = max(2, round(2.67 * k))                 # screen pixels per point of the small shadow picture
         self._surface_key: tuple | None = None
         self._area = (0, 0, 1, 1)
         self._base = np.zeros((self.h, self.w, 4), np.uint8)
         self._base_key: tuple | None = None
-        self._body_key = None  # what the bare capsule in _bare (no words) was drawn for
-        self._bare: np.ndarray | None = None
         self._base_area: tuple | None = None
         self._out = np.zeros((self.h, self.w, 4), np.uint8)  # one buffer, reused: no new 1 MB array per frame
         self._moving_key: tuple | None = None
         self._moving_area: tuple | None = None
         self._masks: dict[tuple, np.ndarray] = {}
-        self._glow: tuple | None = None                      # the lit rim, once it has been needed (see _glow_band)
-        self._quiet = _COLOURS["muted"]                      # secondary text: a little lighter on glass
         self.dirty: tuple[int, int, int, int] | None = None
 
     # -- layers --
@@ -900,11 +897,8 @@ class Renderer:
         if surface_key != self._surface_key:
             self._draw_surface(look)
             self._surface_key = surface_key
-            self._glow = None  # it belonged to the old shape
         live = (look.card.timer, look.card.caret, look.caret_on) if look.card else None
-        pane = look.pane if look.glassy > 0.01 and look.presence > 0.99 else None
-        see_through = (pane.serial, round(look.glassy, 2), look.at[0] - pane.x, look.at[1] - pane.y) if pane else None
-        base_key = (surface_key, see_through, look.card.key() if look.card else None, live,
+        base_key = (surface_key, look.card.key() if look.card else None, live,
                     look.old_card.key() if look.old_card else None, round(look.fade, 2), round(look.appear, 2),
                     look.hover, look.pressed, round(look.scroll, 1),
                     None if look.reveal == math.inf else round(look.reveal, 1),
@@ -912,7 +906,7 @@ class Renderer:
         changed = None
         if base_key != self._base_key:
             old = self._base_area
-            self._draw_base(look, pane)
+            self._draw_base(look)
             self._base_key = base_key
             changed = _union(old, self._base_area)
             self._copy(changed)
@@ -922,24 +916,22 @@ class Renderer:
         lx, ly = lead_point(look)
         opened = min(1.0, max(0.0, (look.height - REST_H) / (ROW - REST_H)))
         if look.card is not None and look.card.kind == "live":
-            opened = max(opened, look.appear)  # low, but it does show its glyph
-        # The glyph makes room for a large answer, and fades as that comes and goes.
+            opened = max(opened, look.appear)  # low, but it does show its ring
+        # The orb makes room for a large answer, and fades as that comes and goes.
         shown = has_lead(look.card) * look.fade + has_lead(look.old_card or look.card) * (1 - look.fade)
         clock = self._ring(look, ring) if opened > 0.95 and look.appear > 0.5 else None
         weights = tuple(np.round(look.tone, 2).tolist())
-        moving_key = (round(lx * self.k * 2), round(ly * self.k * 2), round(opened, 2), weights,
-                      tuple(np.round(meter.bar_heights() * self.k).tolist()) if weights[4] else None,
-                      round(meter.turn, 3) if weights[5] else None,
+        alive = weights[LISTEN] or weights[WORK] or weights[SPEAK]
+        moving_key = (round(lx * self.k), round(ly * self.k), round(opened, 2), weights,
+                      (round(meter.time, 3), round(float(meter.history.sum()), 2)) if alive else None,
                       None if clock is None else (round(clock[0] * self.k), round(clock[1] * self.k), clock[2],
                                                   round(clock[3] * TAU * clock[2] * self.k), clock[4]),
                       None if boot is None else round(boot, 2), round(look.presence, 2), round(shown, 2),
-                      round(meter.part, 3) if weights[8] else None,
-                      (round(meter.flow, 3), round(meter.level, 2)) if self._lit(look, opened) else None)
+                      round(meter.part, 3) if weights[CLOCK] else None)
         if moving_key != self._moving_key:
             old = self._moving_area
             self._copy(old)  # take the old moving parts off again
-            self._moving_area = self._lay_glow(meter, look, opened) if self._lit(look, opened) else None
-            self._moving_area = _union(self._moving_area, self._lay_lead(meter, look, lx, ly, opened, boot, shown))
+            self._moving_area = self._lay_lead(meter, look, lx, ly, opened, boot, shown)
             if clock is not None:
                 self._moving_area = _union(self._moving_area, self._lay_ring(clock, look.presence))
             self._moving_key = moving_key
@@ -956,247 +948,81 @@ class Renderer:
         return int(round(v * self.k))
 
     def _draw_surface(self, look: Look) -> None:
-        """Work out the capsule's shape: its sharp outline at full size, its shadow and rim on the small grid."""
+        """Work out the notch's shape: its sharp outline at full size, its shadow on the small grid."""
         k, n = self.k, self.step
-        box = left, top, right, bottom = plate_box(look)
-        radius = min(CORNER, (bottom - top) / 2, (right - left) / 2)
+        left, top, right, bottom = box = plate_box(look)
+        flare = _flare(bottom)
         reach = CORNER * 1.28 + 2  # how far the corners' influence goes
 
-        # The small grid covers the shadow too. Its corner is a multiple of n,
-        # so it lines up with the small pictures of the screen (glass.py).
+        # The shadow lifts an open notch off the page. The thin sliver has
+        # hardly any, and a bigger surface floats higher: its shadow is softer
+        # and falls further.
         x0 = max(0, self._px(left - SHADOW_SIDE)) // n * n
-        y0 = max(0, self._px(top - SHADOW_TOP)) // n * n
         cols = -(-(min(self.w, self._px(right + SHADOW_SIDE)) - x0) // n)
-        rows = -(-(min(self.h, self._px(bottom + SHADOW_BOTTOM)) - y0) // n)
+        rows = -(-min(self.h, self._px(bottom + SHADOW_BOTTOM)) // n)
         small = _Grid((x0 + (np.arange(cols, dtype=np.float32) + 0.5) * n) / k,
-                      (y0 + (np.arange(rows, dtype=np.float32) + 0.5) * n) / k, box, max(reach, RIM) + 14)
-        d = _box(small.xs, small.ys, *box, radius, smooth=True)
-        nx, ny = _facing(small.xs, small.ys, *box, radius)
-        toward = nx * _LAMP[0] + ny * _LAMP[1]
-        sheen = 0.05 * np.clip(toward, 0, 1) * np.exp(-np.square(np.minimum(d, 0) / 9.0))
-        self._small, self._soft = small, (d, nx, ny, sheen)
-
-        # Two shadows: a tight one that defines the edge and a wide soft one
-        # that lifts the capsule off the page. A bigger surface floats higher:
-        # its shadow is softer and falls further.
-        size = min(1.0, (bottom - top) / ROW)
-        tall = min(1.0, max(0.0, (bottom - top - ROW) / 160))
+                      (np.arange(rows, dtype=np.float32) + 0.5) * n / k, box, reach + 14)
+        size = min(1.0, bottom / ROW)
+        tall = min(1.0, max(0.0, (bottom - ROW) / 160))
 
         def shadow(shift: float, soft: float, strength: float) -> np.ndarray:
-            far = _box(small.xs, small.ys, left, top + shift, right, bottom + shift, radius, smooth=True)
+            far = _box(small.xs, small.ys, left, -200.0, right, bottom + shift, _lower_corner(right - left, bottom), smooth=True)
             return strength * np.exp(-np.square(np.maximum(far + soft * 0.6, 0) / soft))
 
-        shade = 1 - (1 - shadow(1.5, 4.0, 0.20)) * (1 - shadow(3 + 6 * size + 4 * tall, 7 + 9 * size + 5 * tall, 0.26))
+        shade = 1 - (1 - shadow(1.0, 4.0, 0.22 * size)) * (1 - shadow(2 + 5 * size + 3 * tall, 7 + 9 * size + 5 * tall, 0.28 * size))
         shade = Image.fromarray((small.spread(shade) * 255 + 0.5).astype(np.uint8))
-        x1, y1 = min(x0 + cols * n, self.w), min(y0 + rows * n, self.h)
-        self._area = (x0, y0, x1, y1)
-        self._shade = np.asarray(shade.resize((cols * n, rows * n), Image.Resampling.BILINEAR))[:y1 - y0, :x1 - x0]
+        x1, y1 = min(x0 + cols * n, self.w), min(rows * n, self.h)
+        self._area = (x0, 0, x1, y1)
+        self._shade = np.asarray(shade.resize((cols * n, rows * n), Image.Resampling.BILINEAR))[:y1, :x1 - x0]
 
         # The outline at full size.
-        px0, py0 = max(0, int(left * k)), max(0, int(top * k))
-        px1, py1 = min(self.w, int(right * k) + 1), min(self.h, int(bottom * k) + 1)
-        self._plate = (px0, py0, px1, py1)
-        fine = _Grid(self._xs[0, px0:px1], self._ys[py0:py1, 0], box, reach)
-        d = _box(fine.xs, fine.ys, *box, radius, smooth=True)
+        px0, px1 = max(0, int((left - flare) * k)), min(self.w, int((right + flare) * k) + 1)
+        py1 = min(self.h, int(bottom * k) + 1)
+        self._plate = (px0, 0, px1, py1)
+        fine = _Grid(self._xs[0, px0:px1], self._ys[:py1, 0], box, reach)
+        d = _notch(fine.xs, fine.ys, left, right, bottom)
         cover = np.clip(0.5 - d * k, 0.0, 1.0)
-        # The light on the edge, as if from a lamp above and a little to the
-        # left: a crisp line where the edge faces it, and a weaker one on the
-        # opposite side (light that went through and hit the far edge).
-        nx, ny = _facing(fine.xs, fine.ys, *box, radius)
-        toward = nx * _LAMP[0] + ny * _LAMP[1]
-        line = np.clip(1.0 - np.abs(d + 0.6) * min(k, 1.7), 0.0, 1.0)
-        line = line * (0.10 + 0.42 * np.clip(toward, 0, 1) ** 2 + 0.20 * np.clip(-toward, 0, 1) ** 3)
-        self._fine, self._cover = fine, cover
+        # A hairline of light just inside the edge, so black on a black page still has a shape.
+        line = np.clip(1.0 - np.abs(d + 0.6) * min(k, 1.7), 0.0, 1.0) * 0.13
         # Pixels that are a mix of things, as a list: where, how solid, how lit.
         ys, xs = np.nonzero(fine.spread(((cover > 0) & (cover < 1)) | (line > 0.004)))
         r, c = fine.row[ys], fine.column[xs]
         cover, line = cover[r, c], line[r, c]
-        shade = self._shade[np.minimum(ys + py0 - y0, y1 - y0 - 1), np.minimum(xs + px0 - x0, x1 - x0 - 1)] / 255
-        self._edge = ((ys + py0) * self.w + xs + px0, cover[:, None], line[:, None], (cover + shade * (1 - cover)) * 255, d[r, c])
-        # Which pixels are the body: everything in the straight middle, and in
-        # the corner rows the ones inside the curve.
-        self._bend_rows = min(int(reach * k) + 1, (py1 - py0 + 1) // 2)
-        self._inside = (fine.spread(self._cover > 0, slice(0, self._bend_rows)),
-                        fine.spread(self._cover > 0, slice(py1 - py0 - self._bend_rows, None)))
+        shade = self._shade[np.minimum(ys, y1 - 1), np.minimum(xs + px0 - x0, x1 - x0 - 1)] / 255
+        lit = line * cover * 255
+        self._edge = (ys * self.w + xs + px0,
+                      np.stack([lit, lit, lit, (cover + shade * (1 - cover)) * 255], axis=1).astype(np.float32) + 0.5)
+        # Which pixels are the body: everything in the straight middle rows,
+        # and in the rows with a curve the ones inside it.
+        self._fine, self._cover = fine, np.clip(0.5 - d * k, 0.0, 1.0)  # words and buttons stay inside it (_over)
+        self._bends = [(0, min(int((flare + 1) * k) + 1, py1)), (max(0, py1 - int(reach * k) - 1), py1)]
+        self._inside = [fine.spread(d < 0, slice(a, b)) for a, b in self._bends]
+        self._walls = max(0, round((left * k) - px0)), min(px1, round(right * k)) - px0
 
-    # -- glass --
-    def _body(self, look: Look, pane: glass.Pane | None) -> np.ndarray:
-        """
-        The capsule's body as a small picture (blue first): plain ink, or what
-        is behind it. Near the rim the glass bends: the edge shows what lies
-        further out, more so the closer to the edge, like the thick border of
-        a magnifying glass.
-        """
-        d, nx, ny, sheen = self._soft
-        grid, n = self._small, self.step
-        rows, cols = len(grid.row), len(grid.column)
-        ink = np.array(style.INK, np.float32)
-        if pane is None:
-            rgb = np.broadcast_to(ink, (rows, cols, 3))
-        else:
-            # Which part of the picture lies under the capsule. A capsule being
-            # dragged is a few pixels ahead of its picture: slide, don't fail.
-            x = min(max((look.at[0] + self._area[0] - pane.x) / n, 0.0), max(pane.soft.width - cols, 0))
-            y = min(max((look.at[1] + self._area[1] - pane.y) / n, 0.0), max(pane.soft.height - rows, 0))
-            box = (x, y, min(x + cols, pane.soft.width), min(y + rows, pane.soft.height))
-            soft, clear = (np.asarray(p.resize((cols, rows), Image.Resampling.BILINEAR, box=box), np.float32)
-                           for p in (pane.soft, pane.clear))
-            ys, xs = np.nonzero(grid.spread(d > -RIM))
-            r, c = grid.row[ys], grid.column[xs]
-            depth = np.clip(1 + d[r, c] / RIM, 0, 1)
-            bend = depth * depth * 20.0 * self.k / n
-            fx = np.clip(xs + nx[r, c] * bend, 0, cols - 1.001)
-            fy = np.clip(ys + ny[r, c] * bend, 0, rows - 1.001)
-            ix, iy = fx.astype(np.intp), fy.astype(np.intp)
-            tx, ty = (fx - ix)[:, None], (fy - iy)[:, None]
-            # The bent spot falls between four points: mix them by closeness.
-            near = ((clear[iy, ix] * (1 - tx) + clear[iy, ix + 1] * tx) * (1 - ty)
-                    + (clear[iy + 1, ix] * (1 - tx) + clear[iy + 1, ix + 1] * tx) * ty)
-            blend = (depth * depth * (3 - 2 * depth))[:, None]
-            rgb = soft
-            rgb[ys, xs] += (near - rgb[ys, xs]) * blend
-            if look.glassy < 0.99:  # still turning from ink into glass
-                rgb = ink + (rgb - ink) * look.glassy
-        rgb = rgb + (255 - rgb) * grid.spread(sheen)[..., None]
-        out = np.full((rows, cols, 4), 255, np.uint8)
-        out[..., :3] = rgb[..., ::-1] + 0.5
-        return out
-
-    def _lay_body(self, look: Look, pane: glass.Pane | None) -> None:
+    def _lay_body(self, look: Look) -> None:
         """Shadow, body and outline onto the base."""
         x0, y0, x1, y1 = self._area
-        px0, py0, px1, py1 = self._plate
+        px0, _, px1, py1 = self._plate
         whole = self._base.view(np.uint32)[..., 0]  # a pixel is 4 bytes; seen as one number it moves in one go
         np.left_shift(self._shade, 24, out=whole[y0:y1, x0:x1], dtype=np.uint32, casting="unsafe")
-        n = self.step
-        box = ((px0 - x0) / n, (py0 - y0) / n, (px1 - x0) / n, (py1 - y0) / n)
-        body = Image.fromarray(self._body(look, pane), "RGBA").resize((px1 - px0, py1 - py0), Image.Resampling.BILINEAR, box=box)
-        body = np.asarray(body).view(np.uint32)[..., 0]
-        plate, c = whole[py0:py1, px0:px1], self._bend_rows
-        h = py1 - py0
-        np.copyto(plate[:c], body[:c], where=self._inside[0])
-        np.copyto(plate[h - c:], body[h - c:], where=self._inside[1])
-        plate[c:h - c] = body[c:h - c]
-        # The outline: body and its line of light, over the shadow.
-        at, cover, line, solid, _ = self._edge
-        rgb = body.reshape(-1).view(np.uint8).reshape(-1, 4)[(at // self.w - py0) * (px1 - px0) + at % self.w - px0, :3].astype(np.float32)
-        out = np.empty((len(at), 4), np.uint8)
-        out[:, :3] = (rgb + (255 - rgb) * line) * cover + 0.5
-        out[:, 3] = solid + 0.5
-        self._base.reshape(-1, 4)[at] = out
+        black, plate = np.uint32(0xFF000000), whole[:py1, px0:px1]
+        (_, upper), (lower, _) = self._bends
+        if upper < lower:
+            plate[upper:lower, self._walls[0]:self._walls[1]] = black
+        for (a, b), inside in zip(self._bends, self._inside):
+            np.copyto(plate[a:b], black, where=inside)
+        at, pixels = self._edge
+        self._base.reshape(-1, 4)[at] = pixels
         if look.presence < 0.995:
             area = self._base[y0:y1, x0:x1]
             area[...] = area * look.presence + 0.5
 
-    # -- the light on the rim --
-    @staticmethod
-    def _lit(look: Look, opened: float) -> bool:
-        """Listening, working, speaking and errors light the rim; a finished answer does not."""
-        return opened > 0.5 and float(look.tone[4] + look.tone[5] + look.tone[6]) > 0.02
-
-    def _along(self, look: Look, px: np.ndarray, py: np.ndarray) -> np.ndarray:
-        """
-        How far along the capsule's outline each point is, 0..511, clockwise
-        from the top left corner. Straight pieces go by distance and corners by
-        angle, so light travels at the same speed everywhere.
-        """
-        left, top, right, bottom = plate_box(look)
-        r = min(CORNER, (bottom - top) / 2, (right - left) / 2)
-        cx, cy = np.clip(px, left + r, right - r), np.clip(py, top + r, bottom - r)
-        flat, side, bow = right - left - 2 * r, bottom - top - 2 * r, math.pi / 2 * r
-        across, down = cx - (left + r), cy - (top + r)
-        quarter = np.arctan2(py - cy, px - cx) / (math.pi / 2) + 1  # 0 = top, 1 = right, 2 = bottom, 3 = left
-        whole = 2 * flat + 2 * side + 4 * bow
-        along = np.where(quarter < 0, whole + bow * quarter,
-                np.where(quarter <= 1, across + down + bow * quarter,
-                np.where(quarter <= 2, flat + down + (flat - across) + bow * quarter,
-                         2 * flat + side + (side - down) + bow * quarter)))
-        return (along / whole * 512).astype(np.intp) % 512
-
-    def _glow_band(self, look: Look) -> tuple:
-        """What the light on the rim needs to know about this shape: its soft part on the small grid, its line at full size."""
-        x0, y0, _, _ = self._area
-        grid, d = self._small, self._soft[0]
-        ys, xs = np.nonzero(grid.spread((d > -GLOW_IN) & (d < GLOW_OUT)))
-        r, c = grid.row[ys], grid.column[xs]
-        far = d[r, c]
-        soft = np.where(far < 0, np.exp(-np.square(far / 4.4)), np.exp(-np.square(far / 6.4))) * 0.50
-        where = self._along(look, (x0 + (xs + 0.5) * self.step) / self.k, (y0 + (ys + 0.5) * self.step) / self.k)
-        # Only strips along the four sides hold any light; the middle is skipped.
-        n, rows, cols = self.step, len(grid.row), len(grid.column)
-        t, b, l, rt = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
-        deep = int((GLOW_IN + GLOW_OUT + CORNER * 0.4) * self.k / n) + 2
-        if b - t <= 2 * deep + 2:
-            strips = [(l, t, rt, b)]
-        else:
-            strips = [(l, t, rt, t + deep), (l, b - deep, rt, b), (l, t + deep, l + deep, b - deep), (rt - deep, t + deep, rt, b - deep)]
-        at, cover, _, _, edge = self._edge
-        crisp = np.clip(1 - np.abs(edge + 0.7) * self.k * 0.7, 0, 1) * cover[:, 0] * 0.55
-        keep = crisp > 0.01
-        at, crisp = at[keep], crisp[keep]
-        along = self._along(look, self._xs[0, at % self.w], self._ys[at // self.w, 0])
-        area = (x0 + l * n, y0 + t * n, min(x0 + rt * n, self.w), min(y0 + b * n, self.h))
-        return (ys, xs, where, soft.astype(np.float32), (rows, cols), strips, at, along, crisp[:, None].astype(np.float32), area)
-
-    def _lay_glow(self, meter: Meter, look: Look, opened: float) -> tuple:
-        """
-        Light along the rim says what state this is, readable from the corner of
-        your eye: it breathes with a voice (yours or Jarvis's), runs round
-        while Jarvis works, and is red when something went wrong.
-        """
-        if self._glow is None:
-            self._glow = self._glow_band(look)
-        ys, xs, where, soft, (rows, cols), strips, at, along, crisp, area = self._glow
-        voice, work, wrong = (float(v) for v in look.tone[4:7])
-        turn = np.arange(512, dtype=np.float32) / 512
-        # Two slow waves in opposite directions, so the light never looks like a pattern going round.
-        waves = 0.62 + 0.24 * np.sin(TAU * (turn * 2 + meter.flow)) + 0.14 * np.sin(TAU * (turn * 3 - meter.flow * 2))
-        behind = (meter.flow * 3 - turn) % 1.0              # how far behind the running light's head
-        comet = np.exp(-np.square(behind / 0.20)) + np.exp(-np.square((1 - behind) / 0.02))
-        amount = voice * waves * (0.22 + 0.95 * min(1.0, meter.level * 1.25)) + work * (0.10 + 0.95 * comet) + wrong * 0.55
-        shine = (np.clip(amount, 0, 1) * look.presence * min(1.0, (opened - 0.5) * 2)).astype(np.float32)
-        colour = np.roll(_SPECTRUM, -int(meter.flow * 512), axis=0)
-        colour = (colour * (1 - wrong) + _COLOURS["bad"] * wrong) * 255
-        paint = np.concatenate([colour[:, ::-1], np.full((512, 1), 255)], axis=1).astype(np.float32)  # blue first, solid
-
-        # The soft part: colours and their strength on the small grid, enlarged
-        # and laid on by PIL. The colours are spread a little past where they
-        # are needed, or enlarging would mix black into the outer edge.
-        colours = np.empty((rows, cols, 4), np.uint8)
-        colours[...] = paint[int(meter.flow * 512) % 512]
-        colours[ys, xs] = paint[where]
-        mask = np.zeros((rows, cols), np.uint8)
-        mask[ys, xs] = soft * shine[where] * 255
-        colours, mask = Image.fromarray(colours, "RGBA"), Image.fromarray(mask)
-        x0, y0, _, _ = self._area
-        n = self.step
-        for l, t, r, b in strips:
-            view = self._out[y0 + t * n:y0 + b * n, x0 + l * n:x0 + r * n]
-            size = ((r - l) * n, (b - t) * n)
-            lit = Image.fromarray(view, "RGBA")
-            sheet = colours.crop((l, t, r, b)).resize(size, Image.Resampling.NEAREST).crop((0, 0, *lit.size))
-            lit.paste(sheet, (0, 0), mask.resize(size, Image.Resampling.BILINEAR, box=(l, t, r, b)).crop((0, 0, *lit.size)))
-            view[...] = np.asarray(lit)
-        # The crisp line on the very edge, at full size.
-        a = crisp * shine[along][:, None]
-        flat = self._out.reshape(-1, 4)
-        flat[at] = (paint[along] * a + flat[at] * (1 - a) + 0.5).astype(np.uint8)
-        return area
-
-    def _draw_base(self, look: Look, pane: glass.Pane | None = None) -> None:
+    def _draw_base(self, look: Look) -> None:
         if self._base_area is not None:
             bx0, by0, bx1, by1 = self._base_area
             self._base[by0:by1, bx0:bx1] = 0  # wipe what the last base covered
         self._base_area = self._area
-        x0, y0, x1, y1 = self._area
-        body_key = (self._surface_key, (pane.serial, round(look.glassy, 2), look.at[0] - pane.x, look.at[1] - pane.y) if pane else None,
-                    round(look.glassy, 2))
-        if body_key == self._body_key:  # only the words changed (typing, a reply coming in): the glass is still good
-            self._base[y0:y1, x0:x1] = self._bare
-        else:
-            self._lay_body(look, pane)
-            self._bare, self._body_key = self._base[y0:y1, x0:x1].copy(), body_key
-        self._quiet = _COLOURS["muted"] + (_rgb(style.MUTED_ON_GLASS) - _COLOURS["muted"]) * (look.glassy if pane else 0.0)
+        self._lay_body(look)
         words = min(1.0, max(0.0, (look.appear - 0.35) / 0.65)) * look.presence  # it opens first, then the words
         if look.old_card is not None and look.fade < 1.0:
             # Old words out, then new words in, so two texts never lie on each other.
@@ -1220,23 +1046,38 @@ class Renderer:
         return ax0, ay0, ax1, ay1
 
     def _lay_lead(self, meter: Meter, look: Look, lx: float, ly: float, opened: float, boot: float | None,
-                  shown: float = 1.0):
-        x0, y0 = int((lx - LEAD_W / 2) * self.k), int((ly - LEAD_H / 2) * self.k)
-        x1, y1 = int((lx + LEAD_W / 2) * self.k) + 1, int((ly + LEAD_H / 2) * self.k) + 1
-        x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, self.w), min(y1, self.h)
-        picture = paint_lead(self._xs[:, x0:x1] - lx, self._ys[y0:y1] - ly, self.k, meter, look.tone, opened, boot)
-        return self._lay_over(picture * (look.presence * shown), x0, y0)
+                  shown: float = 1.0) -> tuple | None:
+        """The orb, a timer's ring, or what the sliver has to say."""
+        # The middle is a whole pixel, so the lights stay sharp (see _lights).
+        mx, my = round(lx * self.k - 0.5), round(ly * self.k - 0.5)
+        half_w, half_h = round(LEAD_W * self.k / 2), round(LEAD_H * self.k / 2)
+        x0, y0 = mx - half_w, my - half_h
+        area = None
+        if opened > 0.02 and look.tone[LISTEN:CLOCK].max() > 0.01:
+            area = self._lay_over(paint_orb(self.k, meter, look.tone, opened) * (look.presence * shown), x0, y0)
+        xs = ((np.arange(2 * half_w + 1, dtype=np.float32) + x0 + 0.5) / self.k - lx)[None, :]
+        ys = ((np.arange(2 * half_h + 1, dtype=np.float32) + y0 + 0.5) / self.k - ly)[:, None]
+        if opened < 0.99 and (closed := paint_sliver(xs, ys, self.k, look.tone, boot)) is not None:
+            area = _union(area, self._lay_over(closed * ((1 - opened) * look.presence), x0, y0))
+        if look.tone[CLOCK] * opened > 0.01:  # a timer: what is left of its ring
+            band = np.clip((1.15 - np.abs(np.hypot(xs, ys) - 5.2)) * self.k + 0.5, 0.0, 1.0)
+            turn = (np.arctan2(xs, -ys) / TAU) % 1.0
+            left = np.clip((meter.part - turn) * TAU * 5.2 * self.k + 0.5, 0, 1)
+            a = (band * (0.18 + 0.82 * left) * look.tone[CLOCK] * opened * look.presence)[..., None]
+            colour = 1 + (look.tone[3:6] - 1) * left[..., None]
+            area = _union(area, self._lay_over(np.concatenate([colour * a, a], axis=2).astype(np.float32), x0, y0))
+        return area
 
     def _ring(self, look: Look, ring: float) -> tuple[float, float, float, float, bool] | None:
         """(centre x, centre y, radius, how much is lit, is Jarvis speaking), or None for no ring."""
         card = look.card
         if not 0.004 < ring < 0.995 or card is None or card.kind != "status" or is_level(card):
             return None
-        speaking = bool(look.tone[4] > 0.5 and look.tone[0] < 0.6)  # accent bars: Jarvis's own voice
+        speaking = bool(look.tone[SPEAK] > 0.5)
         for name, x0, y0, x1, y1 in regions(look, card):
             if name in ("stop", "copy"):
                 return (x0 + x1) / 2, (y0 + y1) / 2, ACTION_R - 0.9, ring, speaking
-        return (*lead_point(look), 13.0, ring, speaking)
+        return (*lead_point(look), 17.5, ring, speaking)
 
     def _lay_ring(self, clock: tuple[float, float, float, float, bool], presence: float):
         cx, cy, radius, part, speaking = clock
@@ -1263,7 +1104,7 @@ class Renderer:
             mid = top + LIVE_H / 2
             self._text(card.title, "live", left + 31, mid, _COLOURS["jarvis"], alpha, right)
             if card.timer:
-                self._text(card.timer, "key", left + 37 + width_of(card.title, "live"), mid, self._quiet, alpha, right)
+                self._text(card.timer, "key", left + 37 + width_of(card.title, "live"), mid, _COLOURS["muted"], alpha, right)
             return
         if is_level(card):
             return self._level(card.glance, look, alpha)
@@ -1279,20 +1120,20 @@ class Renderer:
             self._text(card.title, "title", x, y + TITLE_H / 2, _COLOURS["jarvis"], alpha, room)
             if card.timer:
                 tx = x + width_of(card.title, "title") + 10
-                self._text(card.timer, "timer", tx, y + TITLE_H / 2 + 0.5, self._quiet, alpha, room)
+                self._text(card.timer, "timer", tx, y + TITLE_H / 2 + 0.5, _COLOURS["muted"], alpha, room)
             y += TITLE_H + (2 if card.steps or card.lines else 0)
         for what, seconds in card.steps:
             mid = y + STEP_H / 2
-            self._icon("done", x + 5, mid, self._quiet, alpha * 0.9, scale=0.66)
-            self._text(what, "small", x + 16, mid, self._quiet, alpha, room)
+            self._icon("done", x + 5, mid, _COLOURS["muted"], alpha * 0.9, scale=0.66)
+            self._text(what, "small", x + 16, mid, _COLOURS["muted"], alpha, room)
             took = f"{seconds:.1f}s"
-            self._text(took, "timer", x + 16 + width_of(what, "small") + 8, mid, self._quiet, alpha * 0.55, room)
+            self._text(took, "timer", x + 16 + width_of(what, "small") + 8, mid, _COLOURS["muted"], alpha * 0.55, room)
             y += STEP_H
         if card.lines:
             self._lines(card, look, x, y, room, alpha)
             y += visible_lines(card) * BODY_H
         if card.foot:
-            self._text(card.foot, "small", x, y + 2 + STEP_H / 2, self._quiet, alpha, room)
+            self._text(card.foot, "small", x, y + 2 + STEP_H / 2, _COLOURS["muted"], alpha, room)
         self._buttons(card, look, alpha)
 
     def _hero(self, card: Card, look: Look, alpha: float) -> None:
@@ -1301,7 +1142,7 @@ class Renderer:
         left, top, right, _ = plate_box(look)
         x, y, room = left + HERO_X, top + PAD_Y + 4, right - HERO_X
         if g.label:
-            self._text(g.label, "small", x, y + HERO_LABEL / 2, self._quiet, alpha, right - RIGHT_ROOM)
+            self._text(g.label, "small", x, y + HERO_LABEL / 2, _COLOURS["muted"], alpha, right - RIGHT_ROOM)
             y += HERO_LABEL
         mid = y + HERO_VALUE / 2
         end = x + width_of(g.value, "hero")
@@ -1317,7 +1158,7 @@ class Renderer:
             self._picture(line, right - HERO_X - TREND_W + 4, mid - TREND_H / 2 + 5, alpha)
         y += HERO_VALUE
         if g.detail:
-            self._text(g.detail, "small", x, y + HERO_DETAIL / 2, self._quiet, alpha, room)
+            self._text(g.detail, "small", x, y + HERO_DETAIL / 2, _COLOURS["muted"], alpha, room)
             y += HERO_DETAIL
         if card.lines:
             self._lines(card, look, x, y + 10, room, alpha)
@@ -1345,7 +1186,7 @@ class Renderer:
                 if hot or down:
                     self._light(bx0, by0, bx1, by1, ACTION_R, False, down, alpha)
                 self._icon("done" if card.copied else "copy", cx, cy,
-                           _COLOURS["jarvis"] if hot or card.copied else self._quiet, alpha, scale=0.95)
+                           _COLOURS["jarvis"] if hot or card.copied else _COLOURS["muted"], alpha, scale=0.95)
             else:
                 # Filled with the accent only where pressing is always safe.
                 # "Yes" may send or delete something, so it is only named in the
@@ -1392,10 +1233,10 @@ class Renderer:
             track_top, track_bottom = max(y, top + ROW), min(y + shown, bottom - 14)
             bar = max(24.0, (track_bottom - track_top) * shown / (len(card.lines) * BODY_H))
             by = track_top + (track_bottom - track_top - bar) * scroll / limit
-            self._shape(right - 9, by, right - 6, by + bar, 1.5, self._quiet, alpha * 0.45)
+            self._shape(right - 9, by, right - 6, by + bar, 1.5, _COLOURS["muted"], alpha * 0.45)
 
     def _controls(self, card: Card, look: Look, alpha: float) -> None:
-        """The resting capsule's buttons, each with the key that does the same thing."""
+        """The resting notch's buttons, each with the key that does the same thing."""
         for (name, x0, y0, x1, y1), word, key in zip(regions(look, card), ("Talk", "Type", ""), (*card.keys, "")):
             hot, down = look.hover == name, look.pressed == name
             mid = (y0 + y1) / 2
@@ -1407,7 +1248,7 @@ class Renderer:
             self._icon(name, x0 + 18, mid, _COLOURS["jarvis"], alpha)
             self._text(word, "title", x0 + 30, mid, _COLOURS["jarvis"], alpha, x1)
             if key:
-                self._text(key, "key", x0 + 38 + width_of(word, "title"), mid + 0.5, self._quiet, alpha, x1 + 4)
+                self._text(key, "key", x0 + 38 + width_of(word, "title"), mid + 0.5, _COLOURS["muted"], alpha, x1 + 4)
 
     def _input(self, card: Card, look: Look, alpha: float) -> None:
         """The command bar: what you type, and under it what that already finds."""
@@ -1419,7 +1260,7 @@ class Renderer:
         first = max(0, min(at - 3, len(spans) - 4))  # show 4 lines at most, always with the caret's
         room = right - RIGHT_ROOM - 4
         if not card.text:
-            self._text("Ask, open or calculate", "field", x + 3, y + FIELD_LINE / 2, self._quiet, alpha, room)
+            self._text("Ask, open or calculate", "field", x + 3, y + FIELD_LINE / 2, _COLOURS["muted"], alpha, room)
         for row, (a, b) in enumerate(spans[first:first + 4]):
             ly = y + row * FIELD_LINE
             if card.selected and card.selected[0] < b and card.selected[1] > a:
@@ -1460,26 +1301,26 @@ class Renderer:
             self._shape(x0, y0 + 1, x1, y1 - 1, 14, _COLOURS["white"], alpha * (0.24 if down else 0.13))
         x, room = x0 - INSET + TEXT_X + 2, x1 - 14
         if chosen:
-            self._icon("enter", x1 - 18, mid, self._quiet, alpha, scale=0.85)
+            self._icon("enter", x1 - 18, mid, _COLOURS["muted"], alpha, scale=0.85)
             room -= 24
         if r.glance is not None:
             g = r.glance
-            self._text(g.label, "small", x, y0 + 17, self._quiet, alpha, room)
+            self._text(g.label, "small", x, y0 + 17, _COLOURS["muted"], alpha, room)
             self._text(g.value, "big", x - 1, y0 + 42, _COLOURS["jarvis"], alpha, room)
             if g.detail:
-                self._text(g.detail, "small", x + width_of(g.value, "big") + 12, y0 + 44, self._quiet, alpha, room)
+                self._text(g.detail, "small", x + width_of(g.value, "big") + 12, y0 + 44, _COLOURS["muted"], alpha, room)
             if g.icon in pictures.WEATHER:
                 self._picture(pictures.weather(g.icon, self._px(24)), x0 + 5, mid - 12, alpha)
             return
-        self._icon(r.kind, x0 - INSET + LEAD_X + 1, mid, _COLOURS["jarvis"] if chosen else self._quiet, alpha)
+        self._icon(r.kind, x0 - INSET + LEAD_X + 1, mid, _COLOURS["jarvis"] if chosen else _COLOURS["muted"], alpha)
         detail = width_of(r.detail, "small") if r.detail else 0
         if r.detail:
-            self._text(r.detail, "small", room - detail, mid, self._quiet, alpha, room + 2)
+            self._text(r.detail, "small", room - detail, mid, _COLOURS["muted"], alpha, room + 2)
         self._text(cut_short(r.title, "body", room - detail - 16 - x), "body", x, mid, _COLOURS["jarvis"], alpha, room)
 
     # -- drawing tools --
     def _over(self, colour, cover, px: int, py: int) -> None:
-        """Lay a colour, at the opacity in `cover`, on the base at window pixel (px, py), inside the capsule only."""
+        """Lay a colour, at the opacity in `cover`, on the base at window pixel (px, py), inside the notch only."""
         ax0, ay0, ax1, ay1 = self._plate
         h, w = cover.shape
         x0, y0, x1, y1 = max(px, ax0), max(py, ay0), min(px + w, ax1), min(py + h, ay1)
@@ -1595,8 +1436,7 @@ def render_preview(mode: str, card: Card | None, *, k: float = 1.0, level: float
                    ring: float = 0.0, boot: float | None = None, **extra) -> Image.Image:
     """One still picture of the overlay, with no window: for tests, the README and trying out changes."""
     meter = Meter()
-    for i in range(60):  # let the bars reach a typical moment
-        wave = level * (0.45 + 0.55 * abs(math.sin(i * 0.9) * math.sin(i * 0.23 + 1)))
-        meter.advance(1 / 30, wave)
+    for i in range(75):  # let the orb reach a typical moment
+        meter.advance(1 / 60, level * (0.45 + 0.55 * abs(math.sin(i * 0.45) * math.sin(i * 0.115 + 1))))
     meter.part = card.part if card else 0.0
     return straight_rgba(Renderer(k).frame(meter, look_for(card, mode, **extra), ring, boot))

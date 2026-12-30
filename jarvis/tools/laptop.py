@@ -90,7 +90,7 @@ def set_volume(level: int | None = None, change: int | None = None, mute: bool |
         vol.SetMasterVolumeLevelScalar(level / 100, None)
         if level > 0:
             vol.SetMute(0, None)
-    # The bar on the capsule shows where the volume really is now, read back from Windows.
+    # The bar on the notch shows where the volume really is now, read back from Windows.
     now, muted = vol.GetMasterVolumeLevelScalar(), bool(vol.GetMute())
     glance.show(glance.Glance("Muted" if muted else f"{round(now * 100)}%", label="Volume", level=0.0 if muted else now,
                               icon="mute" if muted else "volume"))
