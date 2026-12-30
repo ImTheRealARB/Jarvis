@@ -287,7 +287,7 @@ def test_an_error_outlives_the_conversation_and_goes_with_the_next():
     assert indicator._snapshot().notice is None
 
 
-@pytest.mark.parametrize("status, word", [(None, "reach"), (401, "key"), (429, "busy"), (503, "problem"), (400, "accept")])
+@pytest.mark.parametrize("status, word", [(None, "answering"), (401, "key"), (429, "busy"), (503, "problem"), (400, "accept")])
 def test_model_errors_say_what_is_wrong(status, word):
     title, why = trouble.explain(ModelError("x", status=status))
     assert word in title and why

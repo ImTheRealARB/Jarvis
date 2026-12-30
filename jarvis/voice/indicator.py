@@ -86,7 +86,7 @@ _resume = None  # fn(): start listening again, for the "Resume listening" button
 
 # Words that say what MODE Jarvis is in rather than a step it takes, so they
 # are not listed among the finished steps.
-_NOT_STEPS = ("thinking", "listening", "speaking", "stopped", "error", "hands-free", "loading speech")
+_NOT_STEPS = ("thinking", "listening", "speaking", "stopped", "error", "hands-free", "loading speech", "the model is slow", "no internet")
 
 
 def set_talk_handler(fn) -> None:

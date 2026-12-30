@@ -20,6 +20,8 @@ What it keeps from the library, on purpose:
   answer (45 s for an answer in one piece, which only comes when it is whole).
 - A spare: a streamed request nobody answered in 3 s is sent once more on a new
   connection, and the first answer wins (see _first_answer).
+- A lost connection is noticed within 0.1 to 4 s (online.py) and raised as
+  ModelError(offline=True); brain._stream_round then waits and asks again.
 - Two retries on the same errors the library retried (connection errors,
   timeouts, HTTP 408/409/429/5xx), with a log line for each, so a slow
   answer caused by a retry is never mistaken for a slow model.
@@ -34,7 +36,7 @@ from urllib.parse import urlsplit
 
 import urllib3
 
-from jarvis import config, net
+from jarvis import config, net, online
 
 _URL = config.OPENCODE_GO_BASE_URL.rstrip("/") + "/chat/completions"
 # Connecting takes 25-160 ms, so after 2 s it isn't slow, it is stuck, and a new
@@ -65,11 +67,19 @@ class ModelError(RuntimeError):
     The model server refused or failed the request (after any retries).
     status: the HTTP code it answered with, or None if there was no answer at
     all. voice/trouble.py uses it to tell you what is actually wrong.
+    offline: there was no answer because the internet is gone.
     """
 
-    def __init__(self, message: str, status: int | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, offline: bool = False) -> None:
         super().__init__(message)
         self.status = status
+        self.offline = offline
+
+
+def _no_answer(error) -> ModelError:
+    """The error for "no answer", after checking whose fault it is: the connection's or the server's."""
+    offline = not online.reachable()
+    return ModelError(f"could not reach the model server{' (no internet)' if offline else ''}: {error}", offline=offline)
 
 
 def _headers(session: str) -> dict:
@@ -107,7 +117,8 @@ def _first_answer(ask, cancelled: threading.Event | None, on_slow):
     """
     Run ask(pool); if nothing came back after _SPARE_AFTER, run it a second time
     on a new connection. Returns (the first good answer, whether a spare went
-    out); an error only when no answer is left to wait for.
+    out); an error only when no answer is left to wait for, or when the
+    internet is gone (online.Lost): then neither of them will ever be answered.
 
     Known as a "hedged request". One connection can hang while the next is fine:
     on 2026-12-30 a request sat 19 s in one that had stalled. The price is a
@@ -133,34 +144,40 @@ def _first_answer(ask, cancelled: threading.Event | None, on_slow):
         threading.Thread(target=run, args=(pool,), daemon=True, name="model-request").start()
 
     start(_pool)
-    waiting, spare = 1, False
-    while True:
-        try:
-            result = answers.get(timeout=None if spare else _SPARE_AFTER)
-        except queue.Empty:
-            spare = True
-            if cancelled is None or not cancelled.is_set():
-                print(f"[llm] no answer after {_SPARE_AFTER:.0f} s: asking again on a new connection")
-                if on_slow:
-                    on_slow()
-                start(net.PoolManager(maxsize=1, block=False))
-                waiting += 1
-            continue
-        waiting -= 1
-        good = not isinstance(result, BaseException) and result.status == 200
-        if waiting and not good:
-            if not isinstance(result, BaseException):
-                result.close()
-            continue  # the other one may still make it
-        with lock:
-            over = True
-        while not answers.empty():  # both came in at once
-            if not isinstance(late := answers.get(), BaseException):
-                late.close()
-        if isinstance(result, BaseException):
-            result.spare = spare
-            raise result
-        return result, spare
+    waiting, spare, started = 1, False, time.monotonic()
+    with online.Watch() as line:
+        while True:
+            try:
+                result = answers.get(timeout=0.1)  # an answer ends this wait at once
+            except queue.Empty:
+                if line.lost():
+                    with lock:
+                        over = True
+                    raise online.Lost("the connection was lost while waiting for an answer") from None
+                if not spare and time.monotonic() - started >= _SPARE_AFTER:
+                    spare = True
+                    if cancelled is None or not cancelled.is_set():
+                        print(f"[llm] no answer after {_SPARE_AFTER:.0f} s: asking again on a new connection")
+                        if on_slow:
+                            on_slow()
+                        start(net.PoolManager(maxsize=1, block=False))
+                        waiting += 1
+                continue
+            waiting -= 1
+            good = not isinstance(result, BaseException) and result.status == 200
+            if waiting and not good:
+                if not isinstance(result, BaseException):
+                    result.close()
+                continue  # the other one may still make it
+            with lock:
+                over = True
+            while not answers.empty():  # both came in at once
+                if not isinstance(late := answers.get(), BaseException):
+                    late.close()
+            if isinstance(result, BaseException):
+                result.spare = spare
+                raise result
+            return result, spare
 
 
 def _post(session: str, body: dict, stream: bool,
@@ -195,10 +212,13 @@ def _post(session: str, body: dict, stream: bool,
                 response = ask(_pool)
             else:
                 response, spare = _first_answer(ask, cancelled, on_slow)
+        except online.Lost as error:
+            _pool.clear()  # its connections went with the internet
+            raise ModelError(str(error), offline=True) from error
         except urllib3.exceptions.HTTPError as error:  # no connection, timeout, dropped socket
-            both_failed = getattr(error, "spare", False)  # two connections, no answer: the internet is down, say so now
-            if attempt == _MAX_RETRIES or both_failed:
-                raise ModelError(f"could not reach the model server: {error}") from error
+            both_failed = getattr(error, "spare", False)  # two connections, no answer: a third won't help
+            if attempt == _MAX_RETRIES or both_failed or not online.has_route():
+                raise _no_answer(error) from error
             wait = _retry_wait(attempt, None)
             print(f"[llm] {type(error).__name__} on {path}; retry {attempt + 1} of {_MAX_RETRIES} in {wait:.1f}s")
         else:
@@ -249,7 +269,10 @@ class Stream:
         while True:
             # read1: whatever has arrived (up to 64 KB), without waiting to
             # fill the buffer, so each word is handed on as soon as it lands.
-            data = self._response.read1(65536)
+            try:
+                data = self._response.read1(65536)
+            except urllib3.exceptions.HTTPError as error:  # it stopped half-way
+                raise _no_answer(error) from error
             if not data:
                 return
             pending += data

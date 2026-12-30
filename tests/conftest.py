@@ -2,7 +2,7 @@
 
 import pytest
 
-from jarvis import history, learn, remote, routines, words
+from jarvis import history, learn, online, remote, routines, words
 
 
 @pytest.fixture(autouse=True)
@@ -25,3 +25,11 @@ def own_data(tmp_path, monkeypatch):
     monkeypatch.setattr(words, "_cached", None)
     monkeypatch.setattr(remote, "KEY_FILE", tmp_path / "remote.key")
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def internet(monkeypatch):
+    """The internet is always there in a test, whatever the laptop's Wi-Fi does. test_online.py takes it away."""
+    monkeypatch.setattr(online, "has_route", lambda: True)
+    monkeypatch.setattr(online, "reachable", lambda: True)
+    monkeypatch.setattr(online, "_tell", None)

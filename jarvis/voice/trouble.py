@@ -20,8 +20,10 @@ def explain(error: BaseException) -> tuple[str, str]:
         # say which, or the log is hard to search.
         return "Something broke inside Jarvis", f"{type(error).__name__}: the log has the details."
     status = error.status
-    if status is None:
-        return "Can't reach the model", "Check the internet connection, then try again."
+    if error.offline:
+        return "There's no internet", "Check the Wi-Fi, then try again."
+    if status is None:  # the internet was checked and works (llm._no_answer)
+        return "The model server isn't answering", "Your internet works, so the problem is on its side. Try again in a minute."
     if status in (401, 403):
         return "The model server refused the key", "Check OPENCODE_GO_API_KEY in Settings."
     if status in (402, 429):

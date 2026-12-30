@@ -22,7 +22,7 @@ import time
 import uuid
 from urllib.parse import urlparse
 
-from jarvis import approval, config, glance, instant, learn, llm, narrate, privacy, routines, stop, tags, timing
+from jarvis import approval, config, glance, instant, learn, llm, narrate, online, privacy, routines, stop, tags, timing
 from jarvis.tools import basic, eyes, load_tools, reminders, routine_tools, screen
 from jarvis.voice import jarvis_cursor, takeover
 
@@ -525,6 +525,11 @@ def _trim_history(messages: list) -> None:
 _STOPPED = approval.STOPPED
 
 
+# Plain look-ups on the web: when the internet drops in the middle of one, it
+# waits and runs again (online.look_up). Only tools that change nothing.
+_LOOK_UPS = frozenset({"get_weather", "get_news", "get_market", "read_webpage", "convert_currency"})
+
+
 def _execute_tool_fn(name: str, arguments: str) -> str:
     """Parse JSON arguments and invoke a registered tool function."""
     fn = TOOL_FUNCTIONS.get(name)
@@ -544,7 +549,7 @@ def _execute_tool_fn(name: str, arguments: str) -> str:
         screen.forget_press_capture()
         screen.forget_picture()
     try:
-        return str(fn(**kwargs))
+        return str(online.look_up(lambda: fn(**kwargs)) if name in _LOOK_UPS else fn(**kwargs))
     except Exception as e:  # report the failure to the model, so it can tell you
         print(f"[jarvis] tool {name} failed: {e}")
         return f"Error running {name}: {e}"
@@ -695,8 +700,33 @@ def _open_stream(session: str, **request):
     return box["stream"]
 
 
+_RESENDS = 4  # one request can meet more than one gap, but it must end
+
+
 def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clock=None,
                   answer_now: bool = False) -> dict | None:
+    """
+    _one_try, and once more when the internet went away in the middle: wait for
+    it (online.py says so on screen), then send the same request again.
+
+    Safe to repeat: the tools a reply asks for run only after the whole reply is
+    in. Not repeated once a sentence was said: you would hear it twice.
+    """
+    for left in range(_RESENDS, -1, -1):
+        try:
+            return _one_try(messages, tools, session_id, on_sentence, clock, answer_now)
+        except llm.ModelError as error:
+            if not error.offline or getattr(error, "said", False) or not left:
+                raise
+            print(f"[online] {error}")
+            if not online.wait_until_back():
+                if stop.requested():
+                    return None
+                raise
+
+
+def _one_try(messages: list, tools: list, session_id: str, on_sentence, clock=None,
+             answer_now: bool = False) -> dict | None:
     """
     One request to the model, STREAMED: the reply arrives word by word.
     `clock`: this request's timing.Clock (or None), marked when the first word arrives.
@@ -719,7 +749,7 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clo
 
     def on_slow() -> None:  # the wait is explained instead of looking stuck
         slow.set()
-        _set_hud(status="Slow connection, trying again")
+        _set_hud(status="The model is slow, asking again")  # a lost connection is told apart: online.py
 
     if answer_now:
         extra["tool_choice"] = "none"  # the tools stay in the request, so its cached start still matches
@@ -783,6 +813,9 @@ def _stream_round(messages: list, tools: list, session_id: str, on_sentence, clo
                 partial = getattr(on_sentence, "partial", None)
                 if partial is not None and " " in pending:
                     partial(pending.rsplit(" ", 1)[0])
+    except llm.ModelError as error:
+        error.said = bool(on_sentence) and pending.strip() != text.strip()  # a sentence went out already
+        raise
     finally:
         # Always close the HTTP stream cleanly (critical if stopped mid-stream).
         try:
@@ -961,6 +994,23 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
             _set_hud(caption=line)
 
         narrate.use(speak_from_tool)
+        told = False
+
+        def internet(lost: bool) -> bool:
+            """The internet went away (True) or came back (False): see online.use."""
+            nonlocal told
+            if not lost:
+                _set_hud(status="Thinking")
+                return True
+            if gates:  # maybe not said to Jarvis at all, and that can't be checked now: don't do it minutes later
+                return False
+            _set_hud(status="No internet, waiting for it")
+            if spoken and not told:
+                speak("The internet dropped. I'll carry on when it's back.")
+            told = True
+            return True
+
+        online.use(internet)
 
     acted = False  # has a tool that changes something run in this request?
     # Requests with one fixed meaning ("volume up", "next tab") skip the model:
@@ -1216,6 +1266,7 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
     finally:
         jarvis_cursor.release()  # your pointer goes back to normal, whatever happened
         narrate.use(None)  # outside a request, tools must not speak with a stale speaker
+        online.use(None)  # and nothing waits for the internet unseen
         if guard is not None:
             guard.disarm()
 
