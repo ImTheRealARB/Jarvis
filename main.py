@@ -229,7 +229,12 @@ def _start_helpers() -> None:
         browse.warm_up()  # the browser asks the owner to click Allow: now, not on the first search
         # The Start-menu app list for open_app: a PowerShell run of ~2.6 s
         # that used to start at import time, during the start (AUDIT M2).
-        desktop.start_loading_apps()
+        if args.no_voice:
+            desktop.start_loading_apps()
+        else:
+            from jarvis.voice import app_icons
+
+            desktop.start_loading_apps(then=app_icons.load)  # the icons are for the command bar
     if config.CURSOR_TINT and not args.no_voice:
         from jarvis.voice import jarvis_cursor
 
@@ -294,12 +299,20 @@ else:
 
         return desktop.app_names()
 
+    def _open_apps() -> list:
+        if not config.ALLOW_DESKTOP:
+            return []
+        from jarvis.tools import windows
+
+        return windows.open_apps()
+
     # What the command bar offers while you type.
-    suggest.use(brain.TOOL_FUNCTIONS, _known_apps)
+    suggest.use(brain.TOOL_FUNCTIONS, _known_apps, _open_apps)
     # The display shows Yes and No buttons while a question waits for you, two
     # grey bars while listening is paused, and the time left of a running timer.
     indicator.set_sources(question=approval.waiting, paused=listener_mod.is_paused,
-                          resume=lambda: listener_mod.set_paused(False), live=reminders.live, suggest=suggest.find)
+                          resume=lambda: listener_mod.set_paused(False), live=reminders.live, suggest=suggest.find,
+                          tagged=suggest.tagged)
     indicator.set_boot(0.85)
     listener = Listener()
     # The notch (or its mic) and a left-click on the tray icon: talk, or stop if busy.

@@ -595,19 +595,34 @@ _apps_started = False
 _apps_lock = threading.Lock()
 
 
-def start_loading_apps() -> None:
-    """Load the Start-menu app list in the background (only the first call does anything)."""
+def start_loading_apps(then=None) -> None:
+    """
+    Load the Start-menu app list in the background (only the first call does
+    anything). then: called afterwards on that same thread, with
+    {lower-case name: Windows' id of the app} (main.py fetches the icons with it).
+    """
     global _apps_started
     with _apps_lock:
         if _apps_started:
             return
         _apps_started = True
-    threading.Thread(target=_load_apps, daemon=True, name="load-apps").start()
+
+    def work() -> None:
+        _load_apps()
+        if then is not None:
+            then(dict(_apps))
+
+    threading.Thread(target=work, daemon=True, name="load-apps").start()
 
 
 def app_names() -> dict[str, str]:
     """The apps known so far, {lower-case name: name}. Empty until the list has loaded; never waits."""
     return _app_names
+
+
+def app_id(name: str) -> str:
+    """Windows' id of an app, by its exact Start-menu name ("" if there is none)."""
+    return _apps.get(name.strip().lower(), "")
 
 
 def _match_app(name: str) -> str | None:

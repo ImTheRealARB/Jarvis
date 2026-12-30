@@ -11,7 +11,9 @@ What you can do with it:
   Jarvis while it is busy.
 - Type: the command bar finds apps, routines, commands and earlier requests
   while you type, and answers sums and conversions on the spot (suggest.py).
-  Up and Down choose, Enter does it, Tab completes it.
+  Up and Down choose, Enter does it, Tab completes it. An app can be tagged
+  (jarvis/tags.py): "@spo", or "spo" and Tab, becomes Spotify with its icon,
+  and what you type after it is about that app.
 - While a timer runs, the sliver shows the time left.
 - Drag or throw it sideways, also onto another screen: it slides along the top
   edge and never leaves it. The place is saved in data/notch.json (Settings >
@@ -76,7 +78,8 @@ _question: tuple[str, float] = ("", 0.0)  # that question, and until when it sta
 QUESTION_SECONDS = 60.0  # how long that is: long enough to notice it and decide
 _is_paused = None  # fn() -> True while listening is paused (set by main.py)
 _live = None  # fn() -> (time left, total, how many more) of the next timer, or None (reminders.live, set by main.py)
-_suggest = None  # fn(text) -> the rows under the typing box (suggest.find, set by main.py)
+_suggest = None  # fn(text, caret) -> the rows under the typing box (suggest.find, set by main.py)
+_tagged = None  # fn(text) -> the apps tagged in it (suggest.tagged, set by main.py)
 _glance: Glance | None = None  # the answer of this request as a picture (jarvis/glance.py)
 _glance_alone = False  # ...and it says everything there is to say
 _resume = None  # fn(): start listening again, for the "Resume listening" button (set by main.py)
@@ -107,7 +110,7 @@ def set_type_handler(fn) -> None:
     _type_handler = fn
 
 
-def set_sources(question=None, paused=None, resume=None, live=None, suggest=None) -> None:
+def set_sources(question=None, paused=None, resume=None, live=None, suggest=None, tagged=None) -> None:
     """
     Register what the overlay looks up each frame (the yes/no question that
     waits for you, whether listening is paused, the running timer), what the
@@ -115,8 +118,8 @@ def set_sources(question=None, paused=None, resume=None, live=None, suggest=None
     Handed in by main.py because the modules that know import this one
     (importing them here would be a circle).
     """
-    global _open_question, _is_paused, _resume, _live, _suggest
-    _open_question, _is_paused, _resume, _live, _suggest = question, paused, resume, live, suggest
+    global _open_question, _is_paused, _resume, _live, _suggest, _tagged
+    _open_question, _is_paused, _resume, _live, _suggest, _tagged = question, paused, resume, live, suggest, tagged
 
 
 def set_glance(card: Glance) -> None:
@@ -638,7 +641,8 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
     keys_hwnd = _u32.GetAncestor(ctypes.c_void_p(keys_win.winfo_id()), 2) or ctypes.c_void_p(keys_win.winfo_id())
     _u32.SetWindowDisplayAffinity(keys_hwnd, 0x00000011)
     typing: dict = {"open": False, "previous": None, "draft": "", "sent": [], "back": 0,
-                    "asked": None, "results": (), "pick": -1}  # what was looked up last, what it found, which row is chosen
+                    # what was looked up last, what it found, which row is chosen, and the apps tagged in the text
+                    "asked": None, "results": (), "pick": -1, "tags": ()}
 
     def open_typing() -> None:
         # The overlay never takes focus, so the window in front is still yours; remember it.
@@ -655,7 +659,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
         keys_win.focus_force()
         entry.focus_set()
         entry.insert(0, typing["draft"])  # what you were typing when it closed
-        typing.update(open=True, draft="", back=0, asked=None, results=(), pick=-1)
+        typing.update(open=True, draft="", back=0, asked=None, results=(), pick=-1, tags=())
 
     def close_typing(give_back: bool = True) -> None:
         if not typing["open"]:
@@ -671,11 +675,14 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
 
     def look_up() -> None:
         """What you typed changed: find what it could mean. Runs in this thread, so suggest.find must take a few ms at most."""
-        text = entry.get()
-        if text == typing["asked"]:
+        text, caret = entry.get(), entry.index("insert")
+        # The caret matters only for a tag: "@spo" can be typed in front of the rest.
+        asked = (text, caret if "@" in text else None)
+        if asked == typing["asked"]:
             return
-        typing["asked"] = text
-        typing["results"] = tuple(_suggest(text)) if _suggest is not None and text.strip() else ()
+        typing["asked"] = asked
+        typing["tags"] = _tagged(text) if _tagged is not None else ()
+        typing["results"] = tuple(_suggest(text, caret)) if _suggest is not None and text.strip() else ()
         # The first row is chosen when it is what you most likely mean
         # (suggest.py puts such a row first and marks it); Enter then takes it.
         typing["pick"] = 0 if typing["results"] and typing["results"][0].sure else -1
@@ -686,7 +693,11 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
         text = entry.get().strip()
         chosen = typing["pick"] if pick is None else pick
         if 0 <= chosen < len(typing["results"]):
-            text = typing["results"][chosen].run
+            row = typing["results"][chosen]
+            if not row.run:  # an app for the tag you are typing: finish the tag and let you go on
+                fill_in(row)
+                return
+            text = row.run
         close_typing()
         typing["draft"] = ""
         if text:
@@ -702,15 +713,22 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
         entry.delete(0, "end")
         if typing["back"]:
             entry.insert(0, typing["sent"][-typing["back"]])
-            typing["asked"] = entry.get()  # you are walking through old requests: don't open rows under each one
+            text = entry.get()
+            typing["tags"] = _tagged(text) if _tagged is not None else ()
+            typing["asked"] = (text, entry.index("insert") if "@" in text else None)  # you are walking through old requests: don't open rows under each one
         return "break"  # don't let the text field handle the key as well
 
+    def fill_in(row) -> None:
+        """Put a row's words in the box, to go on typing."""
+        entry.delete(0, "end")
+        entry.insert(0, row.fill or row.run)
+        entry.icursor(row.caret if row.caret >= 0 else "end")
+
     def complete(_event) -> str:
-        """Tab: put the chosen row's words in the box, to change them before sending."""
+        """Tab: the chosen row's words go in the box, to change them before sending. An app becomes a tag."""
         row = typing["results"][max(typing["pick"], 0)] if typing["results"] else None
         if row is not None and row.kind != "answer":
-            entry.delete(0, "end")
-            entry.insert(0, row.run)
+            fill_in(row)
         return "break"
 
     def typing_focus_out(_event) -> None:
@@ -912,7 +930,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
                 selected = (entry.index("sel.first"), entry.index("sel.last"))
             look_up()
             return Card(kind="input", text=entry.get(), caret=entry.index("insert"), selected=selected,
-                        results=typing["results"], pick=typing["pick"])
+                        results=typing["results"], pick=typing["pick"], tags=typing["tags"])
         # Most quick commands are done within a tenth of a second. Showing
         # "Thinking" for that long would only be a flash between two cards.
         if (busy and snap.state == "thinking" and card_now is not None and card_now.kind != "live" and snap.thinking_started

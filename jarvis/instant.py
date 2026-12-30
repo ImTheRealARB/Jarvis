@@ -258,6 +258,8 @@ _REELS = re.compile(
 # model). Only feeds whose address is always the same.
 _FEEDS = {"twitter": "https://x.com/home", "x": "https://x.com/home", "linkedin": "https://www.linkedin.com/feed/",
           "reddit": "https://www.reddit.com/", "instagram": "https://www.instagram.com/"}
+# Names that mean a website to Jarvis, also when an app of that name is installed (see tags.mention).
+SITES = frozenset(_FEEDS) | {"youtube", "gmail", "google"}
 _FEED = re.compile(rf"^(?:open|go to) ({'|'.join(_FEEDS)}) and (?:keep )?(?:auto ?)?scroll(?:ing)?$")
 #   "hey go to instagram": no "and scroll", just the page. "Go to" only, never
 #   "open": "open instagram" may mean an installed app, which open_app finds.

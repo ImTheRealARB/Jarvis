@@ -22,7 +22,7 @@ import time
 import uuid
 from urllib.parse import urlparse
 
-from jarvis import approval, config, glance, instant, learn, llm, narrate, privacy, routines, stop, timing
+from jarvis import approval, config, glance, instant, learn, llm, narrate, privacy, routines, stop, tags, timing
 from jarvis.tools import basic, eyes, load_tools, reminders, routine_tools, screen
 from jarvis.voice import jarvis_cursor, takeover
 
@@ -53,6 +53,7 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Times: convert "in 10 minutes", "tomorrow 7am", "tonight at 9" into exact local times using the time in the last message.
 - Music plays on the laptop's Spotify app by default (the tool opens the app if needed). If {owner} says YouTube, call play_youtube once; it finds and plays the video by itself.
 - Briefing ("good morning", "brief me"): weather, today's calendar if available, Nifty, and three top headlines, in about 60 words.
+- {owner} may name the app a request is for ("Spotify, create a playlist", "add a page in Notion"): do it in that app itself, not on its website. If it isn't in front yet, open_app or switch_to comes first.
 - You run on {owner}'s laptop, and {owner} is your only user. Anything about apps, websites, files or the screen means this laptop: just do it, no need to say "laptop".
 - Websites open in {owner}'s main browser, Brave, which is signed in. For "scroll for me" on a site that isn't open yet, call open_website once with keep_scrolling set; it opens and scrolls in one step (feeds scroll steadily, "slowly" = speed slow; Reels and Shorts move on when each video ends). If it is already open, call autoscroll. "Stop scrolling" calls stop_autoscroll.
 - Speech-to-text mishears words, names most of all: read the request generously ("surround reads" is probably "Instagram Reels", "leeches" next to chess is "Lichess", "ready is volume" is "reduce volume", "I'm Rahul on LinkedIn" is "open Rahul on LinkedIn"). Names on the screen are a good hint for what was said. If you can make a sensible guess, act on it instead of asking.
@@ -277,6 +278,28 @@ def _quick_finish(calls: list[dict], results: list[str]) -> str | None:
     return " ".join(lines) or None
 
 
+def _tagged(text: str) -> tuple[str, list[str]]:
+    """A request with tags in it ("@Spotify create a playlist") as a plain sentence, and the tagged apps."""
+    if "@" not in text or "use_app" not in TOOL_FUNCTIONS:
+        return text, []
+    from jarvis.tools import desktop
+
+    found = tags.find(text, desktop.app_names())
+    return tags.without_marks(text, found) if found else text, list(dict.fromkeys(t.name for t in found))
+
+
+def _mentioned(text: str) -> str:
+    """The app to bring to the front for a request in ordinary words ("create a playlist in Spotify"), or ""."""
+    if "use_app" not in TOOL_FUNCTIONS:
+        return ""
+    from jarvis.tools import desktop, windows
+
+    said = tags.mention(text, desktop.app_names(), never=instant.SITES)
+    # An app you only mention ("... in Word") is brought forward if it is open.
+    # Opening it is left to the model, which knows what the request needs.
+    return said.name if said is not None and (said.sure or windows.is_open(said.name)) else ""
+
+
 def _learned_shortcut(rule: learn.Rule) -> instant.Instant:
     """A learned rule as an Instant, so it runs, fails and confirms exactly like a built-in phrase."""
     # What counts as success, and what to say, is already in the two tables above.
@@ -301,6 +324,8 @@ def _learn_from(session_id: str, text: str, clock) -> None:
         return  # a web page or email in the conversation could have steered the model
     turn = messages[start + 1:]
     calls = [c["function"] for m in turn for c in m.get("tool_calls", ())]
+    if any(c["name"] == "use_app" for c in calls):
+        return  # you named the app, and a rule learned from this wouldn't go to it first
     if len(calls) == 1 and learn.learnable(calls[0]["name"], json.loads(calls[0]["arguments"] or "{}")):
         # One action. It teaches something only if it worked and finished the
         # job: then `turn` is the call, its result and our own confirmation.
@@ -397,6 +422,8 @@ def task_title(name: str, arguments: str) -> str:
         return f"Pressing {short(args['keys'], 24)}"
     if name in ("spotify_play", "play_youtube") and args.get("query"):
         return f"Playing {short(args['query'])}"
+    if name == "use_app" and args.get("app"):
+        return f"Going to {short(args['app'])}"
     if name == "switch_to" and args.get("app"):
         return f"Switching to {short(args['app'])}"
     if name == "web_search" and args.get("query"):
@@ -958,9 +985,23 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
         shortcut = instant.match(text, TOOL_FUNCTIONS) or instant.repeat(text, messages[:rollback_to], TOOL_FUNCTIONS)
     if shortcut is not None:
         print(f"[instant] {shortcut.tool}({privacy.call_for_log(shortcut.tool, json.dumps(shortcut.arguments))}): no model call")
+    # The app you named or tagged comes to the front before the model is asked,
+    # so its first look already shows that app's buttons (see tags.py).
+    app, only_app, tagged = "", False, []
+    if shortcut is None and approved is None and routine is None:
+        plain, tagged = _tagged(text)
+        if tagged:
+            shortcut = instant.match(plain, TOOL_FUNCTIONS)  # "open @Spotify" is the fixed phrase "open Spotify"
+            if len(tagged) == 1:
+                app, only_app = tagged[0], plain == tagged[0]
+                note = f"I tagged {app}: do this in that app, not in another one or on a website."
+            else:  # "put @Brave on the left and @Spotify on the right": neither comes first
+                note = f"I tagged these apps, so I mean the apps themselves: {', '.join(tagged)}."
+            messages[-1]["content"] = f"{plain}\n({note})"
+            said = "\n".join(m["content"] for m in messages if m["role"] == "user")
     # ...and so do requests learned from you (learn.py), once they have proved right.
     rule = None
-    if clock is not None and shortcut is None and approved is None and routine is None:
+    if clock is not None and shortcut is None and approved is None and routine is None and not tagged:
         learn.correction(text)  # "no, not that" switches off the one that just ran
         rule = learn.match(text)
         if rule is not None and rule.tool in TOOL_FUNCTIONS:
@@ -969,13 +1010,19 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
             print(f"[learned] {rule.tool}({rule.arguments}): no model call")
         else:
             rule = None
+    if shortcut is None and approved is None and routine is None and not tagged:
+        app = _mentioned(text)
     if clock is not None:  # which way this request is answered, for the timing log
         clock.path = ("routine" if routine is not None else "learned" if rule is not None else "instant" if shortcut is not None
                       else "approved" if approved is not None else "model")
+    if gate is not None and steps is None and shortcut is None and approved is None:
+        gates.append(gate)  # also when an app is named: the model answers that, and people talk about apps too
     if shortcut is not None:
-        steps = [shortcut]
-    if gate is not None and steps is None and approved is None:
-        gates.append(gate)
+        steps, app = [shortcut], ""
+    elif app:
+        steps = [instant.Instant("use_app", {"app": app}, ("Switched to ", "Opened "),
+                                 lambda r: f"Opened {app}." if r.startswith("Opened ") else r)]
+        print(f"[tags] {app} first, then " + ("nothing else" if only_app else "the model"))
     try:
         seen: dict[tuple[str, str], str] = {}  # lookups made in this request -> what they gave
         repeats = 0
@@ -1130,6 +1177,8 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                 lines = [step.confirmation(result) for step, result in zip(round_steps, results, strict=True)]
                 # None = a step didn't work: the model sees every result and takes over.
                 line = None if None in lines else lines[0] if routine is None else f"{routine.name}, done."
+                if app and not only_app:
+                    line = None  # the app is in front: now the request itself
             else:
                 line = _quick_finish(calls, results) or _finished(calls, results)
             if line is not None:

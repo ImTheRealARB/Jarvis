@@ -642,5 +642,76 @@ TOOLS = [
     ),
 ]
 
-# Reached by fixed phrases only (window_phrases.py), so the model is not told about them.
-EXTRA = {"show_desktop": show_desktop, "restore_windows": restore_windows, "undo_arrange": undo_arrange}
+# --- the app a request names ("@Spotify create a playlist", see tags.py) -----------------
+# Stricter than _window_for: a browser tab that merely has the app's name in
+# its title is not the app. "Spotify - Web Player" in Brave must not be taken
+# for Spotify when you asked for Spotify itself.
+_BROWSERS = frozenset({"brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "vivaldi.exe"})
+
+
+def _programs_of(name: str) -> set[str]:
+    """The program files this Start-menu app can be running as."""
+    low = name.strip().lower()
+    files = _PROGRAMS.get(low, set()) | {f"{low}.exe", f"{low.replace(' ', '')}.exe"}
+    path = desktop.app_id(low).lower()  # for ordinary programs Windows' id ends in the file itself
+    return files | ({path.rsplit("\\", 1)[-1]} if path.endswith(".exe") else set())
+
+
+def _is_app(program: str, title: str, name: str, programs: set[str]) -> bool:
+    """Does a window with this program file and title belong to the app?"""
+    title, low = title.strip().lower(), name.strip().lower()
+    # Store apps share one host program and web apps run as the browser: their title is all there is.
+    return program in programs or title == low or (program not in _BROWSERS and title.endswith(f" - {low}"))
+
+
+def _described() -> list[tuple[int, str, str]]:
+    """(handle, program file, title) of every open window, front one first."""
+    found, buffer = [], ctypes.create_unicode_buffer(300)
+    for hwnd in _all_windows():
+        _user32.GetWindowTextW(hwnd, buffer, 300)
+        found.append((hwnd, desktop._program_name(hwnd), buffer.value))
+    return found
+
+
+def _app_window(name: str) -> int | None:
+    programs = _programs_of(name)
+    return next((h for h, program, title in _described() if _is_app(program, title, name, programs)), None)
+
+
+def is_open(name: str) -> bool:
+    """Does this app have a window open?"""
+    return _app_window(name) is not None
+
+
+def open_apps() -> list[str]:
+    """The Start-menu names of the apps that have a window open, front one first (what "@" offers)."""
+    windows, names = _described(), []
+    apps = desktop.app_names()
+    by_program = {}
+    for name in apps.values():
+        for program in _programs_of(name):
+            by_program.setdefault(program, name)
+    for _, program, title in windows:
+        name = apps.get(title.strip().lower()) or by_program.get(program)
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def use_app(app: str) -> str:
+    """Bring an app to the front: the window it has, or a new one when it isn't open."""
+    if config.DRY_RUN:
+        return f"{DRY_RUN_PREFIX}would go to {app}. Nothing was opened."
+    with _real_pixels():
+        hwnd = _app_window(app)
+        if hwnd:
+            desktop._bring_to_front(hwnd)
+            if _user32.GetForegroundWindow() == hwnd:
+                return f"Switched to {app}."
+            return f"Windows wouldn't let me bring {app} to the front."
+    return desktop.open_app(app)
+
+
+# Reached without the model (window_phrases.py, and brain.py for an app you
+# name), so the model is not told about them.
+EXTRA = {"show_desktop": show_desktop, "restore_windows": restore_windows, "undo_arrange": undo_arrange, "use_app": use_app}

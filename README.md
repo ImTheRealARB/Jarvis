@@ -59,6 +59,7 @@ Wait for `[voice] ready`, then:
 
 - **Talk:** hold **Right Alt**, ask "what's the weather?", and let go. Double-tap it to talk hands-free until you tap again.
 - **Type:** tap **Right Ctrl**. Apps, routines, earlier requests and sums show up as you type: pick one with the arrow keys and press Enter, or just type your request.
+- **Point at an app:** say "Spotify, create a playlist" or "create a playlist in Spotify". While typing, `@spo` or `spo` and Tab turns into a Spotify tag, and what you type after it is done in that app.
 - **Dictate:** hold **Right Ctrl** and talk. The words are typed where your cursor is. On a web page with no text box selected, Jarvis answers them instead.
 - **Stop:** tap Right Alt, or press Esc twice, while Jarvis is busy.
 - **Repeat yourself:** Jarvis learns harmless requests you make often (open a page or app, volume, music) and then runs them without asking the model. Press Stop on one, or say "no" right after, and it is switched off. Ask "what have you learned?", or run `python -m jarvis.learn` for the list.

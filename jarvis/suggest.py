@@ -5,6 +5,7 @@ Order, most certain first:
   1. an answer worked out on the spot ("18% of 4500", "5 miles in km")
   2. routines, commands ("Volume up", "Left half") and apps whose name fits
   3. earlier requests with these words in them
+While you type a tag ("@spo"), the rows are the apps it could be, and nothing else.
 
 Everything here comes from this laptop: nothing you type is sent anywhere
 before you press Enter. find() runs on every keystroke in the display's own
@@ -15,21 +16,29 @@ chosen from the start, so Enter takes it. A request that already means something
 as you typed it ("next" while "Next tab" is offered) is never overruled.
 """
 
-from jarvis import history, instant, routines
+from dataclasses import replace
+
+from jarvis import history, instant, routines, tags
 from jarvis.voice.hud import Result
 
 ROWS = 5  # besides the answer: more than this is a list to read, not a choice to make
 _available = {}               # the tools that are switched on (brain.TOOL_FUNCTIONS)
 _apps = lambda: {}            # fn() -> {lower-case name: name as Windows shows it}
+_open_apps = lambda: []       # fn() -> the names of the apps with a window open, front one first
 _recent: tuple[float, list] = (0.0, [])  # (history file's change time, your requests, newest first, each once)
 # Start-menu entries nobody opens by name.
 _CLUTTER = ("uninstall", "readme", "release notes", "documentation", "license", "website", "manual", "faq")
 
 
-def use(available, apps) -> None:
-    """main.py says which tools are on and where the app list comes from."""
-    global _available, _apps
-    _available, _apps = available, apps
+def use(available, apps, open_apps=lambda: []) -> None:
+    """main.py says which tools are on and where the lists of apps come from."""
+    global _available, _apps, _open_apps
+    _available, _apps, _open_apps = available, apps, open_apps
+
+
+def tagged(text: str) -> tuple[tags.Tag, ...]:
+    """The finished tags in this text: the typing box shows them with the app's icon."""
+    return tags.find(text, _apps())
 
 
 def _requests() -> list[str]:
@@ -56,13 +65,32 @@ def _rank(name: str, typed: str) -> int | None:
     return 1 if f" {typed}" in low else None
 
 
-def find(text: str) -> list[Result]:
-    """The rows under the typing box for this text."""
+def find(text: str, caret: int | None = None) -> list[Result]:
+    """The rows under the typing box for this text. caret: where you are typing (None = at the end)."""
     try:
-        return _find(text)
+        return _tag_rows(text, len(text) if caret is None else caret) or _find(text)
     except Exception as e:  # typing must go on whatever happens here, but never silently
         print(f"[suggest] nothing offered for this text: {type(e).__name__}: {e}")
         return []
+
+
+def _tag_rows(text: str, caret: int) -> list[Result]:
+    """The apps that the tag you are typing could be. Choosing one finishes the tag; nothing is sent yet."""
+    apps = _apps()
+    typing = tags.being_typed(text, caret, apps)
+    if typing is None:
+        return []
+    start, letters = typing
+    if letters:
+        low = letters.lower()
+        fits = [(fit, len(name), name) for key, name in apps.items()
+                if not any(word in key for word in _CLUTTER) and (fit := _rank(key, low)) is not None]
+        names = [name for _, _, name in sorted(fits)]
+    else:
+        names = _open_apps()  # only the @ so far: most likely an app you have open
+    after = text[caret:].lstrip()
+    return [Result("app", name, "", fill=f"{text[:start]}@{name} {after}", caret=start + len(name) + 2, sure=i == 0)
+            for i, name in enumerate(names[:ROWS])]
 
 
 def _find(text: str) -> list[Result]:
@@ -92,7 +120,7 @@ def _find(text: str) -> list[Result]:
             if any(word in low for word in _CLUTTER):
                 continue
             if (fit := _rank(low, app_text)) is not None:
-                ranked.append((fit, 2, Result("app", name, f"open {name}")))
+                ranked.append((fit, 2, Result("app", name, f"open {name}", fill=f"@{name} ")))
     # Within one group the shorter name is the closer match ("Word" before "WordPad").
     ranked.sort(key=lambda r: (r[0], r[1], len(r[2].title), r[2].title))
     found = [row for _, _, row in ranked[:ROWS]]
@@ -103,7 +131,7 @@ def _find(text: str) -> list[Result]:
         means_something = instant.match(text, _available) is not None or routines.match(text) is not None
         if not means_something or only_apps:
             first = found[0]
-            found[0] = Result(first.kind, first.title, first.run, first.detail, sure=True)
+            found[0] = replace(first, sure=True)
 
     if len(typed) >= 2:
         words = typed.split()

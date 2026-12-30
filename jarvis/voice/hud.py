@@ -49,7 +49,7 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw
 
 from jarvis.glance import Glance
-from jarvis.voice import pictures, style
+from jarvis.voice import app_icons, pictures, style
 
 TAU = 2 * math.pi
 
@@ -68,6 +68,7 @@ PAD_Y = 12.0                 # above the first row of words and below the last
 INSET = 8.0                  # buttons sit this far inside the edge, so their curve matches the notch's
 TITLE_H, BODY_H, STEP_H = 20.0, 21.0, 19.0  # row heights
 BUTTON_H, BUTTON_GAP = 32.0, 10.0           # the row of buttons (Yes, No, Try again...)
+APP_ICON = 22.0              # an app's own icon in a row of the command bar
 ACTION_R = 14.0              # the round button at the right end (Stop, Copy, Send)
 MAX_LINES = 10               # reply lines shown at once; the rest scrolls
 MAX_STEPS = 4                # finished steps listed at once (the newest)
@@ -232,10 +233,12 @@ class Result:
     """One row under the typing box (jarvis/suggest.py finds them)."""
     kind: str                    # "answer", "app", "command", "routine" or "recent": its picture
     title: str
-    run: str                     # the request that choosing it sends to Jarvis
+    run: str                     # the request that choosing it sends to Jarvis ("" = it only fills in, see below)
     detail: str = ""             # a few quiet words at the right
     glance: Glance | None = None  # an answer: shown large, right in the list
     sure: bool = False           # most likely what you mean: chosen from the start, so Enter takes it
+    fill: str = ""               # what Tab puts in the box instead of `run` ("@Spotify ")...
+    caret: int = -1              # ...and where the caret goes then (-1 = the end)
 
 
 @dataclass(frozen=True)
@@ -266,13 +269,15 @@ class Card:
     keys: tuple[str, str] = ("", "")  # controls: the names of the talk and type keys
     results: tuple[Result, ...] = ()  # input: what was found...
     pick: int = -1                    # ...and which one Enter takes (-1 = send the text as it is)
+    tags: tuple = ()                  # the apps tagged in the text (jarvis.tags.Tag: start, end, name)
     glance: Glance | None = None
     part: float = 0.0                 # live: how much of the time is left, 0..1
 
     def key(self) -> tuple:
         """Everything but the running timers and the caret."""
         return (self.kind, self.title, self.steps, self.lines, self.voice, self.foot, self.stop, self.copy, self.copied,
-                self.buttons, self.text, self.selected, self.keys, self.results, self.pick, self.glance)
+                self.buttons, self.text, self.selected, self.keys, self.results, self.pick, self.tags,
+                self.glance)
 
     def fade_key(self) -> tuple:
         """
@@ -1253,14 +1258,28 @@ class Renderer:
         first = max(0, min(at - 3, len(spans) - 4))  # show 4 lines at most, always with the caret's
         room = right - RIGHT_ROOM - 4
         if not card.text:
-            self._text("Ask, open or calculate", "field", x + 3, y + FIELD_LINE / 2, _COLOURS["muted"], alpha, room)
+            self._text("Ask, open or @ an app", "field", x + 3, y + FIELD_LINE / 2, _COLOURS["muted"], alpha, room)
         for row, (a, b) in enumerate(spans[first:first + 4]):
             ly = y + row * FIELD_LINE
             if card.selected and card.selected[0] < b and card.selected[1] > a:
                 s0, s1 = max(card.selected[0], a), min(card.selected[1], b)
                 self._shape(x + width_of(card.text[a:s0], "field"), ly,
                             x + width_of(card.text[a:s1], "field"), ly + FIELD_LINE, 4, _COLOURS["select"], alpha)
-            self._text(card.text[a:b], "field", x, ly + FIELD_LINE / 2, _COLOURS["you"], alpha, room)
+            # The words in white and each tag in Jarvis's colour. Drawn piece by
+            # piece where they stand anyway, so the caret and the mouse still fit.
+            at_x = a
+            for tag in (*(t for t in card.tags if t.start < b and t.end > a), None):
+                start, end = (b, b) if tag is None else (max(tag.start, a), min(tag.end, b))
+                for part, end_part, colour in ((at_x, start, "you"), (start, end, "accent")):
+                    px = x + width_of(card.text[a:part], "field")
+                    if tag is not None and colour == "accent" and part == tag.start:
+                        # The @ is exactly as wide as a small icon: the app's own takes its place.
+                        side = width_of("@", "field")
+                        if (icon := app_icons.get(tag.name, self._px(side - 1))) is not None:
+                            self._picture(icon, px, ly + (FIELD_LINE - side + 1) / 2 + 1, alpha)
+                            part, px = part + 1, px + side + 1
+                    self._text(card.text[part:end_part], "field", px, ly + FIELD_LINE / 2, _COLOURS[colour], alpha, room)
+                at_x = end
         if look.caret_on:
             a, _ = spans[at]
             cx, cy = x + width_of(card.text[a:card.caret], "field") + 0.5, y + (at - first) * FIELD_LINE
@@ -1305,7 +1324,11 @@ class Renderer:
             if g.icon in pictures.WEATHER:
                 self._picture(pictures.weather(g.icon, self._px(24)), x0 + 5, mid - 12, alpha)
             return
-        self._icon(r.kind, x0 - INSET + LEAD_X + 1, mid, _COLOURS["jarvis"] if chosen else _COLOURS["muted"], alpha)
+        icon = app_icons.get(r.title, self._px(APP_ICON)) if r.kind == "app" else None
+        if icon is not None:
+            self._picture(icon, x0 - INSET + LEAD_X + 1 - APP_ICON / 2, mid - APP_ICON / 2, alpha)
+        else:
+            self._icon(r.kind, x0 - INSET + LEAD_X + 1, mid, _COLOURS["jarvis"] if chosen else _COLOURS["muted"], alpha)
         detail = width_of(r.detail, "small") if r.detail else 0
         if r.detail:
             self._text(r.detail, "small", room - detail, mid, _COLOURS["muted"], alpha, room + 2)
