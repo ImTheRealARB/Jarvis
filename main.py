@@ -198,7 +198,8 @@ if not args.no_voice:
 
         indicator.set_boot(0.2)
         indicator.start(show_hud=config.INDICATOR, show_pill=config.PILL,
-                        keys=(hotkey.key_label(config.HOTKEY), hotkey.key_label(config.TYPE_HOTKEY)))
+                        keys=(hotkey.key_label(config.HOTKEY), hotkey.key_label(config.TYPE_HOTKEY)),
+                        see_through=config.GLASS)
 
 from jarvis import brain, tray  # noqa: E402  (brain loads tools; prints which are on)
 from jarvis.tools import reminders  # noqa: E402
@@ -245,7 +246,7 @@ def _start_helpers() -> None:
 
         from jarvis.tools import laptop, web
 
-        for name in laptop.PRELOAD + web.PRELOAD:
+        for name in (*laptop.PRELOAD, *web.PRELOAD, "jarvis.answers"):
             importlib.import_module(name)
 
     threading.Thread(target=preload, daemon=True, name="preload").start()
@@ -285,16 +286,42 @@ else:
     # Let the tray menu pause/resume microphone listening without importing
     # listener.py from tray.py (avoids circular imports and GPU init in --no-voice).
     tray.set_pause_toggle(listener_mod.is_paused, listener_mod.set_paused)
-    # The display shows Yes and No buttons while a question waits for you, and
-    # a hollow capsule while listening is paused.
+    from jarvis import remote, suggest  # noqa: E402
+
+    def _known_apps() -> dict:
+        if not config.ALLOW_DESKTOP:
+            return {}
+        from jarvis.tools import desktop
+
+        return desktop.app_names()
+
+    # What the command bar offers while you type.
+    suggest.use(brain.TOOL_FUNCTIONS, _known_apps)
+    # The display shows Yes and No buttons while a question waits for you, two
+    # grey bars while listening is paused, and the time left of a running timer.
     indicator.set_sources(question=approval.waiting, paused=listener_mod.is_paused,
-                          resume=lambda: listener_mod.set_paused(False))
+                          resume=lambda: listener_mod.set_paused(False), live=reminders.live, suggest=suggest.find)
     indicator.set_boot(0.85)
     listener = Listener()
     # The capsule (or its mic) and a left-click on the tray icon: talk, or stop if busy.
     indicator.set_talk_handler(listener.request_talk)
     indicator.set_type_handler(listener.request_typed)  # Enter in the typing box, and the display's buttons
     tray.set_talk_action(listener.request_talk)
+
+    def _from_outside(text: str) -> str:
+        """A request from another program on this laptop: the Jarvis window, or `python -m jarvis.remote "..."`."""
+        import re
+
+        if cancelled := re.fullmatch(r"cancel reminder (\d+)", text):
+            # The Cancel button in the window. Done here at once, also while Jarvis is busy.
+            print(f"[remote] {reminders.cancel_reminder(int(cancelled.group(1)))}")
+            return ""
+        return listener.request_from_outside(text)
+
+    try:
+        remote.serve(_from_outside)
+    except OSError as e:  # e.g. another copy still holds the line: everything else works without it
+        print(f"[remote] other programs can't reach Jarvis: {e}")
     if config.MCP:
         from jarvis import mcp_server  # noqa: E402 (light: the server's libraries load later)
 

@@ -12,6 +12,7 @@ from pathlib import Path
 import psutil
 from PIL import ImageGrab
 
+from jarvis import glance
 from jarvis.tools.schema import tool
 
 # The volume (pycaw, comtypes) and brightness (screen_brightness_control)
@@ -89,6 +90,10 @@ def set_volume(level: int | None = None, change: int | None = None, mute: bool |
         vol.SetMasterVolumeLevelScalar(level / 100, None)
         if level > 0:
             vol.SetMute(0, None)
+    # The bar on the capsule shows where the volume really is now, read back from Windows.
+    now, muted = vol.GetMasterVolumeLevelScalar(), bool(vol.GetMute())
+    glance.show(glance.Glance("Muted" if muted else f"{round(now * 100)}%", label="Volume", level=0.0 if muted else now,
+                              icon="mute" if muted else "volume"))
     return get_volume()
 
 
@@ -135,6 +140,7 @@ def set_brightness(level: int | None = None, change: int | None = None) -> str:
     if level is not None:
         sbc.set_brightness(max(0, min(100, level)), display=0)
         current = sbc.get_brightness(display=0)[0]
+    glance.show(glance.Glance(f"{current}%", label="Brightness", level=current / 100, icon="bright"))
     return f"Laptop screen brightness is {current}%."
 
 

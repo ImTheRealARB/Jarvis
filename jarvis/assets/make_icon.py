@@ -6,7 +6,7 @@ make_icon.py: write the Jarvis app icon files from style.mark().
 Writes, next to this file:
   jarvis.ico  every size Windows asks for (16 to 256 px), each drawn at its
               own size rather than shrunk from the big one, so the small ones
-              drop the hair-thin rings instead of blurring them
+              get a thicker tail instead of a blurred one
   jarvis.png  the 256 px version, for the README or anywhere else
 
 Run it again after changing the mark in style.py. The files are committed so

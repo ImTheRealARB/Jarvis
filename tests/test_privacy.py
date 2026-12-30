@@ -58,6 +58,7 @@ def test_every_picture_that_is_sent_goes_through_it(windows, monkeypatch):
 
     windows((7, (0, 0, 4000, 4000)))
     monkeypatch.setattr("PIL.ImageGrab.grab", lambda *a, **k: picture())
+    monkeypatch.setattr("jarvis.tools.grab.desktop", picture)  # the one taken at the key press
     for module in (screen, pointing):
         monkeypatch.setattr(module, "front_monitor_box", lambda: (0, 0, 100, 100))
     monkeypatch.setattr(screen, "_desktop_origin", lambda: (0, 0))
@@ -75,6 +76,27 @@ def test_every_picture_that_is_sent_goes_through_it(windows, monkeypatch):
     mcp_server.screenshot_jpeg()
     pointing.find_by_sight("ok button")
     assert seen == [BLACK] * 5
+
+
+def test_the_press_picture_has_true_colours_and_the_right_piece(windows, monkeypatch):
+    """grab.desktop hands red and blue over swapped; what the model sees must not be, hidden windows or not."""
+    from jarvis.tools import grab
+
+    def swapped():
+        image = Image.new("RGBX", (200, 100), (30, 20, 10, 0))  # blue 30, green 20, red 10
+        image.paste((60, 50, 40, 0), (100, 0, 200, 100))
+        return image
+
+    monkeypatch.setattr(grab, "desktop", swapped)
+    monkeypatch.setattr(screen, "front_monitor_box", lambda: (0, 0, 100, 100))
+    monkeypatch.setattr(screen, "_desktop_origin", lambda: (-100, 0))  # a monitor on the left
+    for private in ((1, (0, 0, 5, 5)), (7, (0, 0, 50, 50))):
+        windows(private)
+        screen.capture_at_press()
+        image = screen._take_press_capture(False)
+        assert image.size == (100, 100) and image.mode == "RGB"
+        assert image.getpixel((90, 90)) == (40, 50, 60)
+    assert image.getpixel((10, 10)) == BLACK
 
 
 def test_a_picture_that_cannot_be_checked_is_not_sent(monkeypatch):

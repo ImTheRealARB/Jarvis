@@ -7,6 +7,7 @@ os.replace() when reminders are added, cancelled, or fired.
 """
 
 import json
+import math
 import os
 from pathlib import Path
 import threading
@@ -16,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from winotify import Notification
 
-from jarvis import config, stop
+from jarvis import config, glance, stop
 from jarvis.tools.schema import tool
 
 _FILE = config.DATA_DIR / "reminders.json"
@@ -97,7 +98,7 @@ def _save(items: list[dict]) -> None:
     os.replace(tmp, _FILE)
 
 
-def _add(kind: str, due: datetime, message: str) -> dict:
+def _add(kind: str, due: datetime, message: str, seconds: int | None = None) -> dict:
     with _lock:
         items = _load()
         item = {
@@ -107,6 +108,8 @@ def _add(kind: str, due: datetime, message: str) -> dict:
             "message": message,
             "done": False,
         }
+        if seconds is not None:
+            item["seconds"] = seconds  # how long the timer runs in all, for the ring that empties (live)
         items.append(item)
         _save(items)
     return item
@@ -123,7 +126,11 @@ def _say_when(dt: datetime) -> str:
 def set_timer(seconds: int, label: str = "") -> str:
     if seconds <= 0:
         raise ValueError("Timer length must be greater than 0 seconds.")
-    item = _add("timer", _now() + timedelta(seconds=seconds), label or "Timer")
+    item = _add("timer", _now() + timedelta(seconds=seconds), label or "Timer", seconds)
+    hours, rest = divmod(seconds, 3600)
+    glance.show(glance.Glance(
+        f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}", label=label or "Timer",
+        detail=f"Rings at {_parse_local(item['due']).strftime('%I:%M %p').lstrip('0')}", icon="timer"))
     mins, secs = divmod(seconds, 60)
     length = f"{mins} minute{'s' * (mins != 1)}" if mins else ""
     length += f"{' ' if mins and secs else ''}{secs} second{'s' * (secs != 1)}" if secs else ""
@@ -165,6 +172,32 @@ def cancel_reminder(id: int) -> str:
                 _save(items)
                 return f"Cancelled {i['kind']} {id}."
     return f"No active timer, alarm or reminder number {id}."
+
+
+def live() -> tuple[float, float, int] | None:
+    """
+    The next timer to ring, for the capsule: (seconds left, seconds in all, how
+    many more timers run). None without a timer. Alarms and reminders are not
+    counted down: "7 hours" on the screen all evening helps nobody.
+    """
+    with _lock:
+        timers = sorted(((_parse_local(i["due"]), i) for i in _load() if i["kind"] == "timer" and not i["done"]),
+                        key=lambda pair: pair[0])
+    if not timers:
+        return None
+    due, item = timers[0]
+    left = max(0.0, (due - _now()).total_seconds())
+    return left, max(item.get("seconds") or left, left, 1.0), len(timers) - 1  # timers set before 2026-12-30 have no "seconds"
+
+
+def time_left() -> str:
+    """ "How long is left?" (instant.py)."""
+    now = live()
+    if now is None:
+        return "No timer is running."
+    left = math.ceil(now[0])
+    parts = [f"{n} {unit}{'s' * (n != 1)}" for n, unit in ((left // 3600, "hour"), (left // 60 % 60, "minute"), (left % 60, "second")) if n]
+    return f"{' '.join(parts) or '0 seconds'} left."
 
 
 # --- the clock ---------------------------------------------------------------

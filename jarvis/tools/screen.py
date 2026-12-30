@@ -33,6 +33,7 @@ import time
 from PIL import Image, ImageGrab
 
 from jarvis import privacy
+from jarvis.tools import grab
 from jarvis.tools.schema import tool
 
 # Longest side of the image we send. 1920 keeps spreadsheet-sized text
@@ -125,7 +126,9 @@ def capture_at_press() -> None:
     box = front_monitor_box()
     origin = _desktop_origin()
     # Hidden now, not when it is sent: by then the windows may have moved.
-    image = privacy.hide(ImageGrab.grab(all_screens=True), origin)
+    # grab.desktop, not ImageGrab: this runs while the capsule opens and a typed
+    # request is on its way, and ImageGrab would hold both up.
+    image = privacy.hide(grab.desktop(), origin)
     with _press_lock:
         _press = (image, box, origin)
 
@@ -146,9 +149,9 @@ def _take_press_capture(all_monitors: bool) -> Image.Image | None:
         return None
     image, (left, top, right, bottom), (ox, oy) = press
     if all_monitors:
-        return image
+        return grab.true_colours(image)
     # The grab starts at the desktop's top-left, so shift the monitor box by it.
-    return image.crop((left - ox, top - oy, right - ox, bottom - oy))
+    return grab.true_colours(image.crop((left - ox, top - oy, right - ox, bottom - oy)))
 
 
 def _screenshot_jpeg(all_monitors: bool) -> str:

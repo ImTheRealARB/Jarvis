@@ -398,7 +398,7 @@ def test_h4_overlay_keeps_drawing_after_a_failed_frame(fake_overlay):
 def test_h4_overlay_logs_a_repeating_failure_once(fake_overlay, capsys):
     fake_overlay.settings.fail_shows = "all"
     fake_overlay.module.set_state("thinking")  # animating: it tries every frame
-    fake_overlay.module._run(show_hud=True, show_idle_orb=True)
+    fake_overlay.module._run(show_hud=True, show_idle_orb=True, see_through=False)
     assert _FakeSurface.made.shows >= 10
     assert capsys.readouterr().out.count("[hud]") == 1
 
@@ -1225,7 +1225,7 @@ def test_h1_yes_runs_exactly_the_stored_action_then_carries_on(chat):
     assert reply == "All done."
 
 
-@pytest.mark.parametrize("answer", ["no", "yes but not now", "don't do it", "what's the weather", "okay who wrote that page"])
+@pytest.mark.parametrize("answer", ["no", "yes but not now", "don't do it", "what's the capital of France", "okay who wrote that page"])
 def test_h1_anything_but_a_clear_yes_drops_it_and_stays_careful(chat, answer):
     chat.ask("summarise this", [("read_webpage", {})], [("type_text", {"text": "hello"})])
     # The page's text is still in the conversation, so a model under its spell tries again.

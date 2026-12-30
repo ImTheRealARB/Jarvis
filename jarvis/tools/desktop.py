@@ -29,7 +29,7 @@ from urllib.parse import urlencode, urlparse
 
 import psutil
 
-from jarvis import approval, config, stop
+from jarvis import approval, config, instant, stop
 from jarvis.instant import DRY_RUN_PREFIX  # dry-run results start with it (JARVIS_DRY_RUN)
 from jarvis.tools import clicking, uia
 from jarvis.tools.schema import tool
@@ -465,6 +465,7 @@ stop.on_stop(stop_autoscroll)
 
 # --- Opening apps, typing, and key shortcuts (fast Win32 paths) -------------
 _apps: dict[str, str] = {}
+_app_names: dict[str, str] = {}  # lower case -> as Windows shows it, for the command bar (suggest.py)
 _apps_ready = threading.Event()
 _GENERIC_APP_WORDS = {"microsoft", "windows", "the", "app", "for"}
 
@@ -479,7 +480,10 @@ def _load_apps() -> None:
         if out:
             parsed = json.loads(out)
             items = [parsed] if isinstance(parsed, dict) else parsed
-            _apps.update({a["Name"].lower(): a["AppID"] for a in items if a.get("Name") and a.get("AppID")})
+            named = [a for a in items if a.get("Name") and a.get("AppID")]
+            _apps.update({a["Name"].lower(): a["AppID"] for a in named})
+            _app_names.update({a["Name"].lower(): a["Name"] for a in named})
+            instant.known_apps.update(_app_names)  # "open <exactly this>" then needs no model
     except Exception as e:
         print(f"[jarvis] failed to index Start-menu apps: {e}")
     finally:
@@ -503,6 +507,11 @@ def start_loading_apps() -> None:
             return
         _apps_started = True
     threading.Thread(target=_load_apps, daemon=True, name="load-apps").start()
+
+
+def app_names() -> dict[str, str]:
+    """The apps known so far, {lower-case name: name}. Empty until the list has loaded; never waits."""
+    return _app_names
 
 
 def _match_app(name: str) -> str | None:
@@ -694,7 +703,7 @@ def _build_type_events(text: str) -> list[_INPUT]:
     return events
 
 
-def _is_password_box() -> bool:
+def is_password_box() -> bool:
     """Would typing land in a password box? Unknown counts as no: some apps don't say what has the focus."""
     from _ctypes import COMError
 
@@ -716,7 +725,7 @@ def type_text(text: str) -> str:
     # A password box gets text only after your yes to exactly this question: a
     # yes to anything else, or to a box in another window, doesn't count.
     question = f"Shall I type {len(text)} characters into the password box in '{_front_window_title()}'?"
-    if _is_password_box() and not approval.said_yes_to(question):
+    if is_password_box() and not approval.said_yes_to(question):
         return approval.request(question)
     events = _build_type_events(text)
     array = (_INPUT * len(events))(*events)

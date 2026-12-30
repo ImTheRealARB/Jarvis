@@ -239,6 +239,13 @@ WHISPER_DEVICE = os.getenv("JARVIS_WHISPER_DEVICE", "cuda")
 # up by mistake, lower it if it misses you.
 # Show the on-screen badge + waveform while Jarvis is active.
 INDICATOR = os.getenv("JARVIS_INDICATOR", "true").strip().lower() == "true"
+# The capsule as dark glass that shows what is behind it (voice/glass.py). Off = solid.
+GLASS = os.getenv("JARVIS_GLASS", "true").strip().lower() == "true"
+# Keep your requests and the replies on this laptop, for the History page and
+# the command bar (history.py).
+HISTORY = os.getenv("JARVIS_HISTORY", "true").strip().lower() == "true"
+# Hold the type key and talk: the words are typed into the window you are in.
+DICTATION = os.getenv("JARVIS_DICTATION", "true").strip().lower() == "true"
 WAKE_THRESHOLD = _number("JARVIS_WAKE_THRESHOLD", os.getenv("JARVIS_WAKE_THRESHOLD", "0.5"), float)
 # How much silence after your last word before Whisper transcribes it (seconds).
 END_SILENCE_SECONDS = _number("JARVIS_END_SILENCE", os.getenv("JARVIS_END_SILENCE", "0.65"), float)

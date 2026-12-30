@@ -52,8 +52,8 @@ import numpy as np
 import sounddevice as sd
 import urllib3
 
-from jarvis import approval, brain, config, decide, llm, net, privacy, stop, timing
-from jarvis.tools import eyes, laptop, screen, uia
+from jarvis import approval, brain, config, decide, history, instant, llm, net, privacy, stop, timing
+from jarvis.tools import eyes, info, laptop, screen, uia
 from jarvis.voice import audio, hotkey, indicator, pointer, trouble, whisper
 
 # converse()'s trigger names as the timing log shows them ("start" reads oddly there).
@@ -329,6 +329,8 @@ class Listener:
     # Seconds of quiet before the last recording ended (timing log, "end_wait").
     end_wait: float | None = None
 
+    ignored = False  # the last request was talk meant for someone else (see _respond_and_finish)
+
     def __init__(self) -> None:
         self.wake = None
         if config.WAKE_WORD:
@@ -465,6 +467,23 @@ class Listener:
             self.events.put("click")
         # Already listening (a conversation is open): the click changes nothing.
 
+    def request_from_outside(self, text: str) -> str:
+        """
+        A request from another program (remote.py). "" = taken, else why not.
+
+        Never a yes: a program could otherwise ask for something risky and then
+        approve it itself. Refused by the words (the very rule that would grant
+        it, approval.is_yes), not only by "is a question open?": two messages
+        sent quickly after each other would slip past that, because the second
+        is queued before the first has raised its question.
+        """
+        if approval.is_yes(text) or approval.waiting() is not None:
+            return "Only you can answer Jarvis's question: say it, or press Yes or No."
+        if self._busy:
+            return "Jarvis is busy. Try again when it has finished."
+        self.request_typed(text)
+        return ""
+
     def request_typed(self, text: str) -> None:
         """
         Enter was pressed in the overlay's text box, or one of its Yes, No and
@@ -578,20 +597,33 @@ class Listener:
             was_quiet, silent_for = silent_for > 0.3, 0.0 if is_speech else silent_for + seconds
             if silent_for > 0.3 and not was_quiet:
                 eyes.prefetch()  # you may be done: read the window now, so the brain needn't wait for it
+            # A fixed phrase ("volume up") is complete as it is. Once a live pass
+            # has heard all of it and you are quiet, there is nothing to wait for.
+            if silent_for > 0.3 and live.result[0] and live.covers_everything(live.result[1]) \
+                    and instant.is_whole(live.result[0]):
+                break
             if silent_for > END_SILENCE_SECONDS or len(chunks) * seconds > MAX_UTTERANCE_SECONDS:
                 break
         self.heard_at = time.monotonic()  # you just stopped talking (timing log)
         self.end_wait = silent_for  # ...or, exactly, this long ago (timing log)
         return live.final(chunks)[0]
 
-    def _record_held(self) -> str | None:
+    @staticmethod
+    def _show_words(text: str) -> None:
+        """Your words so far go on the display. A question about the weather is looked up while you finish asking it."""
+        indicator.set_caption(text)
+        if "weather" in text.lower():
+            info.prefetch_weather()  # answers from its memory when it has a fresh one
+
+    def _record_held(self, dictating: bool = False) -> str | None:
         """
         Push-to-talk recording: record until the key says "send" (released,
         or tapped when hands-free) or "cancel" (a lone short tap).
         Returns the text, or None if cancelled or nothing was said.
+        dictating: the words are to be typed (_dictate), not answered.
         """
         indicator.set_state("listening")
-        indicator.set_status("Listening")
+        indicator.set_status("Dictating" if dictating else "Listening")
         indicator.set_caption("")
         chunks: list = []
         while True:  # keep ~0.3 s of audio from just before the press
@@ -600,7 +632,7 @@ class Listener:
             except queue.Empty:
                 break
         self.vad.reset_states()
-        live = _LiveTranscript(self._transcribe, indicator.set_caption)
+        live = _LiveTranscript(self._transcribe, indicator.set_caption if dictating else self._show_words)
         live.wake_gpu(lambda: whisper.warm(self._speech_model(show=False)))  # GPU back to full speed while you talk
         typed: list[tuple] = []
         try:
@@ -687,6 +719,32 @@ class Listener:
                 print(f"[timing] waited {waited:.1f}s for Whisper to finish loading")
         return self.whisper
 
+    # --- dictation ---------------------------------------------------------
+    def _dictate(self) -> None:
+        """
+        The type key is held: what you say is typed into the window you are in,
+        word for word. No model sees it. The microphone is open (the caller
+        opened it). The keys go out through desktop.type_text's own path, so a
+        password box and JARVIS_DRY_RUN work as they do there.
+        """
+        indicator.set_reply("")
+        with laptop.ducked_volume():
+            text = self._record_held(dictating=True)
+        if not text:
+            return
+        # Never a line break: in a chat box Enter sends the message.
+        text = " ".join(text.split())
+        from jarvis.tools import desktop  # loaded by now: brain.py imports it when laptop control is on
+
+        if desktop.is_password_box():
+            indicator.set_notice("That's a password box", "Dictation doesn't type into those.", bad=False)
+            return
+        # The space at the end lets you go on with the next sentence straight away.
+        result = desktop.type_text(text + " ")
+        print(f"[voice] dictated {len(text)} characters")  # the words themselves stay out of the log
+        if not result.startswith("Typed "):
+            indicator.set_notice("Nothing was typed", result, bad=False)
+
     def _transcribe(
         self,
         chunks: list,
@@ -759,6 +817,18 @@ class Listener:
                 clock.write()
             except OSError as e:  # e.g. the disk is full: say so, keep Jarvis running
                 print(f"[timing] couldn't write {timing.LOG_FILE}: {e}")
+            if config.HISTORY and not self.ignored:
+                self._remember(clock)
+
+    def _remember(self, clock: timing.Clock) -> None:
+        """One line in data/history.jsonl, for the History page and the command bar. After the reply, so it costs no wait."""
+        done = clock.record()
+        try:
+            history.add(done["text"], "" if clock.error else privacy.question_for_log(self.last_reply), path=done["path"],
+                        ms=done["ms"]["done"], trigger=done["trigger"], tools=[t["name"] for t in done["tools"]],
+                        error=clock.error)
+        except OSError as e:  # e.g. the disk is full: say so, keep Jarvis running
+            print(f"[history] couldn't write {history.FILE}: {e}")
 
     def _respond_and_finish(self, text: str, speaker, clock: timing.Clock, gate=None) -> None:
         """_respond's work: ask the brain, then wait until the reply is spoken or shown."""
@@ -981,7 +1051,8 @@ class Listener:
 
     def run(self) -> None:
         if config.HOTKEY or config.TYPE_HOTKEY:
-            hotkey.start(config.HOTKEY, config.TYPE_HOTKEY, self.is_busy, self.events.put, self._open_typing)
+            hotkey.start(config.HOTKEY, config.TYPE_HOTKEY, self.is_busy, self.events.put, self._open_typing,
+                         dictation=config.DICTATION and config.ALLOW_DESKTOP)
         if config.WAKE_WORD:
             self._run_with_wake_word()
         else:
@@ -998,7 +1069,7 @@ class Listener:
             if isinstance(event, tuple):  # ("typed", text) from the capsule's text box
                 self._converse_typed(event[1])
                 continue
-            if event not in ("start", "click"):
+            if event not in ("start", "click", "dictate"):
                 continue  # a stray "send"/"cancel" from a key released after a stop
             if _paused.is_set():
                 print("[voice] listening is paused; ignoring the key")
@@ -1007,7 +1078,10 @@ class Listener:
             try:
                 with self._mic_stream():
                     self._last_frame_at = time.monotonic()
-                    self.converse(trigger=event)
+                    if event == "dictate":
+                        self._dictate()
+                    else:
+                        self.converse(trigger=event)
             except (sd.PortAudioError, RuntimeError) as e:
                 # "audio", not "microphone": since the speaker's own errors are
                 # now reported too (audio.SentenceSpeaker), either can land here.
@@ -1021,6 +1095,9 @@ class Listener:
             except Exception as e:  # keep running even if one turn fails
                 self._say_failed(e)
             finally:
+                if event == "dictate":
+                    indicator.set_state("idle")
+                    indicator.set_caption("")
                 indicator.mic_rms = 0.0
                 self._drain()
 
@@ -1078,7 +1155,7 @@ class Listener:
                             while (event := self._next_event()) is not None:
                                 if isinstance(event, tuple):
                                     self._converse_typed(event[1])
-                                elif event in ("start", "click"):
+                                elif event in ("start", "click", "dictate"):
                                     self._say_paused()
                             time.sleep(0.1)
                             if time.monotonic() - self._last_frame_at > 5.0:
@@ -1086,14 +1163,20 @@ class Listener:
                             continue
 
                         event = self._next_event()
-                        if event is not None and (event in ("start", "click") or isinstance(event, tuple)):
+                        if event is not None and (event in ("start", "click", "dictate") or isinstance(event, tuple)):
                             try:
                                 if isinstance(event, tuple):  # ("typed", text): the mic is open anyway,
                                     self.converse(event[1], trigger="typed")  # so a spoken "stop" works too
+                                elif event == "dictate":
+                                    self._dictate()
                                 else:
                                     self.converse(trigger=event)
                             except Exception as e:  # keep listening even if one turn fails
                                 self._say_failed(e)
+                            finally:
+                                if event == "dictate":
+                                    indicator.set_state("idle")
+                                    indicator.set_caption("")
                             burst, before, in_speech, silent_for, heard_hey = [], [], False, 0.0, False
                             self.wake.reset()
                             self._drain()

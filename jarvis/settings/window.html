@@ -2,24 +2,32 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Jarvis Settings</title>
+<title>Jarvis</title>
 <!--
-  The settings page. Python (jarvis/settings/__main__.py) shows it inside a
-  native window and answers calls made through window.pywebview.api.
-  Every setting comes from jarvis/settings/schema.py, so a new one appears
-  here without touching this file. schema.py also says when a setting shows:
+  The Jarvis window. Python (jarvis/settings/__main__.py) shows it in a native
+  window and answers calls made through window.pywebview.api.
+
+  Pages: Home, History, Routines, Shortcuts (their data comes from
+  settings/pages.py) and the settings. Every setting comes from
+  jarvis/settings/schema.py, so a new one appears here without touching this
+  file. schema.py also says when a setting shows:
     needs     only while another on/off setting is on
     advanced  folded away at the end of its section
+
+  One safety rule for the whole file: what was said or answered is untrusted
+  text (a web page can end up in a reply). It only ever goes in through
+  textContent or append(), never innerHTML, so it can't become code.
 -->
 <style>
-  /* The look (2026-12-30): built like a system settings app. A sidebar with
-     search, and on the right groups of rows on rounded cards, parted by
-     hairlines. Light or dark as Windows is. The accent appears only where
-     something is ON, FOCUSED or SELECTED; red only where something is WRONG.
+  /* The look: a first-party system app. A sidebar, and on the right pages built
+     from rows on rounded cards, parted by hairlines. Light or dark as Windows
+     is. The accent appears only where something is ON, FOCUSED, SELECTED or is
+     the main action; red only where something is WRONG or destroys data.
 
      light-dark(a, b) is CSS for "a in light mode, b in dark mode"; it works
      because color-scheme below allows both. The ink and accent colours repeat
-     jarvis/voice/style.py: change one, change the other. */
+     jarvis/voice/style.py: change one, change the other. The page colour also
+     repeats in __main__.py (title bar). */
   :root {
     color-scheme: light dark;
     --paper: light-dark(#f5f5f7, #161617);
@@ -27,6 +35,7 @@
     --card: light-dark(#ffffff, #222224);
     --field: light-dark(#ededf0, #343437);
     --field-hover: light-dark(#e3e3e7, #3e3e42);
+    --press: light-dark(#d9d9de, #48484d);
     --line: light-dark(#e4e4e8, #333336);
     --text: light-dark(#1d1d1f, #f5f5f7);
     --soft: light-dark(#66666c, #a1a1a7);
@@ -34,72 +43,182 @@
     --on-text: light-dark(#ffffff, #121213);    /* what is written on top of --on */
     --on-soft: light-dark(#3b62d61f, #70a0ff2e);
     --bad: light-dark(#c4251b, #ff6961);
-    --ink: #121213;                             /* the mark's tile, and the save bar in dark mode */
-    --side: 208px;
+    --ink: #121213;                             /* the mark's tile */
+    --side: 216px;
     --control: 280px;      /* every control column is this wide, so edges line up */
-    /* a critically damped spring's shape: quick off the mark, a long soft landing, no overshoot */
-    --ease: cubic-bezier(.2, .9, .25, 1);
+    /* A critically damped spring (no overshoot), sampled into points CSS can
+       play: quick off the mark, a long soft landing. Used with .4s. */
+    --spring: linear(0, .075 5%, .228 10%, .391 15%, .537 20%, .657 25%, .751 30%, .822 35%, .874 40%, .912 45%,
+      .939 50%, .971 60%, .987 70%, .994 80%, .997 90%, 1);
     --icons: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+    --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+    --small: "Segoe UI Variable Small", "Segoe UI", system-ui, sans-serif;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--paper); color: var(--text);
     font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-optical-sizing: auto; }
-  body { display: grid; grid-template-columns: var(--side) 1fr; overflow: hidden; }
+  body { display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: 100%; overflow: hidden; }
   button, input, select { font: inherit; color: inherit; }
   button { cursor: pointer; border: 0; background: none; padding: 0; }
+  button:disabled { cursor: default; }
+  h1, h2, p { margin: 0; }
   :focus-visible { outline: 2px solid var(--on); outline-offset: 2px; }
   [hidden] { display: none !important; }
+  .icon { font: 400 15px/1 var(--icons); flex: none; }
 
   /* --- the sidebar --- */
-  nav { padding: 16px 10px 12px; display: flex; flex-direction: column; gap: 12px; min-height: 0; background: var(--side-bg);
-    border-right: 1px solid var(--line); }
-  #find { width: 100%; background-color: var(--card); }
+  nav { padding: 12px 10px; display: flex; flex-direction: column; gap: 10px; min-height: 0; background: var(--side-bg);
+    border-right: 1px solid var(--line); user-select: none; }
+  .search { position: relative; display: flex; align-items: center; }
+  .search .icon { position: absolute; left: 10px; font-size: 13px; color: var(--soft); pointer-events: none; }
+  .search .field { width: 100%; padding-left: 30px; }
+  nav .search .field { background-color: var(--card); }
+  nav .search .field:hover { background-color: var(--card); }
   #menu { overflow-y: auto; min-height: 0; padding: 2px; }
-  #menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 4px 8px; text-align: left;
-    border-radius: 8px; line-height: 1.25; transition: background .15s; }
-  #menu button b { flex: none; width: 18px; font: 400 15px/1 var(--icons); color: var(--soft); text-align: center; }
-  #menu button.gap { margin-top: 16px; }        /* a new group of sections starts */
+  #menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 31px; padding: 4px 8px; text-align: left;
+    border-radius: 8px; line-height: 1.2; transition: background-color .15s; }
+  #menu button .icon { width: 18px; color: var(--soft); text-align: center; }
+  #menu button.gap { margin-top: 12px; }        /* a new group of sections starts */
   #menu button:hover { background: var(--field); }
-  #menu button:active { background: var(--field-hover); }
+  #menu button:active { background: var(--press); }
   #menu button.here { background: var(--on-soft); font-weight: 600; }
-  #menu button.here b { color: var(--on); }
+  #menu button.here .icon { color: var(--on); }
   #menu button i { margin-left: auto; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--on); }  /* unsaved here */
+  #menu hr { border: 0; height: 1px; background: var(--line); margin: 12px 8px; }
 
-  /* --- the page --- */
-  main { overflow-y: auto; padding: 0 32px 120px; min-height: 0; scroll-behavior: smooth; }
-  .page { max-width: 700px; margin: 0 auto; padding-top: 20px; }
+  /* --- pages: stacked on top of each other, so each keeps its own scroll --- */
+  main { position: relative; overflow: clip; min-height: 0; }
+  .view { position: absolute; inset: 0; overflow: hidden auto; padding: 0 32px 110px; opacity: 0; visibility: hidden;
+    transition: opacity .18s ease-out, visibility .18s; }
+  .view.on { opacity: 1; visibility: visible; }
+  .page { max-width: 700px; margin: 0 auto; }
+  .title { font: 700 30px/1.15 var(--display); letter-spacing: -.022em; }
+  h2 { font: 600 15px/1.3 var(--display); letter-spacing: -.005em; }
 
-  /* --- live status, at the top --- */
-  .status { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px;
-    background: var(--card); border-radius: 14px; padding: 16px; box-shadow: 0 0 0 1px var(--line); }
+  /* A page's header stays put. What scrolls under it is blurred; the blur only
+     shows once something is actually under it. */
+  .head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin: 0 -8px; padding: 22px 8px 14px; }
+  .head h1 { margin-right: auto; }
+  .head::before { content: ""; position: absolute; inset: 0 -40px; z-index: -1; opacity: 0; transition: opacity .2s;
+    background: color-mix(in srgb, var(--paper) 78%, transparent); backdrop-filter: blur(20px) saturate(1.6);
+    border-bottom: 1px solid var(--line); }
+  .scrolled .head::before { opacity: 1; }
+
+  .block { margin-top: 26px; }
+  .block > .top { display: flex; align-items: baseline; justify-content: space-between; margin: 0 4px 10px; min-height: 22px; }
+  .card { background: var(--card); border-radius: 12px; box-shadow: 0 0 0 1px var(--line); }
+  .item { position: relative; display: flex; align-items: center; gap: 14px; padding: 11px 16px; min-height: 56px; }
+  .item + .item::before, .row + .row::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: 1px; background: var(--line); }
+  .item:first-child { border-radius: 12px 12px 0 0; }
+  .item:last-child { border-radius: 0 0 12px 12px; }
+  .item:only-child { border-radius: 12px; }
+  .grow { flex: 1; min-width: 0; }
+  .grow > * { display: block; }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
+  .soft { color: var(--soft); font-size: 12.5px; letter-spacing: .004em; overflow-wrap: anywhere; }
+  .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .num { font-variant-numeric: tabular-nums; }
+  .problem { color: var(--bad); font-size: 13px; margin: 10px 4px 0; overflow-wrap: anywhere; }
+
+  /* An empty or broken page: what is going on, and what to do about it. */
+  .blank { text-align: center; padding: 72px 24px; color: var(--soft); }
+  .blank .icon { display: block; font-size: 36px; margin-bottom: 16px; }
+  .blank h2 { font: 600 19px/1.3 var(--display); letter-spacing: -.01em; color: var(--text); margin-bottom: 6px; }
+  .blank p { max-width: 380px; margin: 0 auto; overflow-wrap: anywhere; }
+  .blank .btn { margin-top: 18px; }
+  .blank.lead { padding-block: 28px 22px; }
+
+  /* --- Home --- */
+  #greet { padding: 30px 4px 18px; overflow-wrap: anywhere; }
+  .status { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; padding: 16px; }
   .status svg { width: 52px; height: 52px; display: block; }
-  .status b { display: block; font: 600 20px/1.2 "Segoe UI Variable Display", "Segoe UI", sans-serif; letter-spacing: -.01em; }
-  .status p { margin: 4px 0 0; color: var(--soft); line-height: 1.8; }
-  .status kbd { font: 600 12px/1 "Segoe UI Variable Small", "Segoe UI", sans-serif; color: var(--text); background: var(--field);
-    border-radius: 6px; padding: 4px 7px; white-space: nowrap; margin: 0 1px; }
-  /* The mark tells the state too: white = ready, its dot breathing = starting, grey = not running. */
-  #mark .j { stroke: #f5f5f7; transition: stroke .3s; }
-  #mark .dot { fill: #f5f5f7; transition: fill .3s; }
-  #mark[data-state=off] .j { stroke: #76767e; }
-  #mark[data-state=off] .dot { fill: #76767e; }
-  #mark[data-state=starting] .dot { fill: #70a0ff; animation: breathe 1.4s ease-in-out infinite alternate; }
-  @keyframes breathe { from { opacity: .25; } }
+  .status b { display: block; font: 600 19px/1.25 var(--display); letter-spacing: -.01em; }
+  .status p { margin-top: 4px; color: var(--soft); line-height: 1.9; }
+  kbd { font: 600 12px/1 var(--small); color: var(--text); background: var(--field); border-radius: 6px; padding: 4px 7px;
+    white-space: nowrap; margin: 0 1px; box-shadow: 0 1px 0 light-dark(#0002, #0008); }
+  /* The mark is a ring of light (style.mark_path() in jarvis/voice/style.py). It
+     tells the state too: coloured = ready, slowly turning = starting, grey = not
+     running. A conic gradient sweeps colour around a centre; the ring's shape
+     cuts it out. The turn is the only spinner in the window. */
+  .ring-fill { width: 100px; height: 100px; background: conic-gradient(from 41deg, rgb(112,160,255), rgb(140,220,255) 25%,
+    rgb(164,140,255) 55%, rgb(255,215,235) 85%, rgb(255,215,235) 91%, rgb(112,160,255)); }
+  #mark[data-state=off] .ring-fill { background: #76767e; }
+  .ring-turn { transform-origin: 50px 50px; }
+  #mark[data-state=starting] .ring-turn { animation: turn 1.1s linear infinite; }
+  @keyframes turn { to { transform: rotate(1turn); } }
 
-  /* --- sections and rows --- */
-  section { padding-top: 14px; }
+  .count { font: 600 26px/1.1 var(--display); letter-spacing: -.02em; min-width: 108px; font-variant-numeric: tabular-nums; }
+  button.item { width: 100%; text-align: left; transition: background-color .15s; }
+  button.item:hover { background: var(--field); }
+  button.item:active { background: var(--field-hover); }
+  .try { line-height: 1.9; }
+
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .stat { padding: 18px 16px 16px; position: relative; min-width: 0; }
+  .stat + .stat::before { content: ""; position: absolute; left: 0; top: 18px; bottom: 16px; width: 1px; background: var(--line); }
+  .stat b { display: block; font: 600 36px/1.05 var(--display); letter-spacing: -.028em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .stat b small { font-size: 18px; font-weight: 600; letter-spacing: -.01em; margin-left: 2px; color: var(--soft); }
+  .stat span { display: block; margin-top: 2px; }
+  .chart { display: grid; grid-template-columns: repeat(7, 1fr); align-items: end; padding: 14px 12px 12px; border-top: 1px solid var(--line); }
+  .chart div { display: flex; flex-direction: column; align-items: center; gap: 6px; font: 400 11.5px/1 var(--small);
+    color: var(--soft); font-variant-numeric: tabular-nums; }
+  .chart i { width: min(28px, 60%); border-radius: 5px 5px 3px 3px; background: color-mix(in srgb, var(--on) 38%, transparent); }
+  .chart .today { color: var(--text); font-weight: 600; }
+  .chart .today i { background: var(--on); }
+  .chart .zero i { background: var(--field); }
+
+  /* --- History --- */
+  .head .search .field { width: 220px; }
+  .day { margin: 18px 4px 8px; }
+  .day:first-child { margin-top: 4px; }
+  .entry { position: relative; display: flex; gap: 8px; padding: 0 10px 0 0; }
+  .entry + .entry::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: 1px; background: var(--line); }
+  .said { flex: 1; min-width: 0; text-align: left; padding: 12px 0 12px 16px; border-radius: 10px; }
+  .said > span { display: block; overflow-wrap: anywhere; }
+  .said .name { font-weight: 600; }
+  .reply { color: var(--soft); margin-top: 2px; white-space: pre-line; display: -webkit-box !important; -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2; overflow: hidden; }
+  .said[aria-expanded=true] .reply { -webkit-line-clamp: unset; }
+  .reply.failed { color: var(--bad); }
+  .meta { position: relative; flex: none; width: 118px; display: flex; flex-direction: column; align-items: flex-end; padding: 13px 4px 10px 0;
+    text-align: right; }
+  .meta .soft { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; transition: opacity .12s; }
+  /* The row's buttons take the place of the time while you point at it, so a row
+     is no taller for having them. */
+  .acts { position: absolute; top: 12px; right: 0; display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
+  .entry:hover, .entry:has(:focus-visible) { background: color-mix(in srgb, var(--field) 40%, transparent); }
+  .entry:hover .acts, .entry:has(:focus-visible) .acts { opacity: 1; }
+  .entry:hover .meta > .soft, .entry:has(:focus-visible) .meta > .soft { opacity: 0; }
+  .tool { width: 30px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--soft);
+    font: 400 14px/1 var(--icons); transition: background-color .15s, transform .1s; }
+  .tool:hover { background: var(--field-hover); color: var(--text); }
+  .tool:active { background: var(--press); transform: scale(.92); }
+  .tool:disabled { opacity: .35; background: none; transform: none; }
+  .entry:first-child { border-radius: 12px 12px 0 0; }
+  .entry:last-child { border-radius: 0 0 12px 12px; }
+  .entry:only-child { border-radius: 12px; }
+
+  /* --- Shortcuts --- */
+  .quote { font-weight: 600; overflow-wrap: anywhere; }
+  .phrase { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; min-height: 42px; padding-block: 9px; }
+  .phrase .also { color: var(--soft); font-weight: 400; }
+  .badge { flex: none; font-size: 12.5px; color: var(--soft); white-space: nowrap; }
+  .note { margin: 10px 4px 0; }
+
+  /* --- settings: sections and rows --- */
+  #v-settings section { padding-top: 14px; }
   /* A section's title stays at the top while you read it. What scrolls under it
      is blurred and fades out, so no hard line cuts the page. */
-  h2 { position: sticky; top: 0; z-index: 2; margin: 0 -8px; padding: 14px 24px 10px;
-    font: 600 15px/1.3 "Segoe UI Variable Display", "Segoe UI", sans-serif; }
-  h2::before { content: ""; position: absolute; inset: 0; z-index: -1;
+  #v-settings h2 { position: sticky; top: 0; z-index: 2; margin: 0 -8px; padding: 14px 12px 10px; }
+  #v-settings h2::before { content: ""; position: absolute; inset: 0; z-index: -1;
     background: linear-gradient(color-mix(in srgb, var(--paper) 94%, transparent) 72%, transparent);
     backdrop-filter: blur(10px); mask: linear-gradient(#000 72%, transparent); }
   .rows, details > .row { background: var(--card); }
   .rows { border-radius: 12px; box-shadow: 0 0 0 1px var(--line); }
   .row { position: relative; display: grid; grid-template-columns: 1fr var(--control); gap: 8px 24px; align-items: center;
     padding: 11px 16px; min-height: 56px; }
-  .row + .row::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: 1px; background: var(--line); }
-  .row.new { animation: arrive .25s var(--ease); }         /* it just became useful: its switch was turned on */
+  .row.new { animation: arrive .4s var(--spring); }         /* it just became useful: its switch was turned on */
   @keyframes arrive { from { opacity: 0; transform: translateY(-6px); } }
   .label { line-height: 1.3; }
   .hint { color: var(--soft); font-size: 12.5px; margin-top: 2px; }
@@ -109,23 +228,24 @@
   summary { display: flex; align-items: center; gap: 10px; width: fit-content; margin: 8px 0 0; padding: 6px 16px; color: var(--soft);
     cursor: pointer; list-style: none; border-radius: 8px; }
   summary::before { content: ""; width: 6px; height: 6px; border: solid; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
-    transition: transform .25s var(--ease); }
+    transition: transform .4s var(--spring); }
   details[open] summary::before { transform: rotate(45deg); }
   details[open] summary { margin-bottom: 8px; }
-  summary:hover { color: var(--text); }
+  summary:hover { color: var(--text); background: var(--field); }
+  summary:active { background: var(--field-hover); }
   details > .row:first-of-type { border-radius: 12px 12px 0 0; }
   details > .row:last-of-type { border-radius: 0 0 12px 12px; }
   details > .row:only-of-type { border-radius: 12px; }
   details > .row { border-inline: 1px solid var(--line); }
   details > .row:first-of-type { border-top: 1px solid var(--line); }
   details > .row:last-of-type { border-bottom: 1px solid var(--line); }
-  .none { padding: 48px 16px; color: var(--soft); }
 
   /* --- fields and buttons --- */
   .field { height: 32px; background-color: var(--field); border: 0; border-radius: 8px; padding: 0 11px; outline: 0;
     transition: background-color .15s, box-shadow .15s; }
   .field:hover { background-color: var(--field-hover); }
   .field:focus { box-shadow: 0 0 0 2px var(--on); }
+  .field:disabled { opacity: .5; }
   .field::placeholder { color: var(--soft); opacity: 1; }
   .field[type=number] { max-width: 110px; text-align: right; font-variant-numeric: tabular-nums; }
   .field[type=number]::-webkit-inner-spin-button { appearance: none; }
@@ -134,22 +254,32 @@
     /* our own arrow; a mid grey that shows on both light and dark */
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%2386868c' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
   select option { background: var(--card); color: var(--text); }
-  .btn { height: 32px; padding: 0 14px; border-radius: 8px; background: var(--field); font-weight: 600; font-size: 13px; white-space: nowrap;
-    transition: background .15s, transform .1s var(--ease); }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 32px; padding: 0 14px; border-radius: 8px;
+    background: var(--field); font-weight: 600; font-size: 13px; white-space: nowrap; flex: none;
+    transition: background-color .15s, filter .15s, transform .1s ease-out; }
   .btn:hover { background: var(--field-hover); }
-  .btn:active { transform: scale(.96); }        /* answers on the way down */
+  .btn:active { transform: scale(.96); background: var(--press); }        /* answers on the way down */
   .btn.main { background: var(--on); color: var(--on-text); }
   .btn.main:hover { filter: brightness(1.08); }
+  .btn.main:active { filter: brightness(.9); }
+  .btn.danger { background: var(--bad); color: light-dark(#fff, #121213); }
+  .btn.danger:hover { filter: brightness(1.08); }
+  .btn.danger:active { filter: brightness(.9); }
   .btn.plain { background: none; color: var(--soft); padding: 0 8px; font-weight: 400; }
-  .btn.plain:hover { color: var(--text); }
-  .btn:disabled { opacity: .45; cursor: default; transform: none; }
+  .btn.plain:hover { color: var(--text); background: var(--field); }
+  .btn.plain:active { background: var(--field-hover); }
+  .btn.plain.red { color: var(--bad); }
+  .btn.link { background: none; color: var(--on); height: 22px; padding: 0 6px; font-weight: 400; }
+  .btn.link:hover { background: var(--on-soft); }
+  .btn:disabled, .btn:disabled:hover { opacity: .4; transform: none; filter: none; }
 
   .switch { position: relative; width: 40px; height: 24px; flex: none; }
   .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
   .switch span { position: absolute; inset: 0; border-radius: 12px; background: light-dark(#d1d1d6, #48484d); pointer-events: none;
-    transition: background .2s; }
+    transition: background-color .2s; }
   .switch span::after { content: ""; position: absolute; left: 2px; top: 2px; width: 20px; height: 20px; border-radius: 10px; background: #fff;
-    box-shadow: 0 1px 3px #0004; transition: transform .3s var(--ease), width .15s var(--ease); }
+    box-shadow: 0 1px 3px #0004; transition: transform .4s var(--spring), width .15s ease-out; }
+  .switch input:hover + span { filter: brightness(1.06); }
   .switch input:checked + span { background: var(--on); }
   .switch input:checked + span::after { transform: translateX(16px); }
   .switch input:active + span::after { width: 24px; }              /* the knob leans where it is about to go */
@@ -158,64 +288,168 @@
 
   /* A key you can record: click it, then press the key you want. */
   .key { min-width: 112px; height: 32px; padding: 0 14px; border-radius: 8px; font-weight: 600; font-size: 13px; background: var(--field);
-    box-shadow: 0 1px 0 light-dark(#0002, #0008); transition: transform .08s, background .15s; }
+    box-shadow: 0 1px 0 light-dark(#0002, #0008); transition: transform .08s, background-color .15s; }
   .key:hover { background: var(--field-hover); }
   .key:active { transform: translateY(1px); box-shadow: none; }
   .key.wait { background: var(--on); color: var(--on-text); }
   .key.off { color: var(--soft); }
-  .key.no { animation: no .3s var(--ease); }
+  .key.no { animation: no .3s ease-out; }
   @keyframes no { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
 
-  /* --- the save bar: there only when there is something to save or to say --- */
-  #bar { position: fixed; left: calc(var(--side) + (100vw - var(--side)) / 2); bottom: 20px; z-index: 3; display: flex; align-items: center; gap: 6px;
-    padding: 8px 8px 8px 18px; border-radius: 16px; background: color-mix(in srgb, var(--card) 82%, transparent);
-    backdrop-filter: blur(20px) saturate(1.6); width: max-content;
-    box-shadow: 0 0 0 1px var(--line), 0 2px 6px #0002, 0 14px 34px -6px #0005; transform: translateX(-50%);
-    transition: transform .3s var(--ease), opacity .2s, visibility .2s; max-width: calc(100vw - var(--side) - 32px); }
-  #bar.away { transform: translate(-50%, 12px) scale(.97); opacity: 0; visibility: hidden; }
-  #says { padding-right: 10px; min-height: 32px; display: flex; align-items: center; }
+  /* --- floating things: the save bar and the undo toast --- */
+  .float { position: fixed; left: calc(var(--side) + (100vw - var(--side)) / 2); bottom: 20px; z-index: 5; display: flex; align-items: center; gap: 6px;
+    padding: 8px 8px 8px 18px; border-radius: 16px; background: color-mix(in srgb, var(--card) 80%, transparent);
+    backdrop-filter: blur(24px) saturate(1.7); width: max-content; transform: translateX(-50%);
+    box-shadow: 0 0 0 1px var(--line), 0 2px 6px #0002, 0 14px 34px -6px #0005;
+    transition: transform .4s var(--spring), opacity .2s, visibility .2s, bottom .4s var(--spring); max-width: calc(100vw - var(--side) - 32px); }
+  .float.away { transform: translate(-50%, 14px) scale(.96); opacity: 0; visibility: hidden; }
+  .float > span { padding-right: 10px; min-height: 32px; display: flex; align-items: center; }
   #bar.bad #says { color: var(--bad); }
+  #bar:not(.away) ~ #toast { bottom: 80px; }
+
+  /* --- sheets --- */
+  dialog { color: var(--text); background: var(--card); border: 0; padding: 0; border-radius: 16px; max-width: calc(100vw - 48px);
+    max-height: calc(100vh - 48px); box-shadow: 0 0 0 1px var(--line), 0 24px 70px -12px #0008; flex-direction: column; overflow: hidden;
+    opacity: 0; transform: scale(.8); transition: transform .4s var(--spring), opacity .2s; }
+  dialog[open] { display: flex; }
+  dialog.in { opacity: 1; transform: none; }
+  dialog::backdrop { background: transparent; transition: background-color .25s; }
+  dialog.in::backdrop { background: light-dark(#00000038, #00000080); }
+  #confirm { width: 340px; padding: 22px 20px 16px; text-align: center; }
+  #confirm h2 { font: 600 17px/1.3 var(--display); letter-spacing: -.008em; }
+  #confirm p { margin: 8px 0 18px; color: var(--soft); font-size: 13px; }
+  #confirm div { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #editor { width: 540px; }
+  #editor h2 { font: 600 19px/1.3 var(--display); letter-spacing: -.01em; padding: 18px 20px 10px; }
+  .sheet-body { overflow-y: auto; min-height: 0; padding: 4px 20px 14px; }
+  .sheet-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); }
+  .sheet-foot .problem { flex: 1; margin: 0; min-width: 0; }
+  .lab { display: block; font-weight: 600; font-size: 13px; margin: 14px 2px 6px; }
+  .lab:first-child { margin-top: 0; }
+  #r-name { width: 100%; }
+  .tokens { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px; min-height: 36px; border-radius: 8px; background: var(--field); cursor: text; }
+  .tokens:focus-within { box-shadow: 0 0 0 2px var(--on); }
+  .tokens input { flex: 1; min-width: 140px; height: 28px; border: 0; outline: 0; background: none; padding: 0 7px; }
+  .tokens input::placeholder { color: var(--soft); }
+  .token { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 4px 0 10px; border-radius: 7px; background: var(--card);
+    font-size: 13px; max-width: 100%; overflow-wrap: anywhere; box-shadow: 0 0 0 1px var(--line); }
+  .token .tool { width: 22px; height: 22px; font-size: 9px; }
+  #r-steps { position: relative; }
+  .step { display: flex; align-items: center; gap: 6px; height: 44px; position: relative; }
+  .step .field { flex: 1; min-width: 0; }
+  .grip { cursor: grab; touch-action: none; }
+  .sorting .step { transition: transform .4s var(--spring); }
+  .sorting .step.drag { transition: none; z-index: 2; }
+  .step.drag .field { background: var(--field-hover); box-shadow: 0 6px 18px -4px #0006; }
+  .step.drag .grip { cursor: grabbing; }
 
   ::-webkit-scrollbar { width: 12px; }
   ::-webkit-scrollbar-thumb { background: light-dark(#0000002e, #ffffff2e); border-radius: 6px; border: 3px solid transparent; background-clip: padding-box; }
 
-  @media (max-width: 880px) { :root { --side: 188px; --control: 236px; } main { padding-inline: 20px; } .row { column-gap: 16px; } }
+  @media (max-width: 900px) {
+    :root { --control: 236px; }
+    .view { padding-inline: 20px; }
+    .row { column-gap: 16px; }
+    .head .search .field { width: 170px; }
+    .stat b { font-size: 32px; }
+  }
+  @media (max-height: 640px) { #menu button { min-height: 28px; padding-block: 2px; } #menu button.gap { margin-top: 8px; } #menu hr { margin-block: 8px; } }
+  /* Less motion: nothing slides or grows, things still fade so changes are seen. */
   @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation: none !important; transition: none !important; }
-    main { scroll-behavior: auto; }
+    *, *::before, *::after { animation: none !important; transition-property: opacity, visibility, background-color, color !important; }
+    dialog, dialog.in, .float { transform: none; }
+    .float, .float.away { transform: translateX(-50%); }
   }
   @media (prefers-reduced-transparency: reduce) {
-    h2::before { background: var(--paper); backdrop-filter: none; }
-    #bar { background: var(--card); backdrop-filter: none; }
+    #v-settings h2::before, .head::before { background: var(--paper); backdrop-filter: none; }
+    .float { background: var(--card); backdrop-filter: none; }
+  }
+  @media (prefers-contrast: more) {
+    :root { --line: light-dark(#8a8a90, #77777d); --soft: light-dark(#3a3a3e, #d0d0d6); }
+    .head::before, .float { background: var(--card); backdrop-filter: none; }
   }
 </style>
 </head>
 <body>
 <nav>
-  <input id="find" class="field" type="search" placeholder="Search" aria-label="Search settings" spellcheck="false">
+  <div class="search"><span class="icon" aria-hidden="true">&#xE721;</span>
+    <input id="find" class="field" type="search" placeholder="Search settings" aria-label="Search settings" spellcheck="false"></div>
   <div id="menu"></div>
 </nav>
 <main>
-  <div class="page">
-    <div class="status">
-      <!-- The Jarvis mark: the same shape as style.mark() in jarvis/voice/style.py (and the app icon). -->
+  <div class="view" id="v-home"><div class="page">
+    <h1 class="title" id="greet">&nbsp;</h1>
+    <div class="card status">
+      <!-- The Jarvis mark on its tile: a copy of style.mark_path(); a test compares the two. -->
       <svg id="mark" viewBox="0 0 100 100" aria-hidden="true" data-state="off">
         <rect width="100" height="100" rx="26" fill="var(--ink)" stroke="#ffffff24" stroke-width="1.5"/>
-        <path class="j" d="M62 42.5V62.5A12.5 12.5 0 0 1 37 62.5" fill="none" stroke-width="13" stroke-linecap="round"/>
-        <circle class="dot" cx="62" cy="24.5" r="7.8"/>
+        <clipPath id="ring"><path id="mark-path" d="M73.5 23.4 L78.8 29.2 L82.7 36.2 L84.9 43.8 L85.5 51.7 L84.2 59.5 L81.2 66.9 L76.7 73.4 L70.9 78.7 L64.0 82.6 L56.4 84.9 L48.5 85.5 L40.6 84.2 L33.3 81.3 L26.7 76.8 L21.4 71.0 L17.4 64.1 L15.1 56.5 L14.5 48.6 L15.7 40.8 L18.6 33.4 L23.1 26.8 L28.9 21.4 L35.8 17.5 L43.3 15.1 A7.5 7.5 0 0 1 46.2 29.9 L41.5 30.6 L37.0 32.4 L33.0 35.3 L29.6 39.2 L27.1 43.8 L25.7 49.0 L25.4 54.6 L26.5 60.2 L28.9 65.5 L32.5 70.2 L37.1 74.1 L42.6 76.9 L48.8 78.4 L55.2 78.5 L61.6 77.2 L67.7 74.3 L73.0 70.1 L77.3 64.7 L80.3 58.4 L81.9 51.5 L81.8 44.3 L80.1 37.2 L76.8 30.7 L72.0 25.0 A1.1 1.1 0 0 1 73.5 23.4Z"/></clipPath>
+        <g class="ring-turn"><foreignObject width="100" height="100" clip-path="url(#ring)"><div class="ring-fill"></div></foreignObject></g>
       </svg>
       <div><b id="state" role="status">&nbsp;</b><p id="how"></p></div>
       <button class="btn" id="restart">Restart</button>
     </div>
-    <div id="sections"></div>
-  </div>
+    <div id="home"></div>
+  </div></div>
+
+  <div class="view" id="v-history"><div class="page">
+    <header class="head">
+      <h1 class="title">History</h1>
+      <div class="search"><span class="icon" aria-hidden="true">&#xE721;</span>
+        <input id="hfind" class="field" type="search" placeholder="Search history" aria-label="Search history" spellcheck="false"></div>
+      <button class="btn" id="clear" disabled>Clear history</button>
+    </header>
+    <div id="history"></div>
+  </div></div>
+
+  <div class="view" id="v-routines"><div class="page">
+    <header class="head">
+      <h1 class="title">Routines</h1>
+      <button class="btn main" id="new"><span class="icon" aria-hidden="true">&#xE710;</span>New routine</button>
+    </header>
+    <div id="routines"></div>
+  </div></div>
+
+  <div class="view" id="v-shortcuts"><div class="page">
+    <header class="head"><h1 class="title">Shortcuts</h1></header>
+    <div id="shortcuts"></div>
+  </div></div>
+
+  <div class="view" id="v-settings"><div class="page"><div id="sections"></div></div></div>
 </main>
-<div id="bar" class="away" role="status">
+
+<div id="bar" class="float away" role="status">
   <span id="says"></span>
   <button class="btn plain" id="discard">Discard</button>
   <button class="btn" id="save">Save</button>
   <button class="btn main" id="apply"></button>
 </div>
+<div id="toast" class="float away" role="status"><span id="toast-says"></span><button class="btn" id="undo">Undo</button></div>
+
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h2 id="confirm-title">Clear history?</h2>
+  <p>Every saved request and reply is removed from this laptop. This can't be undone.</p>
+  <div><button class="btn" id="keep">Cancel</button><button class="btn danger" id="wipe">Clear history</button></div>
+</dialog>
+
+<dialog id="editor" aria-labelledby="editor-title">
+  <h2 id="editor-title">New routine</h2>
+  <div class="sheet-body">
+    <label class="lab" for="r-name">Name</label>
+    <input id="r-name" class="field" placeholder="Work mode" spellcheck="false" autocomplete="off">
+    <label class="lab" for="r-phrase">Also starts with</label>
+    <div class="tokens" id="r-tokens"><input id="r-phrase" placeholder="Another phrase, then Enter" spellcheck="false" autocomplete="off"></div>
+    <span class="lab">Steps</span>
+    <div id="r-steps"></div>
+    <button class="btn" id="r-add"><span class="icon" aria-hidden="true">&#xE710;</span>Add step</button>
+  </div>
+  <div class="sheet-foot">
+    <button class="btn plain red" id="r-delete">Delete</button>
+    <p class="problem" id="r-error" role="alert"></p>
+    <button class="btn" id="r-cancel">Cancel</button>
+    <button class="btn main" id="r-save">Save</button>
+  </div>
+</dialog>
 
 <!-- type="module" keeps every name below private to this script. Without it they
      are shared with the code pywebview adds to the page, and pywebview sets a
@@ -226,11 +460,39 @@ const $ = id => document.getElementById(id);
 const api = () => window.pywebview.api;
 const el = (tag, props = {}, ...kids) => {
   const node = Object.assign(document.createElement(tag), props);
-  node.append(...kids.filter(k => k !== null && k !== undefined));
+  node.append(...kids.filter(k => k !== null && k !== undefined && k !== false && k !== ""));
   return node;
 };
 // Errors from Python arrive as "SomeError: message"; the message is the part for people.
 const words = error => String(error?.message ?? error).replace(/^\w*(Error|Exception):\s*/, "");
+// A glyph from the Windows icon font. Decoration: screen readers skip it.
+const icon = glyph => { const n = el("span", { className: "icon", textContent: glyph }); n.setAttribute("aria-hidden", "true"); return n; };
+// A button that is only an icon needs its words said (aria-label) and shown on hover (title).
+const tool = (glyph, label, onclick) => {
+  const b = el("button", { className: "tool", textContent: glyph, title: label, onclick });
+  b.setAttribute("aria-label", label);
+  return b;
+};
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+
+// Rows that change place glide there instead of jumping. Note where every row
+// is, change the page, then start each one from its old spot ("FLIP"). Reading
+// the spot from the screen means a move in mid-flight continues from there.
+function glide(box, change) {
+  const before = new Map([...box.querySelectorAll("[data-key]")].map(n => [n.dataset.key, n.getBoundingClientRect().top]));
+  change();
+  if (still.matches || !before.size) return;
+  const how = { duration: 400, easing: getComputedStyle(document.documentElement).getPropertyValue("--spring").replace(/\s+/g, " ").trim() };
+  box.querySelectorAll("[data-key]").forEach(n => {
+    const was = before.get(n.dataset.key);
+    if (was === undefined) return n.animate([{ opacity: 0 }, { opacity: 1 }], how);
+    const by = was - n.getBoundingClientRect().top;
+    if (by) n.animate([{ transform: `translateY(${by}px)` }, { transform: "none" }], how);
+  });
+}
+// A picture, a heading, a sentence and perhaps a button: for empty and broken pages.
+const blank = (glyph, heading, text, action) => el("div", { className: "blank" }, icon(glyph), el("h2", {}, heading), el("p", {}, text), action);
+const broken = (text, retry) => blank("\uE7BA", "Couldn't read this", text, el("button", { className: "btn", textContent: "Try again", onclick: retry }));
 
 // --- what we know ---------------------------------------------------------------
 let data = null;            // what Python's Api.state() returned
@@ -238,6 +500,7 @@ const changes = {};         // name -> new value (null = remove the line from .e
 let errors = {};            // name -> what is wrong with it, from the last save
 let needsRestart = false;   // saved, but the running Jarvis still uses the old values
 let state = "off";          // off | starting | ready
+let page = "home";          // the page you are looking at
 const opened = new Set();   // sections whose "Advanced" you opened
 
 const all = () => data.sections.flatMap(s => s.settings);
@@ -408,6 +671,7 @@ function sectionNode(s) {
   return node;
 }
 
+// --- settings: search and redraw --------------------------------------------------------
 // Search looks at the label, the hint, the section and the name in .env, and
 // shows every match, folded or not.
 function drawSections() {
@@ -416,7 +680,7 @@ function drawSections() {
   const hit = (s, r) => query.split(/\s+/).every(w => `${r.label} ${r.hint} ${s.name} ${r.env}`.toLowerCase().includes(w));
   const found = data.sections.map(s => [s, s.settings.filter(r => hit(s, r))]).filter(([, rows]) => rows.length);
   $("sections").replaceChildren(...found.map(([s, rows]) => el("section", {}, el("h2", {}, s.name), el("div", { className: "rows" }, ...rows.map(row)))),
-    ...(found.length ? [] : [el("p", { className: "none" }, `No setting mentions “${query}”.`)]));
+    ...(found.length ? [] : [blank("\uE721", "No settings found", `Nothing mentions “${query}”.`)]));
 }
 
 // Draw one section again (a control changed what it shows) without losing your place.
@@ -434,46 +698,81 @@ function redraw(env, markNew = false) {
 }
 
 // --- menu ----------------------------------------------------------------------------------
-// A picture for each section, from the icon font Windows ships. A new section
-// in schema.py still appears, just without one until it is added here.
-const ICONS = { You: "\uE77B", Activation: "\uE765", Voice: "\uE767", Hearing: "\uE720", Brain: "\uE945",
+// Pictures from the icon font Windows ships. A new section in schema.py still
+// appears, just without one until it is added here.
+const PAGES = [["home", "Home", "\uE80F"], ["history", "History", "\uE81C"], ["routines", "Routines", "\uE9D5"], ["shortcuts", "Shortcuts", "\uE945"]];
+const ICONS = { You: "\uE77B", Activation: "\uE765", Voice: "\uE767", Hearing: "\uE720", Brain: "\uE99A",
   Cursor: "\uE7C9", Permissions: "\uE72E", "Keys and integrations": "\uE8D7", App: "\uE713" };
-let here = "";
-function drawMenu() {
-  let group = data.sections[0].group;
-  $("menu").replaceChildren(...data.sections.map(s => {
-    const icon = el("b", { textContent: ICONS[s.name] ?? "" });
-    icon.setAttribute("aria-hidden", "true");
-    const b = el("button", { onclick: () => {
-      if ($("find").value) { $("find").value = ""; drawSections(); }
-      $("s-" + s.name).scrollIntoView();
-    } }, icon, s.name);
-    if (s.group !== group) b.classList.add("gap");
-    if (s.name === here) { b.classList.add("here"); b.setAttribute("aria-current", "true"); }
-    if (s.settings.some(r => r.env in changes || r.env in errors)) b.append(el("i", { title: "Not saved yet" }));
-    group = s.group;
+let here = "";              // the settings section being read
+const menuButtons = new Map();   // "page:home" or "section:Voice" -> its button
+
+function buildMenu() {
+  const button = (key, glyph, label, onclick) => {
+    const b = el("button", { onclick }, icon(glyph), label);
+    menuButtons.set(key, b);
     return b;
-  }));
+  };
+  let group = data.sections[0].group;
+  $("menu").replaceChildren(
+    ...PAGES.map(([id, label, glyph]) => button("page:" + id, glyph, label, () => { leaveSearch(); show(id); })),
+    el("hr"),
+    ...data.sections.map(s => {
+      const b = button("section:" + s.name, ICONS[s.name] ?? "", s.name, () => {
+        const wasHere = page === "settings";
+        leaveSearch(); show("settings");
+        here = s.name; drawMenu();
+        // Coming from another page there is nothing to scroll past: jump.
+        $("s-" + s.name).scrollIntoView({ behavior: wasHere && !still.matches ? "smooth" : "auto" });
+      });
+      if (s.group !== group) b.classList.add("gap");
+      group = s.group;
+      return b;
+    }));
+}
+function drawMenu() {
+  for (const [key, b] of menuButtons) {
+    const [kind, name] = key.split(":");
+    const current = kind === "page" ? page === name : page === "settings" && !$("find").value && here === name;
+    b.classList.toggle("here", current);
+    current ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+    if (kind !== "section") continue;
+    const unsaved = data.sections.find(s => s.name === name).settings.some(r => r.env in changes || r.env in errors);
+    const dot = b.querySelector("i");
+    if (unsaved && !dot) b.append(el("i", { title: "Not saved yet" }));
+    if (!unsaved) dot?.remove();
+  }
 }
 // The menu marks the section you are reading: the last one that has passed the top quarter of the page.
 function markHere() {
-  const sections = [...document.querySelectorAll("section[id]")];
+  const sections = [...document.querySelectorAll("#sections > section[id]")];
   if (!sections.length) return;
-  const main = document.querySelector("main"), atEnd = main.scrollTop + main.clientHeight >= main.scrollHeight - 4;
-  const seen = sections.filter(s => s.getBoundingClientRect().top < main.clientHeight * .3);
-  const now = (atEnd && main.scrollTop > 0 ? sections.at(-1) : seen.at(-1) ?? sections[0]).id.slice(2);
+  const view = $("v-settings"), atEnd = view.scrollTop + view.clientHeight >= view.scrollHeight - 4;
+  const seen = sections.filter(s => s.getBoundingClientRect().top < view.clientHeight * .3);
+  const now = (atEnd && view.scrollTop > 0 ? sections.at(-1) : seen.at(-1) ?? sections[0]).id.slice(2);
   if (now !== here) { here = now; drawMenu(); }
 }
-document.querySelector("main").addEventListener("scroll", markHere, { passive: true });
+$("v-settings").addEventListener("scroll", markHere, { passive: true });
+document.querySelectorAll(".view").forEach(v =>
+  v.addEventListener("scroll", () => v.classList.toggle("scrolled", v.scrollTop > 4), { passive: true }));
+
+// --- pages ------------------------------------------------------------------------------------
+const loaders = { home: loadHome, history: loadHistory, routines: loadRoutines, shortcuts: loadShortcuts };
+function show(next) {
+  page = next;
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("on", v.id === "v-" + next));
+  drawMenu();
+  if (loaders[next]) attempt(loaders[next]);
+}
 
 // --- live status --------------------------------------------------------------------------------
+const key = name => el("kbd", {}, keyLabel(name));
+const keysNow = () => KEYS.map(env => value(setting(env)));
 function drawStatus() {
   $("mark").dataset.state = state;
   $("state").textContent = { off: "Jarvis isn't running", starting: "Jarvis is starting", ready: "Jarvis is ready" }[state];
   $("restart").textContent = state === "off" ? "Start" : "Restart";
   // How you start a request, with the keys as they are set right now.
-  const [talk, type] = KEYS.map(env => value(setting(env)));
-  const key = name => el("kbd", {}, keyLabel(name));
+  const [talk, type] = keysNow();
   const ways = [];
   if (talk) ways.push(["Hold ", key(talk), " to talk"]);
   if (type) ways.push([ways.length ? "tap " : "Tap ", key(type), " to type"]);
@@ -483,15 +782,519 @@ function drawStatus() {
 }
 let expectBy = 0;     // after a restart: Jarvis should have shown up by this time
 async function checkState() {
-  if (document.hidden) return;
   const now = await api().status();
   if (now !== "off") expectBy = 0;
   // Between the old copy closing and the new one appearing there is none; that isn't "off".
   if (now === "off" && Date.now() < expectBy) return;
-  if (now === "off" && expectBy) { expectBy = 0; say("Jarvis didn't start. The log at the bottom of App says why.", "bad"); }
+  if (now === "off" && expectBy) { expectBy = 0; say("Jarvis didn't start. The log, under App, says why.", "bad"); }
   if (now === state) return;
   if (now === "starting" || now === "off") needsRestart = false;    // whatever starts next reads the new values
   state = now; drawStatus(); drawBar();
+}
+async function followRequest() {      // another launch asked for a page (--page)
+  const wanted = await api().page_request();
+  if (wanted) { leaveSearch(); show(wanted); }
+}
+
+// --- Home -----------------------------------------------------------------------------------------
+const timeOf = date => date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+// "Today", "Yesterday", "Monday 28 December" (with the year once it isn't this one).
+function dayName(at) {
+  const day = new Date(at), today = new Date(); today.setHours(0, 0, 0, 0);
+  const ago = Math.round((today - new Date(day).setHours(0, 0, 0, 0)) / 86400000);
+  if (ago === 0) return "Today";
+  if (ago === 1) return "Yesterday";
+  return `${WEEKDAYS[day.getDay()]} ${day.getDate()} ${MONTHS[day.getMonth()]}${day.getFullYear() === today.getFullYear() ? "" : " " + day.getFullYear()}`;
+}
+function greet() {
+  const hour = new Date().getHours(), name = value(setting("JARVIS_OWNER_NAME"));
+  const part = hour >= 5 && hour < 12 ? "morning" : hour >= 12 && hour < 17 ? "afternoon" : "evening";
+  $("greet").textContent = `Good ${part}${name ? ", " + name : ""}`;
+}
+function countdown(at) {
+  const left = Math.ceil(at - Date.now() / 1000);
+  if (left <= 0) return state === "off" ? "Missed" : "Now";
+  if (left >= 86400) return `${Math.floor(left / 86400)} d ${Math.floor(left % 86400 / 3600)} h`;
+  const two = n => String(n).padStart(2, "0"), h = Math.floor(left / 3600), m = Math.floor(left % 3600 / 60);
+  return h ? `${h}:${two(m)}:${two(left % 60)}` : `${m}:${two(left % 60)}`;
+}
+setInterval(() => document.querySelectorAll("[data-at]").forEach(n => { n.textContent = countdown(+n.dataset.at); }), 500);
+
+let home = null, homeShown = "";
+const cancelling = new Map();     // reminder id -> when Cancel was pressed
+async function loadHome() { home = await api().home(); drawHome(); }
+
+async function send(text) {      // hand a request to the running Jarvis
+  if (await attempt(() => api().run(text))) say("Sent to Jarvis");
+}
+const block = (heading, extra, ...kids) => el("div", { className: "block" }, el("div", { className: "top" }, el("h2", {}, heading), extra), ...kids);
+
+function upcomingBlock() {
+  if (!home.upcoming.length) return null;
+  return block("Running now", null, el("div", { className: "card" }, ...home.upcoming.map(item => {
+    const when = new Date(item.at * 1000), today = dayName(when) === "Today";
+    const stop = el("button", { className: "btn", textContent: cancelling.has(item.id) ? "Cancelling" : "Cancel", disabled: cancelling.has(item.id) });
+    stop.setAttribute("aria-label", `Cancel ${item.kind}: ${item.message}`);
+    stop.onclick = async () => {
+      cancelling.set(item.id, Date.now()); stop.disabled = true; stop.textContent = "Cancelling";
+      // Jarvis does the cancelling; the row goes when its file says so.
+      if (!await attempt(() => api().cancel_reminder(item.id))) { cancelling.delete(item.id); homeShown = ""; drawHome(); return; }
+      setTimeout(() => attempt(loadHome), 700);
+      setTimeout(() => {
+        if (!cancelling.delete(item.id) || !home.upcoming.some(u => u.id === item.id)) return;
+        say("Jarvis didn't cancel it. Try again.", "bad"); homeShown = ""; drawHome();
+      }, 8000);
+    };
+    const count = el("span", { className: "count", textContent: countdown(item.at) });
+    count.dataset.at = item.at;
+    const kind = item.kind[0].toUpperCase() + item.kind.slice(1);
+    return el("div", { className: "item" }, count, el("div", { className: "grow" },
+      el("span", { className: "name one", title: item.message }, item.message),
+      el("span", { className: "soft" }, `${kind}, ${today ? "" : dayName(when) + " "}at ${timeOf(when)}`)), stop);
+  })));
+}
+
+function firstRun() {
+  const [talk, type] = keysNow();
+  const wake = value(setting("JARVIS_WAKE_WORD")) === "true";
+  const spoken = text => talk ? ["Hold ", key(talk), ` and say “${text}”`]
+    : wake ? [`Say “Jarvis, ${text[0].toLowerCase()}${text.slice(1)}”`] : [`Click the capsule and say “${text}”`];
+  const tries = [
+    ["\uE916", "Set a timer for 5 minutes", spoken("Set a timer for 5 minutes")],
+    ["\uE765", "Open notepad", type ? ["Tap ", key(type), " and type “Open notepad”"] : ["Hover the capsule and type “Open notepad”"]],
+    ["\uE823", "What time is it", spoken("What time is it")],
+  ];
+  return block("Three things to try", null, el("div", { className: "card" }, ...tries.map(([glyph, phrase, how]) => {
+    const go = el("button", { className: "btn", textContent: "Try it", disabled: state !== "ready", onclick: () => send(phrase) });
+    go.setAttribute("aria-label", `Try it: ${phrase}`);
+    return el("div", { className: "item" }, icon(glyph), el("div", { className: "grow try" }, el("span", {}, ...how)), go);
+  })));
+}
+
+function weekBlock() {
+  const w = home.week;
+  if (!w) return null;
+  const stat = (number, unit, label) => el("div", { className: "stat" }, el("b", {}, number, unit && el("small", {}, unit)), el("span", { className: "soft" }, label));
+  const most = Math.max(...w.days.map(d => d.count));
+  const weekday = d => WEEKDAYS[new Date(d.date + "T12:00").getDay()];
+  const chart = el("div", { className: "chart" }, ...w.days.map((d, i) => {
+    const bar = el("i"); bar.style.height = `${d.count ? Math.max(6, Math.round(52 * d.count / most)) : 3}px`;
+    const col = el("div", { className: (i === 6 ? "today " : "") + (d.count ? "" : "zero") },
+      el("span", {}, d.count ? String(d.count) : " "), bar, el("span", {}, i === 6 ? "Today" : weekday(d).slice(0, 3)));
+    col.title = `${weekday(d)}: ${d.count} request${d.count === 1 ? "" : "s"}`;
+    return col;
+  }));
+  chart.setAttribute("role", "img");
+  chart.setAttribute("aria-label", "Requests per day, last 7 days: " + w.days.map(d => `${weekday(d)} ${d.count}`).join(", "));
+  const ms = w.median_ms;
+  return block("This week", null, el("div", { className: "card" }, el("div", { className: "stats" },
+    stat(String(w.total), "", w.total === 1 ? "request" : "requests"),
+    stat(String(Math.round(w.local_share * 100)), "%", "answered without the model"),
+    ms === null ? stat("None", "", "answers were timed")
+      : stat(ms < 950 ? (Math.max(ms, 10) / 1000).toFixed(2) : (ms / 1000).toFixed(1), "s", "typical wait for an answer")), chart));
+}
+
+function recentBlock() {
+  if (!home.recent.length) return null;
+  const all_ = el("button", { className: "btn link", textContent: "Show all", onclick: () => show("history") });
+  return block("Recent", all_, el("div", { className: "card" }, ...home.recent.map(e =>
+    el("button", { className: "item", onclick: () => { open_.add(e.id); show("history"); } },
+      el("span", { className: "grow" }, el("span", { className: "name one" }, e.text), el("span", { className: "soft one" }, e.error || e.reply)),
+      el("span", { className: "soft num" }, timeOf(new Date(e.at)))))));
+}
+
+function drawHome() {
+  if (!home) return;
+  greet();
+  for (const [id, since] of cancelling) if (!home.upcoming.some(u => u.id === id) || Date.now() - since > 8000) cancelling.delete(id);
+  // Only rebuild when something changed, so hover and keyboard focus survive.
+  const now = JSON.stringify([home, state, keysNow(), value(setting("JARVIS_WAKE_WORD")), [...cancelling.keys()]]);
+  if (now === homeShown) return;
+  homeShown = now;
+  const problems = [home.upcoming_error, home.recent_error, home.week_error].filter(Boolean);
+  const nothing = !home.week && !home.recent.length && !problems.length;
+  $("home").replaceChildren(...[
+    ...problems.map(text => el("p", { className: "problem", textContent: text })),
+    upcomingBlock(), nothing ? firstRun() : null, recentBlock(), weekBlock(),
+  ].filter(Boolean));
+}
+
+// --- History ----------------------------------------------------------------------------------------
+const HOW = { instant: "Instant", learned: "Learned", routine: "Routine", approved: "Approved", model: "Model" };
+let entries = [], more = false, historyError = "", historyLoaded = false, fetching = false, asked = 0;
+const open_ = new Set();      // entries showing their whole reply
+const hidden_ = new Set();    // deleted a moment ago, can still be undone
+
+// reset: start again from the newest (a new search, or the list moved under us).
+async function loadHistory(reset = !historyLoaded) {
+  if (!reset) return refreshHistory();
+  const turn = ++asked, query = $("hfind").value.trim();
+  const got = await api().history(query, "", 100);
+  if (turn !== asked) return;       // you typed on: a newer answer is coming
+  entries = got.items.filter(e => !hidden_.has(e.id)); more = got.more; historyError = got.error; historyLoaded = true;
+  drawHistory();
+}
+async function refreshHistory() {   // anything new at the top since we looked?
+  const turn = asked, got = await api().history($("hfind").value.trim(), "", 100);
+  if (turn !== asked) return;
+  const known = new Set(entries.map(e => e.id));
+  const fresh = got.items.filter(e => !known.has(e.id) && !hidden_.has(e.id));
+  // Gone elsewhere (cleared, or a new list): start over. Otherwise just add what is new.
+  if (got.error !== historyError || (entries.length && !got.items.some(e => known.has(e.id)))) return loadHistory(true);
+  if (!fresh.length) return;
+  glide($("history"), () => { entries = [...fresh, ...entries]; drawHistory(); });
+}
+async function moreHistory() {
+  if (!more || fetching || !entries.length) return;
+  fetching = true;
+  try {
+    const turn = asked, got = await api().history($("hfind").value.trim(), entries.at(-1).id, 100);
+    if (turn !== asked) return;
+    if (got.gone) return await loadHistory(true);
+    entries.push(...got.items.filter(e => !hidden_.has(e.id))); more = got.more; drawHistory();
+  } finally { fetching = false; }
+}
+$("v-history").addEventListener("scroll", () => {
+  const v = $("v-history");
+  if (v.scrollTop + v.clientHeight > v.scrollHeight - 500) attempt(moreHistory);
+}, { passive: true });
+
+async function copy(text) {
+  await api().copy(text);
+  say("Copied");
+}
+function entryNode(e) {
+  const said = el("button", { className: "said" }, el("span", { className: "name" }, e.text),
+    el("span", { className: "reply" + (e.error ? " failed" : "") }, e.error || e.reply || "No reply"));
+  said.setAttribute("aria-expanded", open_.has(e.id));
+  said.onclick = () => {
+    open_.has(e.id) ? open_.delete(e.id) : open_.add(e.id);
+    said.setAttribute("aria-expanded", open_.has(e.id));
+  };
+  const took = e.ms > 0 ? `, ${(e.ms / 1000).toFixed(e.ms < 950 ? 2 : 1)} s` : "";
+  return el("div", { className: "entry" }, said, el("div", { className: "meta" },
+    el("span", { className: "soft" }, timeOf(new Date(e.at))),
+    el("span", { className: "soft" }, (HOW[e.path] ?? "") + took),
+    el("div", { className: "acts" },
+      tool("\uE72C", "Ask again", () => send(e.text)),
+      tool("\uE8C8", "Copy", () => attempt(() => copy(e.error || e.reply || e.text))),
+      tool("\uE74D", "Delete", () => deleteEntry(e)))));
+}
+function drawHistory() {
+  const query = $("hfind").value.trim();
+  $("clear").disabled = !entries.length && !query;
+  if (historyError) return $("history").replaceChildren(broken(historyError, () => attempt(() => loadHistory(true))));
+  if (!entries.length) return $("history").replaceChildren(query
+    ? blank("\uE721", "No matches", `Nothing you asked or heard mentions “${query}”.`)
+    : blank("\uE81C", "No requests yet", "What you ask Jarvis, and what it answers, shows up here. It stays on this laptop."));
+  const nodes = [];
+  let day = "", card = null;
+  for (const e of entries) {
+    const name = dayName(e.at);
+    if (name !== day) {
+      day = name; card = el("div", { className: "card" });
+      const h = el("h2", { className: "day" }, name); h.dataset.key = "day " + name;
+      nodes.push(h, card);
+    }
+    const node = entryNode(e); node.dataset.key = e.id;
+    card.append(node);
+  }
+  $("history").replaceChildren(...nodes);
+}
+let typing = 0;
+$("hfind").oninput = () => {
+  clearTimeout(typing);
+  typing = setTimeout(() => attempt(async () => { await loadHistory(true); $("v-history").scrollTop = 0; }), 120);
+};
+
+function deleteEntry(e) {
+  const at = entries.indexOf(e);
+  hidden_.add(e.id);
+  glide($("history"), () => { entries.splice(at, 1); drawHistory(); });
+  offerUndo("Request deleted",
+    () => { hidden_.delete(e.id); glide($("history"), () => { entries.splice(at, 0, e); drawHistory(); }); },
+    async () => { await api().delete_history(e.id); hidden_.delete(e.id); });
+}
+
+// --- undo ------------------------------------------------------------------------------------------
+// Deleting waits five seconds. Undo puts it back; otherwise it really happens.
+let pending = null;
+function offerUndo(text, undo, commit) {
+  finishPending();                  // only one can be waiting: the earlier one happens now
+  pending = { undo, commit, timer: setTimeout(finishPending, 5000) };
+  $("toast-says").textContent = text;
+  $("toast").classList.remove("away");
+}
+function takePending() {
+  const was = pending; pending = null;
+  if (was) clearTimeout(was.timer);
+  $("toast").classList.add("away");
+  return was;
+}
+function finishPending() { const was = takePending(); if (was) attempt(was.commit, was.undo); }
+$("undo").onclick = () => takePending()?.undo();
+document.addEventListener("visibilitychange", () => { if (document.hidden) finishPending(); });
+
+// --- sheets -----------------------------------------------------------------------------------------
+// A sheet grows out of the button that opened it and goes back into it.
+function openSheet(sheet, from) {
+  clearTimeout(sheet.closing);
+  if (!sheet.open) sheet.showModal();
+  if (from?.isConnected) {
+    const b = from.getBoundingClientRect();
+    sheet.style.transformOrigin = `${b.left + b.width / 2 - sheet.offsetLeft}px ${b.top + b.height / 2 - sheet.offsetTop}px`;
+  }
+  void sheet.offsetWidth;          // let the browser see the closed look first, so there is a way to travel
+  sheet.classList.add("in");
+}
+function closeSheet(sheet) {
+  sheet.classList.remove("in");
+  clearTimeout(sheet.closing);
+  sheet.closing = setTimeout(() => sheet.close(), still.matches ? 200 : 260);
+}
+for (const sheet of [$("confirm"), $("editor")]) {
+  sheet.addEventListener("cancel", e => { e.preventDefault(); closeSheet(sheet); });     // Esc
+  sheet.addEventListener("close", () => sheet.classList.remove("in"));
+  let outside = false;             // a click outside counts only if it began outside
+  sheet.addEventListener("pointerdown", e => {
+    const b = sheet.getBoundingClientRect();
+    outside = e.target === sheet && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom);
+  });
+  sheet.addEventListener("click", () => { if (outside) closeSheet(sheet); outside = false; });
+}
+$("clear").onclick = () => { openSheet($("confirm"), $("clear")); $("keep").focus(); };
+$("keep").onclick = () => closeSheet($("confirm"));
+$("wipe").onclick = () => attempt(async () => {
+  closeSheet($("confirm"));
+  takePending(); hidden_.clear();     // a row waiting to be deleted goes with the rest
+  await api().clear_history();
+  $("hfind").value = ""; open_.clear();
+  await loadHistory(true);
+});
+
+// --- Routines --------------------------------------------------------------------------------------
+const TEMPLATES = [
+  { name: "Work mode", steps: ["Open Visual Studio Code", "Open Spotify", "Set volume to 20"] },
+  { name: "Wind down", steps: ["Set brightness to 30", "Set volume to 15", "Set a timer for 30 minutes"] },
+  { name: "Morning brief", steps: ["What's the date", "What's the weather today", "Tell me the top news headlines"] },
+];
+let routines = null, routinesShown = "";
+const gone = new Set();       // routines deleted a moment ago
+async function loadRoutines() { routines = await api().routines_list(); drawRoutines(); }
+
+function routineRow(r) {
+  const run = el("button", { className: "btn", onclick: () => send(r.name) }, icon("\uE768"), "Run");
+  run.setAttribute("aria-label", `Run ${r.name}`);
+  const edit = tool("\uE70F", `Edit ${r.name}`, () => editRoutine(r, edit));
+  const node = el("div", { className: "item" }, el("div", { className: "grow" },
+    el("span", { className: "name" }, r.name),
+    el("span", { className: "soft one", title: r.steps.join("\n") }, r.steps.join(", ")),
+    r.phrases.length ? el("span", { className: "soft one" }, "Also " + r.phrases.map(p => `“${p}”`).join(", ")) : null), edit, run);
+  node.dataset.key = r.id;
+  return node;
+}
+function drawRoutines() {
+  if (!routines) return;
+  const items = routines.items.filter(r => !gone.has(r.id));
+  const now = JSON.stringify([items, routines.error]);
+  if (now === routinesShown) return;
+  routinesShown = now;
+  $("new").disabled = !!routines.error;
+  if (routines.error) return $("routines").replaceChildren(broken(routines.error, () => { routinesShown = ""; attempt(loadRoutines); }));
+  if (items.length) return glide($("routines"), () => $("routines").replaceChildren(el("div", { className: "card" }, ...items.map(routineRow))));
+  $("routines").replaceChildren(
+    Object.assign(blank("\uE9D5", "One phrase, several things", "Say a routine's name and Jarvis does each step in order."), { className: "blank lead" }),
+    el("div", { className: "card" }, ...TEMPLATES.map(t => {
+      const use = el("button", { className: "btn", textContent: "Set up", onclick: () => editRoutine(t, use) });
+      use.setAttribute("aria-label", `Set up ${t.name}`);
+      return el("div", { className: "item" }, el("div", { className: "grow" },
+        el("span", { className: "name" }, t.name), el("span", { className: "soft one" }, t.steps.join(", "))), use);
+    })));
+}
+
+// The editor works on a copy (the draft); nothing changes until Save.
+let draft = null, stepKey = 0, checking = 0, dirty = false;
+const newStep = text => ({ key: "step " + ++stepKey, text });
+function editRoutine(r, from) {
+  draft = { id: r.id ?? "", name: r.name ?? "", phrases: [...(r.phrases ?? [])], steps: (r.steps ?? [""]).map(newStep) };
+  dirty = false;
+  $("editor-title").textContent = draft.id ? "Edit routine" : "New routine";
+  $("r-name").value = draft.name; $("r-phrase").value = "";
+  $("r-delete").style.visibility = draft.id ? "" : "hidden";
+  $("r-error").textContent = "";
+  drawTokens(); drawSteps(); check(0);
+  openSheet($("editor"), from);
+  document.querySelector(".sheet-body").scrollTop = 0;
+  $("r-name").focus();
+}
+function parts() {
+  // A phrase still being typed counts too: Save must not drop it.
+  const phrases = [...draft.phrases, $("r-phrase").value].filter(p => p.trim());
+  return [$("r-name").value, draft.steps.map(s => s.text), phrases, draft.id];
+}
+// Say what is wrong while you type, with routines.py's own words. Save waits for it.
+function check(wait = 150) {
+  clearTimeout(checking);
+  const turn = draft;
+  checking = setTimeout(() => attempt(async () => {
+    const wrong = await api().routine_check(...parts());
+    if (turn !== draft) return;
+    $("r-save").disabled = !!wrong;
+    $("r-error").textContent = dirty ? wrong : "";
+  }), wait);
+}
+const touched = () => { dirty = true; check(); };
+$("r-name").oninput = touched;
+
+function drawTokens() {
+  $("r-tokens").querySelectorAll(".token").forEach(n => n.remove());
+  $("r-phrase").before(...draft.phrases.map((p, i) => el("span", { className: "token" }, p,
+    tool("\uE711", `Remove ${p}`, () => { draft.phrases.splice(i, 1); drawTokens(); touched(); $("r-phrase").focus(); }))));
+}
+function addToken() {
+  const text = $("r-phrase").value.replace(/,/g, " ").trim();
+  if (text) { draft.phrases.push(text); $("r-phrase").value = ""; drawTokens(); }
+  touched();
+}
+$("r-phrase").oninput = () => $("r-phrase").value.includes(",") ? addToken() : touched();
+$("r-phrase").onkeydown = e => {
+  if (e.key === "Enter") { e.preventDefault(); addToken(); }
+  if (e.key === "Backspace" && !$("r-phrase").value && draft.phrases.length) { draft.phrases.pop(); drawTokens(); touched(); }
+};
+$("r-phrase").onblur = () => { if ($("r-phrase").value.trim()) addToken(); };
+$("r-tokens").onclick = e => { if (e.target === $("r-tokens")) $("r-phrase").focus(); };
+
+function focusStep(i, what = "input") { $("r-steps").children[i]?.querySelector(what).focus(); }
+function moveStep(from, to, what) {
+  if (to < 0 || to >= draft.steps.length || to === from) return;
+  glide($("r-steps"), () => { draft.steps.splice(to, 0, ...draft.steps.splice(from, 1)); drawSteps(); });
+  focusStep(to, what); touched();
+}
+function addStep(at) {
+  if (draft.steps.length >= (routines?.max_steps ?? 12)) return;
+  draft.steps.splice(at, 0, newStep("")); drawSteps(); touched(); focusStep(at);
+  $("r-steps").children[at].scrollIntoView({ block: "nearest" });
+}
+function drawSteps() {
+  $("r-steps").classList.remove("sorting");
+  $("r-steps").replaceChildren(...draft.steps.map((s, i) => {
+    const grip = tool("\uE700", "Move step: drag, or press Alt and an arrow key", null);
+    grip.classList.add("grip");
+    grip.onpointerdown = e => drag(e, i);
+    const box = el("input", { className: "field", value: s.text, spellcheck: false, placeholder: "What you would say, like “Open Spotify”",
+      oninput: () => { s.text = box.value; touched(); } });
+    box.setAttribute("aria-label", `Step ${i + 1}`);
+    box.onkeydown = e => { if (e.key === "Enter" && !e.ctrlKey) { e.preventDefault(); addStep(i + 1); } };
+    const remove = tool("\uE711", `Remove step ${i + 1}`, () => {
+      glide($("r-steps"), () => { draft.steps.splice(i, 1); if (!draft.steps.length) draft.steps.push(newStep("")); drawSteps(); });
+      touched(); focusStep(Math.min(i, draft.steps.length - 1));
+    });
+    const node = el("div", { className: "step" }, grip, box, remove);
+    node.dataset.key = s.key;
+    node.onkeydown = e => {
+      if (!e.altKey || !["ArrowUp", "ArrowDown"].includes(e.key)) return;
+      e.preventDefault();
+      moveStep(i, i + (e.key === "ArrowUp" ? -1 : 1), e.target.tagName === "INPUT" ? "input" : ".grip");
+    };
+    return node;
+  }));
+  $("r-add").disabled = draft.steps.length >= (routines?.max_steps ?? 12);
+}
+$("r-add").onclick = () => addStep(draft.steps.length);
+
+// Dragging a step: it stays under the pointer, and the others slide out of its way.
+function drag(down, from) {
+  if (down.button !== 0) return;
+  down.preventDefault();
+  const list = $("r-steps"), rows = [...list.children], node = rows[from], grip = down.currentTarget;
+  const scroller = document.querySelector(".sheet-body"), startScroll = scroller.scrollTop, height = node.offsetHeight;
+  let to = from, moved = false;
+  grip.setPointerCapture(down.pointerId);
+  list.classList.add("sorting"); node.classList.add("drag");
+  grip.onpointermove = e => {
+    const box = scroller.getBoundingClientRect();           // near an edge: scroll along
+    if (e.clientY < box.top + 28) scroller.scrollTop -= 8;
+    if (e.clientY > box.bottom - 28) scroller.scrollTop += 8;
+    let y = e.clientY - down.clientY + scroller.scrollTop - startScroll;
+    moved ||= Math.abs(y) > 3;
+    const low = -from * height, high = (rows.length - 1 - from) * height;
+    // Past either end it follows less and less, so the end is felt, not hit.
+    if (y < low) y = low - (low - y) * height * .55 / (height + .55 * (low - y));
+    if (y > high) y = high + (y - high) * height * .55 / (height + .55 * (y - high));
+    node.style.transform = `translateY(${y}px)`;
+    to = Math.max(0, Math.min(rows.length - 1, Math.round(from + y / height)));
+    rows.forEach((r, i) => {
+      if (r !== node) r.style.transform = i > from && i <= to ? `translateY(${-height}px)` : i < from && i >= to ? `translateY(${height}px)` : "";
+    });
+  };
+  grip.onpointerup = grip.onpointercancel = () => {
+    grip.onpointermove = grip.onpointerup = grip.onpointercancel = null;
+    // Draw the new order; glide() carries each row on from where it is on screen.
+    glide(list, () => { draft.steps.splice(to, 0, ...draft.steps.splice(from, 1)); drawSteps(); });
+    if (moved) touched(); else focusStep(to, ".grip");
+  };
+}
+
+async function saveRoutine() {
+  addToken();
+  dirty = true;
+  const result = await api().routine_save(...parts());
+  if (!result.ok) { $("r-error").textContent = result.error; return; }
+  closeSheet($("editor"));
+  await loadRoutines();
+}
+$("r-save").onclick = () => attempt(saveRoutine);
+$("r-cancel").onclick = () => closeSheet($("editor"));
+$("new").onclick = () => editRoutine({}, $("new"));
+$("r-delete").onclick = () => {
+  const id = draft.id;
+  closeSheet($("editor"));
+  gone.add(id); drawRoutines();
+  offerUndo("Routine deleted", () => { gone.delete(id); drawRoutines(); },
+    async () => { await api().routine_remove(id); await loadRoutines(); gone.delete(id); });
+};
+$("editor").addEventListener("keydown", e => { if (e.ctrlKey && (e.key === "Enter" || e.key === "s")) { e.preventDefault(); attempt(saveRoutine); } });
+
+// --- Shortcuts -------------------------------------------------------------------------------------
+let shortcuts = null, shortcutsShown = "";
+async function loadShortcuts() { shortcuts = await api().shortcuts(); drawShortcuts(); }
+
+function learnedRow(r) {
+  const badge = r.state === "on" ? (r.used ? `On, used ${r.used} time${r.used === 1 ? "" : "s"}` : "On")
+    : r.state === "trial" ? `On trial, ${r.agreed} of ${r.needed}` : "Off";
+  const flip = shortcuts.editable && switchControl(r.state !== "off", async (on, box) => {
+    await attempt(() => api().set_shortcut(r.n, r.example, on), () => { box.checked = !on; });
+    await attempt(loadShortcuts);
+  }, `Shortcut: ${r.example}`);
+  return el("div", { className: "item" }, el("div", { className: "grow" },
+    el("span", { className: "quote" }, `“${r.example}”`),
+    el("span", { className: "soft" }, r.action + (r.why ? `. Off because ${r.why}` : ""))),
+    el("span", { className: "badge" }, badge), flip || null);
+}
+function drawShortcuts() {
+  if (!shortcuts) return;
+  const desktop = value(setting("JARVIS_ALLOW_DESKTOP")) === "true";
+  const now = JSON.stringify([shortcuts, desktop]);
+  if (now === shortcutsShown) return;
+  shortcutsShown = now;
+  const note = text => el("p", { className: "soft note" }, text);
+  const learned = shortcuts.error ? el("p", { className: "problem" }, shortcuts.error)
+    : shortcuts.learned.length ? el("div", { className: "card" }, ...shortcuts.learned.map(learnedRow))
+    : el("div", { className: "card" }, el("div", { className: "item" }, el("div", { className: "grow" },
+        el("span", { className: "name" }, "Nothing learned yet"),
+        el("span", { className: "soft" }, "Ask for the same thing a few times and Jarvis starts doing it without the model."))));
+  $("shortcuts").replaceChildren(
+    block("Learned from you", null, learned,
+      !shortcuts.editable && shortcuts.learned.length
+        ? note("To switch one off, press Stop while it runs, or say “forget that shortcut” right after.") : ""),
+    ...shortcuts.builtin.map(group => block(group.topic, null, el("div", { className: "card" }, ...group.rows.map(r =>
+      el("div", { className: "item phrase" },
+        el("span", { className: "quote" }, `“${r.say[0]}”`,
+          r.say.length > 1 ? el("span", { className: "also" }, "  or " + r.say.slice(1).map(p => `“${p}”`).join(", ")) : null),
+        el("span", { className: "soft" }, r.does)))))),
+    desktop ? "" : note("Some of these need “Control apps and the browser”, under Permissions."));
 }
 
 // --- the save bar ---------------------------------------------------------------------------------
@@ -499,9 +1302,9 @@ let timer = 0;
 function say(text, kind = "") {
   clearTimeout(timer);
   $("says").textContent = text;
-  $("bar").className = text ? kind : "away";
+  $("bar").className = text ? "float " + kind : "float away";
   showButtons();
-  timer = setTimeout(drawBar, kind === "bad" ? 6000 : 3500);    // then back to what is waiting, if anything
+  timer = setTimeout(drawBar, kind === "bad" ? 6000 : 2500);    // then back to what is waiting, if anything
 }
 function showButtons() {
   const n = Object.keys(changes).length;
@@ -514,7 +1317,7 @@ function drawBar() {
   clearTimeout(timer);
   const n = Object.keys(changes).length;
   $("says").textContent = n ? `${n} change${n > 1 ? "s" : ""}` : needsRestart ? "Saved. Jarvis uses it after a restart." : "";
-  $("bar").className = n || needsRestart ? "" : "away";
+  $("bar").className = n || needsRestart ? "float" : "float away";
   showButtons();
 }
 
@@ -523,6 +1326,9 @@ async function attempt(run, undo = () => {}) {
   try { await run(); return true; }
   catch (error) { undo(); say(words(error), "bad"); return false; }
 }
+// A fault in this page is shown, not swallowed.
+addEventListener("error", e => say(words(e.message), "bad"));
+addEventListener("unhandledrejection", e => say(words(e.reason), "bad"));
 
 async function save() {
   errors = await api().save({ ...changes });
@@ -530,7 +1336,7 @@ async function save() {
   if (wrong.length) {
     $("find").value = "";
     // A setting whose switch is off is hidden: an error on it must still be seen.
-    drawMenu(); drawSections();
+    show("settings"); drawSections();
     const first = document.querySelector(wrong.map(env => `[data-env=${env}]`).join());
     first?.scrollIntoView({ block: "center" });
     first?.querySelector("input, select, .key")?.focus({ preventScroll: true });
@@ -540,7 +1346,7 @@ async function save() {
   for (const env of Object.keys(changes)) delete changes[env];
   data = await api().state();
   state = data.status; needsRestart = state !== "off";
-  drawMenu(); drawSections(); drawStatus(); drawBar();
+  drawMenu(); drawSections(); drawStatus(); drawBar(); greet();
   return true;
 }
 async function restart() {
@@ -562,21 +1368,60 @@ $("apply").onclick = async () => {
 };
 $("restart").onclick = restart;
 
-// --- search and shortcuts ----------------------------------------------------------------------------
-$("find").oninput = () => { drawSections(); document.querySelector("main").scrollTop = 0; markHere(); };
+// --- search and keyboard ----------------------------------------------------------------------------
+let beforeSearch = "";        // where you were when you started searching the settings
+function leaveSearch() {
+  if (!$("find").value) return;
+  $("find").value = ""; beforeSearch = ""; drawSections();
+}
+$("find").oninput = () => {
+  if ($("find").value.trim()) {
+    if (page !== "settings") { beforeSearch = page; show("settings"); }
+    drawSections(); $("v-settings").scrollTop = 0;
+  } else {
+    drawSections();
+    if (beforeSearch) { show(beforeSearch); beforeSearch = ""; }
+    markHere();
+  }
+  drawMenu();
+};
 addEventListener("keydown", e => {
-  if (e.ctrlKey && e.key === "f") { e.preventDefault(); $("find").select(); }
+  if ($("editor").open || $("confirm").open) return;
+  if (e.ctrlKey && e.key === "f") { e.preventDefault(); $(page === "history" ? "hfind" : "find").select(); }
   if (e.ctrlKey && e.key === "s") { e.preventDefault(); if (Object.keys(changes).length) attempt(save); }
-  if (e.key === "Escape" && document.activeElement === $("find")) { $("find").value = ""; drawSections(); markHere(); }
+  if (e.ctrlKey && PAGES[e.key - 1]) { e.preventDefault(); leaveSearch(); show(PAGES[e.key - 1][0]); }
+  if (e.key === "Escape" && document.activeElement === $("find")) { $("find").value = ""; $("find").oninput(); }
 });
 
-addEventListener("pywebviewready", () => attempt(async () => {
-  data = await api().state();
-  state = data.status;
-  here = data.sections[0].name;
-  drawMenu(); drawSections(); drawStatus(); drawBar();
-  setInterval(() => attempt(checkState), 1200);
-}));
+// The title bar is Windows' own: tell Python which colour the page has now.
+const dark = matchMedia("(prefers-color-scheme: dark)");
+dark.addEventListener("change", () => attempt(() => api().theme(dark.matches)));
+
+let beat = 0;
+async function tick() {
+  if (document.hidden) return;
+  beat++;
+  await checkState();
+  await followRequest();
+  if (page === "home" && beat % 2 === 0) await loadHome();
+  else if (page !== "home" && page !== "settings" && beat % 4 === 0) await loaders[page]();
+  if (page === "home") drawHome();
+}
+
+function start() {
+  attempt(async () => {
+    data = await api().state();
+    state = data.status;
+    here = data.sections[0].name;
+    buildMenu(); drawSections(); drawStatus(); drawBar(); greet();
+    show(data.page || "home");
+    await api().theme(dark.matches);
+    setInterval(() => attempt(tick), 1200);
+    addEventListener("focus", () => attempt(followRequest));
+  });
+}
+// pywebview says when Python is reachable; it may already have said so.
+window.pywebview?.api?.state ? start() : addEventListener("pywebviewready", start, { once: true });
 </script>
 </body>
 </html>

@@ -1,8 +1,8 @@
-"""Applies to every test: what Jarvis has learned from its owner is never read or changed by a test."""
+"""Applies to every test: the owner's own data (learned phrases, history, routines) is never read or changed by a test."""
 
 import pytest
 
-from jarvis import learn
+from jarvis import history, learn, remote, routines
 
 
 @pytest.fixture(autouse=True)
@@ -13,3 +13,13 @@ def learned_file(tmp_path, monkeypatch):
     for name, value in (("_memory", None), ("_broken", ""), ("_last_used", None)):
         monkeypatch.setattr(learn, name, value)
     return file
+
+
+@pytest.fixture(autouse=True)
+def own_data(tmp_path, monkeypatch):
+    """The same for the history, the routines and the key other programs use."""
+    monkeypatch.setattr(history, "FILE", tmp_path / "history.jsonl")
+    monkeypatch.setattr(routines, "FILE", tmp_path / "routines.json")
+    monkeypatch.setattr(routines, "_cached", None)
+    monkeypatch.setattr(remote, "KEY_FILE", tmp_path / "remote.key")
+    return tmp_path

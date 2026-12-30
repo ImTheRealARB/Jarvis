@@ -22,8 +22,8 @@ import time
 import uuid
 from urllib.parse import urlparse
 
-from jarvis import approval, config, instant, learn, llm, narrate, privacy, stop, timing
-from jarvis.tools import eyes, load_tools, screen
+from jarvis import approval, config, glance, instant, learn, llm, narrate, privacy, routines, stop, timing
+from jarvis.tools import basic, eyes, load_tools, reminders, routine_tools, screen
 from jarvis.voice import jarvis_cursor, takeover
 
 SYSTEM_PROMPT = """You are Jarvis, {owner}'s personal assistant: sharp, warm, a little witty, like Tony Stark's Jarvis.
@@ -86,11 +86,30 @@ TOOLS, TOOL_FUNCTIONS = load_tools()
 # "What have you learned" and "forget that shortcut" (instant.py names them).
 # Not in TOOLS on purpose: the model never needs them, and every tool in that
 # list makes every request longer.
-TOOL_FUNCTIONS |= {"learned_shortcuts": learn.describe, "forget_shortcut": learn.forget_last}
-if config.ALLOW_DESKTOP:  # "scroll down" and "again", for the same reason
-    from jarvis.tools import desktop
+TOOL_FUNCTIONS |= {"learned_shortcuts": learn.describe, "forget_shortcut": learn.forget_last,
+                   "get_date": basic.get_date, "time_left": reminders.time_left} | routine_tools.EXTRA
+if config.ALLOW_DESKTOP:  # "scroll down" and "again", "show desktop", for the same reason
+    from jarvis.tools import desktop, windows
 
     TOOL_FUNCTIONS["scroll"] = desktop.scroll
+    TOOL_FUNCTIONS |= windows.EXTRA
+
+
+def _answer_with(work: str):
+    """A tool around one of answers.py's two functions: show the card, return the sentence."""
+    def run(question: str) -> str:
+        from jarvis import answers  # not at the top: see instant.match
+
+        found = getattr(answers, work)(question)
+        if found is None:  # instant.match asked first, so this is a bug worth hearing about
+            raise ValueError(f"no instant answer for {question!r}")
+        glance.show(found.glance)
+        return instant.ANSWER + found.say
+    return run
+
+
+# Sums, conversions, dates and percentages (answers.py): worked out here, no model.
+TOOL_FUNCTIONS |= {"answer_now": _answer_with("answer"), "convert_currency": _answer_with("convert_currency")}
 
 # "That was the last step" (2026-12-19). These tools are sometimes the whole
 # request ("click New tab") and sometimes one step of it, and only the model
@@ -107,6 +126,8 @@ _FINISHING_TOOLS = {
     "type_text": ("Typed ", "Typed."),
     "press_keys": ("Pressed ", "Done."),
     "open_app": ("Opened ", "It's open."),
+    "arrange_window": (("Moved ", "Maximised ", "Minimised ", "Restored "), lambda r: r),
+    "switch_to": ("Switched to ", lambda r: r),
     "open_website": ("Opened ", lambda r: "It's open, and scrolling." if "Scrolling " in r else "It's open."),
 }
 
@@ -155,7 +176,8 @@ _PARALLEL_SAFE_TOOLS = frozenset({
 })
 # Tools that change nothing on the laptop: the ones above, plus those that only
 # look at the screen or draw in Jarvis's own overlay (never in a screenshot).
-_READ_ONLY_TOOLS = _PARALLEL_SAFE_TOOLS | {"look_at_screen", "point_at", "mark_screen"}
+_READ_ONLY_TOOLS = _PARALLEL_SAFE_TOOLS | {"look_at_screen", "point_at", "mark_screen", "answer_now", "convert_currency",
+                                           "get_date", "time_left", "list_routines"}
 
 # Quick commands: settings-style tools that finish the request on their own.
 # Normally, after a tool runs, the model gets a second round just to say
@@ -180,6 +202,7 @@ _QUICK_TOOLS = {
     "lock_screen": (("Locked",), None),
     "remember": (("Saved to memory",), lambda r: "Got it, I'll remember that."),
     "add_note": (("Noted",), None),
+    "save_routine": (("Saved. Say ",), None),
     "set_timer": (("Timer ",), None),
     "set_alarm": (("Alarm ",), None),
     "set_reminder": (("I'll remind you",), None),
@@ -258,6 +281,7 @@ _ASKED_TO_REMEMBER = re.compile(
     r"\b(remember|don'?t forget|keep in mind|memori[sz]e|note|save|from now on|yaad)\b", re.I)
 _NOT_ASKED = ("Not saved: the user didn't ask to remember anything. This was probably a request that speech-to-text "
               "misheard: do what they most likely meant, or ask in a few words.")
+_NOT_A_ROUTINE = "Not saved: the user didn't ask for a routine. Do what they asked instead."
 
 
 # Friendly status labels shown on the HUD capsule while each tool runs.
@@ -290,6 +314,9 @@ _TOOL_LABELS = {
     "claude_code_stop": "Stopping Claude Code",
     "spotify_play": "Playing Spotify",
     "spotify_play_liked": "Playing Liked Songs",
+    "arrange_window": "Moving the window",
+    "save_routine": "Saving the routine",
+    "convert_currency": "Checking the rate",
 }
 
 def task_title(name: str, arguments: str) -> str:
@@ -324,6 +351,8 @@ def task_title(name: str, arguments: str) -> str:
         return f"Pressing {short(args['keys'], 24)}"
     if name in ("spotify_play", "play_youtube") and args.get("query"):
         return f"Playing {short(args['query'])}"
+    if name == "switch_to" and args.get("app"):
+        return f"Switching to {short(args['app'])}"
     if name == "web_search" and args.get("query"):
         return f"Searching {short(args['query'], 30)}"
     return _TOOL_LABELS.get(name, f"Running {name}")
@@ -696,6 +725,12 @@ def _set_hud(status: str | None = None, caption: str | None = None, state: str |
         indicator.set_caption(caption)
 
 
+def _glance_only() -> None:
+    from jarvis.voice import indicator
+
+    indicator.glance_says_it_all()
+
+
 def _record_after_error(turn: list[dict]) -> list[dict]:
     """
     What to remember of a request that did something and then hit an error.
@@ -837,13 +872,28 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
     # Requests with one fixed meaning ("volume up", "next tab") skip the model:
     # see instant.py. Not when this message is a "yes" to a saved question.
     shortcut = None
-    if approved is None:  # "again" looks at the conversation before this message
+    routine = routines.match(text) if approved is None else None
+    steps: list[instant.Instant] | None = None  # the shortcuts to run: one, or a routine's
+    if routine is not None:
+        found = [instant.match(step, TOOL_FUNCTIONS) for step in routine.steps]
+        if all(found):  # every step has one fixed meaning: run them one after another, no model
+            steps = found
+            print(f"[routine] {routine.name}: {len(steps)} step(s), no model call")
+        else:
+            # At least one step needs thinking, so the model gets the list. The
+            # steps are the owner's own words, so they go in as the request.
+            listed = "\n".join(f"{n}. {step}" for n, step in enumerate(routine.steps, 1))
+            text = f"Run my routine \"{routine.name}\". Do these steps in this order, all of them:\n{listed}"
+            messages[-1]["content"] = text
+            said = "\n".join(m["content"] for m in messages if m["role"] == "user")
+            print(f"[routine] {routine.name}: {len(routine.steps)} step(s), through the model")
+    elif approved is None:  # "again" looks at the conversation before this message
         shortcut = instant.match(text, TOOL_FUNCTIONS) or instant.repeat(text, messages[:rollback_to], TOOL_FUNCTIONS)
     if shortcut is not None:
-        print(f"[instant] {shortcut.tool}({shortcut.arguments}): no model call")
+        print(f"[instant] {shortcut.tool}({privacy.call_for_log(shortcut.tool, json.dumps(shortcut.arguments))}): no model call")
     # ...and so do requests learned from you (learn.py), once they have proved right.
     rule = None
-    if clock is not None and shortcut is None and approved is None:
+    if clock is not None and shortcut is None and approved is None and routine is None:
         learn.correction(text)  # "no, not that" switches off the one that just ran
         rule = learn.match(text)
         if rule is not None and rule.tool in TOOL_FUNCTIONS:
@@ -853,23 +903,24 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
         else:
             rule = None
     if clock is not None:  # which way this request is answered, for the timing log
-        clock.path = ("learned" if rule is not None else "instant" if shortcut is not None
+        clock.path = ("routine" if routine is not None else "learned" if rule is not None else "instant" if shortcut is not None
                       else "approved" if approved is not None else "model")
-    if gate is not None and shortcut is None and approved is None:
+    if shortcut is not None:
+        steps = [shortcut]
+    if gate is not None and steps is None and approved is None:
         gates.append(gate)
     try:
         for _ in range(MAX_TOOL_ROUNDS):
             if on_sentence:
                 _set_hud(status="Thinking")
             running_approved = approved
-            round_shortcut, shortcut = shortcut, None  # a shortcut is used for the first round only
-            if round_shortcut is not None:
+            round_steps, steps = steps, None  # shortcuts are used for the first round only
+            if round_steps is not None:
                 # Written down as if the model had just called the tool, like the
                 # approved path below, so the guard, HUD and history all work as usual.
                 reply = {"role": "assistant", "content": "", "tool_calls": [
                     {"id": f"instant-{uuid.uuid4().hex[:12]}", "type": "function",
-                     "function": {"name": round_shortcut.tool,
-                                  "arguments": json.dumps(round_shortcut.arguments)}}]}
+                     "function": {"name": step.tool, "arguments": json.dumps(step.arguments)}} for step in round_steps]}
             elif approved is not None:
                 # You said yes: run exactly the stored action, written down as
                 # if the model had just called it, without asking the model.
@@ -895,7 +946,7 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
             wait_for_gate()  # nothing is done before the follow-up check is in
             # Which of these need your yes first. None when they are not the
             # model's idea: you said yes to this one, or it is your exact command.
-            yours = running_approved is not None or round_shortcut is not None
+            yours = running_approved is not None or round_steps is not None
             questions = [None if yours else approval.must_ask(
                 c["function"]["name"], c["function"]["arguments"], outside, private, said, agreed, settled) for c in calls]
             announced_wait = False
@@ -904,7 +955,7 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                     on_sentence("One moment, checking.")
                     announced_wait = True
 
-            can_parallel = len(calls) > 1 and not any(questions) and all(
+            can_parallel = len(calls) > 1 and round_steps is None and not any(questions) and all(
                 c["function"]["name"] in _PARALLEL_SAFE_TOOLS for c in calls
             )
             if can_parallel:
@@ -954,6 +1005,8 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                 started = time.monotonic()
                 if name == "remember" and not _ASKED_TO_REMEMBER.search(text):
                     result = _NOT_ASKED
+                elif name == "save_routine" and "routine" not in text.lower():
+                    result = _NOT_A_ROUTINE  # its steps would later run as the owner's own words
                 else:
                     with approval.approving(running_approved.question if running_approved else None):
                         result = _run_tool(name, arguments)
@@ -987,8 +1040,12 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                 return asking.question
             # A shortcut knows its own success message; any other request is
             # judged by the quick-command table.
-            line = round_shortcut.confirmation(results[0]) if round_shortcut else (
-                _quick_finish(calls, results) or _finished(calls, results))
+            if round_steps is not None:
+                lines = [step.confirmation(result) for step, result in zip(round_steps, results, strict=True)]
+                # None = a step didn't work: the model sees every result and takes over.
+                line = None if None in lines else lines[0] if routine is None else f"{routine.name}, done."
+            else:
+                line = _quick_finish(calls, results) or _finished(calls, results)
             if line is not None:
                 # Quick command done: say its confirmation ourselves instead of
                 # a second model round. If the model already said something
@@ -996,6 +1053,8 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                 said = reply["content"].strip()
                 if not said:
                     said = line
+                    if on_sentence and len(calls) == 1:
+                        _glance_only()  # the card already says this line: speak it, don't write it twice
                     if on_sentence:
                         on_sentence(line)
                 # Record the answer so the conversation reads normally next turn.

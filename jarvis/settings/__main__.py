@@ -1,8 +1,9 @@
 """
-The settings window:  python -m jarvis.settings
+The Jarvis window:  python -m jarvis.settings  [--page history]
 
 A native window (pywebview, which shows an HTML page through Microsoft
-Edge WebView2) that edits .env. It runs as its OWN process, not inside
+Edge WebView2) with Home, History, Routines, Shortcuts and the settings,
+which edit .env. It runs as its OWN process, not inside
 Jarvis, for two reasons:
   - pywebview must own its process's main thread, and Jarvis's main thread
     is busy listening.
@@ -13,9 +14,11 @@ How the page talks to Python: pywebview exposes the public methods of the
 Api class below to the page's JavaScript as window.pywebview.api.<name>(),
 and each call returns a Promise with the method's return value.
 
-Only one window at a time: a second launch brings the open one to the front.
+Only one window at a time: a second launch brings the open one to the front
+(and, with --page, asks it to show that page).
 """
 
+import argparse
 import csv
 import ctypes
 import os
@@ -30,13 +33,13 @@ import sounddevice as sd
 import webview
 
 from jarvis import running
-from jarvis.settings import store
+from jarvis.settings import pages, store
 from jarvis.stop import KEEP_OPEN
 from jarvis.settings.schema import SECTION_GROUPS, SECTIONS, SETTINGS
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data"
-TITLE = "Jarvis Settings"
+TITLE = "Jarvis"  # the title bar; _focus_existing finds the window by it
 ICON = ROOT / "jarvis" / "assets" / "jarvis.ico"  # made by python -m jarvis.assets.make_icon
 APP_ID = "Jarvis.Settings"  # Windows "app ID": its own taskbar group, not python.exe's
 TASK = "Jarvis"  # the Windows login task that runs main.py
@@ -81,6 +84,72 @@ def _jarvis_processes() -> list[psutil.Process]:
 class Api:
     """Everything the page can ask Python to do."""
 
+    def __init__(self, page: str = "") -> None:
+        # Names starting with _ are not offered to the page by pywebview.
+        self._page = page
+        self._window = None
+
+    # --- Home, History, Routines, Shortcuts (the work is in pages.py) --------
+    def home(self) -> dict:
+        return pages.home()
+
+    def history(self, query: str = "", before_id: str = "", limit: int = 100) -> dict:
+        return pages.history(query, before_id, limit)
+
+    def delete_history(self, id: str) -> None:
+        pages.delete_history(id)
+
+    def clear_history(self) -> None:
+        pages.clear_history()
+
+    def routines_list(self) -> dict:
+        return pages.routines_list()
+
+    def routine_check(self, name: str, steps: list, phrases: list, id: str = "") -> str:
+        return pages.routine_check(name, steps, phrases, id)
+
+    def routine_save(self, name: str, steps: list, phrases: list, id: str = "") -> dict:
+        return pages.routine_save(name, steps, phrases, id)
+
+    def routine_remove(self, id: str) -> None:
+        pages.routine_remove(id)
+
+    def shortcuts(self) -> dict:
+        return pages.shortcuts()
+
+    def set_shortcut(self, n: int, example: str, on: bool) -> None:
+        pages.set_shortcut(n, example, on)
+
+    def run(self, text: str) -> None:
+        pages.run(text)
+
+    def cancel_reminder(self, id: int) -> None:
+        pages.cancel_reminder(id)
+
+    def copy(self, text: str) -> None:
+        """
+        Put text on the clipboard. The page can't: browsers only allow that on
+        "secure" addresses (https), and a page handed over as a string has none.
+        """
+        import win32clipboard  # pywin32, only needed when you press Copy
+
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardText(text, win32clipboard.CF_UNICODETEXT)
+        finally:
+            win32clipboard.CloseClipboard()
+
+    def page_request(self) -> str:
+        """The page a second launch asked for, or ""."""
+        return pages.take_page_request()
+
+    def theme(self, dark: bool) -> None:
+        """Make the title bar the page's colour (the page calls this when light/dark changes)."""
+        if self._window is not None:
+            _paint_title_bar(self._window, dark)
+
+    # --- settings -------------------------------------------------------------
     def state(self) -> dict:
         values = store.read()
         sections = []
@@ -103,6 +172,7 @@ class Api:
             sections.append({"name": name, "group": SECTION_GROUPS[name], "settings": rows})
         voices = {p.stem.removeprefix("kokoro_") for p in (DATA / "voice_samples").glob("kokoro_*.wav")}
         return {
+            "page": self._page,
             "sections": sections,
             "task": _task_state(),
             "status": running.status(),
@@ -171,7 +241,7 @@ class Api:
 
 
 def _brand_taskbar_button(window) -> None:
-    """Make the taskbar treat this window as "Jarvis Settings", not Python.
+    """Make the taskbar treat this window as "Jarvis", not Python.
 
     The window's own icon only covers the title bar and Alt+Tab. The taskbar
     button, its hover name, a pinned button and the right-click (jump list)
@@ -202,6 +272,23 @@ def _brand_taskbar_button(window) -> None:
     props.Commit()
 
 
+def _paint_title_bar(window, dark: bool) -> None:
+    """
+    Colour the native title bar like the page under it. DWM is the part of
+    Windows that draws window frames; DwmSetWindowAttribute changes one look
+    setting of one window.
+    """
+    hwnd = ctypes.c_void_p(window.native.Handle.ToInt64())
+    # A colour here is written backwards, 0x00BBGGRR: these are #161617 and #F5F5F7.
+    colour = 0x00171616 if dark else 0x00F7F5F5
+    for attribute, value in ((20, int(dark)),  # 20: dark mode (white title text and buttons)
+                             (35, colour)):    # 35: the title bar's background colour
+        number = ctypes.c_int(value)
+        result = ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(number), ctypes.sizeof(number))
+        if result:  # cosmetic only, so say it and carry on (Windows 10 has no attribute 35)
+            print(f"[window] could not colour the title bar (attribute {attribute}, error {result & 0xFFFFFFFF:#x})")
+
+
 def _dark_apps() -> bool:
     """Is Windows set to dark apps? (The page itself follows this through CSS.)"""
     import winreg
@@ -222,23 +309,33 @@ def _focus_existing() -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(prog="python -m jarvis.settings", description="The Jarvis window.")
+    parser.add_argument("--page", choices=pages.PAGES, default="", help="open on this page")
+    wanted = parser.parse_args().page
     # One window at a time (a named mutex lives until this process exits).
     mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\JarvisSettings")
     if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        if wanted:
+            pages.request_page(wanted)
         _focus_existing()
         sys.exit(0)
+    pages.take_page_request()  # a request left over from last time is not for us
     page = (Path(__file__).parent / "window.html").read_text(encoding="utf-8")
     # Windows groups taskbar buttons by an "app ID"; without our own, this
     # window would join python.exe's group and show Python's icon there.
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
-    window = webview.create_window(TITLE, html=page, js_api=Api(), width=960, height=700,
+    api = Api(wanted)
+    dark = _dark_apps()
+    window = webview.create_window(TITLE, html=page, js_api=api, width=1040, height=740,
                                    min_size=(780, 540),
                                    # What shows for the moment before the page is drawn: the
                                    # page's own background, so nothing flashes.
-                                   background_color="#161617" if _dark_apps() else "#F5F5F7")
+                                   background_color="#161617" if dark else "#F5F5F7")
+    api._window = window
     # before_show runs once the native window exists but before Windows
     # makes its taskbar button, which is when the taskbar reads these.
     window.events.before_show += _brand_taskbar_button
+    window.events.before_show += lambda: _paint_title_bar(window, dark)
     webview.start(icon=str(ICON))  # the Jarvis mark in the title bar
     del mutex
 

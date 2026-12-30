@@ -29,3 +29,4 @@ pycaw
 comtypes
 screen-brightness-control
 winotify
+tzdata  # the time in other cities (answers.py): Windows has no timezone list of its own

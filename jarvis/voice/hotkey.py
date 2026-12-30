@@ -51,7 +51,7 @@ TAP_MAX_SECONDS = 0.30
 # After a tap, a second press within this time makes a double-tap.
 DOUBLE_TAP_GAP_SECONDS = 0.35
 # The type key opens the typing box only if let go within this time.
-TAP_TO_TYPE_SECONDS = 0.6
+TAP_TO_TYPE_SECONDS = 0.45  # held longer than this: dictation starts (TapWatch)
 # Two Esc presses this close together stop Jarvis (while it is busy).
 ESC_DOUBLE_SECONDS = 0.5
 _VK_ESCAPE = 0x1B
@@ -161,22 +161,45 @@ class KeyMachine:
 
 class TapWatch:
     """
-    The type key: a clean tap (no other key pressed while it was down, let go
-    within TAP_TO_TYPE_SECONDS) while Jarvis is idle means "open the typing
-    box". Pure logic, like KeyMachine.
+    The type key, while Jarvis is idle. Pure logic, like KeyMachine.
+      a clean tap (no other key pressed while it was down, let go within
+      TAP_TO_TYPE_SECONDS): open the typing box.
+      held longer (only with `dictation` on): what you say is typed into the
+      window you are in. poll() returns "dictate" when that starts, released()
+      "send" when you let go, and another key pressed meanwhile means it was a
+      shortcut after all: "cancel".
     """
 
-    def __init__(self, is_busy) -> None:
+    def __init__(self, is_busy, dictation: bool = False) -> None:
         self._is_busy = is_busy
+        self._dictation = dictation
         self._down_at: float | None = None  # None: not held, or spoiled by another key
+        self._dictating = False
 
     def down(self, now: float) -> None:
         if self._down_at is None:
             self._down_at = now
         # else: Windows repeating the key-down while it is held
 
-    def other_key(self) -> None:
+    def poll(self, now: float) -> list[str]:
+        """Call often: time passing is what turns a press into a hold."""
+        if (not self._dictation or self._dictating or self._down_at is None
+                or now - self._down_at <= TAP_TO_TYPE_SECONDS or self._is_busy()):
+            return []
+        self._dictating = True
+        return ["dictate"]
+
+    def released(self) -> list[str]:
+        """The key came up: the end of a dictation, if one was running. Call before up()."""
+        if not self._dictating:
+            return []
+        self._dictating, self._down_at = False, None
+        return ["send"]
+
+    def other_key(self) -> list[str]:
         self._down_at = None  # Right Ctrl + C: a shortcut, not a tap
+        was, self._dictating = self._dictating, False
+        return ["cancel"] if was else []
 
     def up(self, now: float) -> bool:
         """The key came up. True means: open the typing box."""
@@ -257,13 +280,14 @@ def _tap_mask_key() -> None:
     _user32.keybd_event(_MASK_KEY, 0, 2, 0)  # 2 = KEYEVENTF_KEYUP
 
 
-def start(talk_key: str, type_key: str, is_busy, on_event, on_type) -> None:
+def start(talk_key: str, type_key: str, is_busy, on_event, on_type, dictation: bool = False) -> None:
     """
     Start watching the keys in background threads. Either name may be "" (off).
     is_busy(): True while Jarvis is thinking or talking.
     on_event(name): the talk key's "start", "send", "cancel" and "lock"
     ("stop" is handled here directly by pressing Jarvis's brake).
     on_type(): a clean tap of the type key: open the typing box.
+    dictation: holding the type key sends "dictate", then "send" (or "cancel").
     """
     talk_vk = key_code(talk_key) if talk_key else None
     type_vk = key_code(type_key) if type_key else None
@@ -295,7 +319,7 @@ def start(talk_key: str, type_key: str, is_busy, on_event, on_type) -> None:
         if talk_key:
             said.append(f"hold {talk_key} to talk (double-tap for hands-free, tap or Esc twice to stop)")
         if type_key:
-            said.append(f"tap {type_key} to type")
+            said.append(f"tap {type_key} to type" + (", hold it to dictate" if dictation else ""))
         print(f"[hotkey] {'; '.join(said)}")
         msg = wintypes.MSG()
         # A hook only runs while its thread is waiting for messages.
@@ -303,7 +327,7 @@ def start(talk_key: str, type_key: str, is_busy, on_event, on_type) -> None:
             pass
 
     machine = KeyMachine(is_busy)
-    tap = TapWatch(is_busy)
+    tap = TapWatch(is_busy, dictation)
     esc = EscWatch(is_busy)
 
     def worker() -> None:
@@ -312,7 +336,7 @@ def start(talk_key: str, type_key: str, is_busy, on_event, on_type) -> None:
             try:
                 vk, is_down, at = raw.get(timeout=0.05)
             except queue.Empty:
-                events = machine.poll(time.monotonic())
+                events = machine.poll(time.monotonic()) + tap.poll(time.monotonic())
             else:
                 events = []
                 if vk == talk_vk:
@@ -327,19 +351,22 @@ def start(talk_key: str, type_key: str, is_busy, on_event, on_type) -> None:
                 elif vk == type_vk:
                     if is_down:
                         tap.down(at)
+                        events = tap.poll(at)  # Windows repeats a held key, so the queue may never run empty
+                    elif ended := tap.released():
+                        events = ended
                     elif tap.up(at):
                         on_type()
                 elif vk == _VK_ESCAPE:
-                    tap.other_key()
+                    dropped = tap.other_key()
                     if not is_down:
                         esc.up()
                     elif esc.down(at):
                         events = ["stop"]
                     else:
                         events = machine.other_key()
+                    events = dropped + events
                 elif is_down and vk not in _NOT_SHORTCUT_KEYS:
-                    tap.other_key()
-                    events = machine.other_key()
+                    events = tap.other_key() + machine.other_key()
             for event in events:
                 if event == "stop":
                     # Logged, so a surprise stop can be traced to its key later.

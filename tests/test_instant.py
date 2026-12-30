@@ -154,13 +154,13 @@ def test_normal_requests_still_use_the_model():
 
 
 # --- 2026-12-30: time, date, battery, "go to <site>" --------------------------------
-MORE = ALL | {"get_time", "battery", "open_website"}
+MORE = ALL | {"get_time", "get_date", "battery", "open_website"}
 
 
 def test_time_and_date_keep_only_what_was_asked():
     result = "Wednesday 30 December 2026, 04:05 PM IST (Asia/Kolkata)"
     assert _m("What's the time?", MORE).confirmation(result) == "It's 4:05 PM."
-    assert _m("what day is it", MORE).confirmation(result) == "It's Wednesday 30 December 2026."
+    assert _m("what day is it", MORE).confirmation("Wednesday 30 December 2026") == "It's Wednesday 30 December 2026."
     assert _m("what time is it", MORE).confirmation("Unknown timezone or city 'x'.") is None
 
 

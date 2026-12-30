@@ -44,9 +44,9 @@ def set_pause_toggle(getter, setter) -> None:
     _set_paused = setter
 
 
-def _make_icon(rgb: tuple[int, int, int], core: bool = True) -> Image.Image:
+def _make_icon(rgb: tuple[int, int, int], dim: bool = False) -> Image.Image:
     """The Jarvis mark (style.mark) at 64 px in the state's colour; Windows shrinks it for the tray."""
-    return style.mark(64, rgb, core=core)
+    return style.mark(64, rgb, dim=dim)
 
 
 _STATE_ICONS = {
@@ -57,7 +57,7 @@ _STATE_ICONS = {
     "replying": _make_icon(style.TEXT),       # a text reply: Jarvis answering, like speaking
     "stopped": _make_icon(style.GREY),
     "error": _make_icon(style.RED),
-    "paused": _make_icon(style.GREY, core=False),  # no dot, so it differs from a brief "stopped"
+    "paused": _make_icon(style.GREY, dim=True),  # half as bright, so it differs from a brief "stopped"
 }
 
 # The first, greyed-out line of the right-click menu: what Jarvis is doing now,

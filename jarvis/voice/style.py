@@ -4,11 +4,14 @@ chip and the app mark ("one quiet object" design, 2026-12-30; it replaced the
 cyan "Reactor" instrument look).
 
 The rules behind every colour here:
-- Surfaces are a near-black with NO tint (INK). On top of it, only white at
+- Surfaces are dark glass over whatever is behind them (voice/glass.py), or a
+  near-black with NO tint (INK) where there is no glass. On top, only white at
   different strengths.
 - ONE accent (ACCENT), and only for state that matters: something is ready to
   send, selected, pointed at, or the safe next step. Never decoration.
-- RED is for errors only. GREY for stopped or off.
+- RIM_LIGHT is that accent split by the glass edge. It too means something:
+  Jarvis hears you, works, or speaks. An answer that is finished is not lit.
+- RED is for errors (and falling prices). GREY for stopped or off.
 - Your voice is soft white (YOU); Jarvis's own voice is the accent.
 
 Why the colours are named by role (ACCENT) and not by hue: the next restyle
@@ -26,19 +29,22 @@ import functools
 import math
 import os
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 # (red, green, blue). Add a 4th number for opacity where a drawing call needs it.
 INK = (18, 18, 19)          # #121213: every Jarvis surface
-INK_2 = (44, 44, 46)        # #2C2C2E: a control sitting on ink (a button, a key cap)
-INK_HOVER = (62, 62, 65)    # #3E3E41: that control under the mouse
 TEXT = (245, 245, 247)      # #F5F5F7: titles and anything you read
 MUTED = (152, 152, 158)     # #98989E: secondary text (timer, finished steps, your question)
+MUTED_ON_GLASS = (190, 190, 198)  # #BEBEC6: the same on glass, which can be lighter than ink (keeps 4.5:1)
 YOU = (235, 235, 240)       # #EBEBF0: your voice and what you type
 ACCENT = (112, 160, 255)    # #70A0FF: the one accent, a soft periwinkle blue
 ACCENT_DIM = (62, 82, 136)  # #3E5288: the accent behind selected text
-RED = (255, 105, 97)        # #FF6961: errors only
+RED = (255, 105, 97)        # #FF6961: errors, and a price that fell
+GREEN = (88, 214, 141)      # #58D68D: a price that rose
 GREY = (118, 118, 126)      # #76767E: stopped / off
+# The light on the capsule's rim while Jarvis listens, works or speaks: the
+# accent and the colours next to it, as a glass edge splits white light.
+RIM_LIGHT = ((112, 160, 255), (140, 220, 255), (112, 160, 255), (164, 140, 255), (255, 158, 196), (164, 140, 255))
 
 
 # --- lettering -------------------------------------------------------------
@@ -82,20 +88,83 @@ def chip(draw: ImageDraw.ImageDraw, box: tuple[float, float, float, float], k: f
 
 
 # --- the Jarvis mark (the app icon) ----------------------------------------
-# An original glyph: a lower-case "j" made of two shapes, a dot and a hook,
-# on a near-black tile with continuous (squircle) corners. Two thick shapes is
-# all that survives at 16 px. Positions are fractions of the icon's width, so
-# every size draws the same thing. The settings page repeats it as SVG
-# (window.html, the .mark svg): change one, change the other.
-MARK_STROKE = 0.13                       # the hook's thickness
-MARK_STEM_X, MARK_STEM_TOP = 0.62, 0.425  # where the upright starts
-MARK_HOOK_CX, MARK_HOOK_CY, MARK_HOOK_R = 0.495, 0.625, 0.125  # the half circle under it
-MARK_DOT_Y, MARK_DOT_R = 0.245, 0.078     # the dot, above the upright
+# A ring of light: a fine tail that swells into a round head as it runs
+# clockwise. It is the light on the capsule's rim (hud.py), caught for a
+# moment, and while Jarvis works the mark itself turns. One shape with no
+# letters or inner detail, so it still reads at 16 px.
+#
+# Everything is a fraction of the icon's width. The outer edge is a true circle
+# and all the swelling goes inwards, which keeps it calm. The settings page
+# draws the same shape as SVG (mark_path() below makes it).
+MARK_R = 0.355                    # the outer edge's radius
+MARK_START, MARK_SPAN = 0.115, 0.855  # where the tail begins and how far it runs, in turns (0 = 12 o'clock)
+MARK_THIN, MARK_THICK = 0.022, 0.150  # the stroke at the tail and at the head
+
+
+def mark_stroke(t: float, size: float = 64) -> float:
+    """The stroke's width at t (0 = tail, 1 = head), as a fraction. Below 40 px the tail is thicker, or it vanishes."""
+    thin = MARK_THIN + max(0.0, 40 - size) / 40 * 0.05
+    return thin + (MARK_THICK - thin) * t ** 1.25
+
+
+def _mark_edges(size: float, turn: float = 0.0, points: int = 96) -> list[tuple[tuple[float, float], tuple[float, float], float]]:
+    """The ring as (outer point, inner point, t) pairs along it, in fractions of the icon."""
+    out = []
+    for i in range(points + 1):
+        t = i / points
+        angle = (MARK_START + turn + MARK_SPAN * t) * 2 * math.pi
+        x, y, inner = math.sin(angle), -math.cos(angle), MARK_R - mark_stroke(t, size)
+        out.append(((0.5 + x * MARK_R, 0.5 + y * MARK_R), (0.5 + x * inner, 0.5 + y * inner), t))
+    return out
+
+
+def rim_colour(t: float) -> tuple[int, int, int]:
+    """The rim light's colour at t (0..1 along RIM_LIGHT)."""
+    at = min(max(t, 0.0), 1.0) * (len(RIM_LIGHT) - 1)
+    i = min(int(at), len(RIM_LIGHT) - 2)
+    return tuple(round(a + (b - a) * (at - i)) for a, b in zip(RIM_LIGHT[i], RIM_LIGHT[i + 1]))
+
+
+def _mark_colour(t: float) -> tuple[int, int, int]:
+    """The app icon's ring: blue at the tail, through violet, to a head that is almost white with light."""
+    lit = max(0.0, t - 0.35) / 0.65 * 0.62
+    return tuple(round(c + (255 - c) * lit) for c in rim_colour(0.12 + t * 0.70))
+
+
+def _draw_ring(size: int, real: float, turn: float = 0.0, colour=None) -> Image.Image:
+    """The ring at size x size pixels. real: the size it will be seen at. colour: fn(t), or None for a coverage picture."""
+    img = Image.new("RGBA" if colour else "L", (size, size), 0 if colour is None else (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    edges = _mark_edges(real, turn)
+
+    def at(point):
+        return point[0] * size, point[1] * size
+
+    def ink(t: float):
+        return 255 if colour is None else colour(t) + (255,)
+
+    for outer, inner, t in (edges[0], edges[-1]):  # round ends, drawn first so the ring lies over their inner half
+        x, y, r = (outer[0] + inner[0]) / 2 * size, (outer[1] + inner[1]) / 2 * size, mark_stroke(t, real) / 2 * size
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=ink(t))
+    for (o0, i0, t0), (o1, i1, _) in zip(edges, edges[1:]):
+        draw.polygon((at(o0), at(o1), at(i1), at(i0)), fill=ink(t0))
+    return img
+
+
+def mark_path(size: float = 100) -> str:
+    """The mark as an SVG path (settings/window.html holds a copy; tests/test_style.py compares them)."""
+    edges = _mark_edges(64, points=24)
+    r0, r1 = mark_stroke(0) / 2 * size, mark_stroke(1) / 2 * size
+    outer = " ".join(f"L{o[0] * size:.1f} {o[1] * size:.1f}" for o, _, _ in edges[1:])
+    inner = " ".join(f"L{i[0] * size:.1f} {i[1] * size:.1f}" for _, i, _ in reversed(edges[:-1]))
+    (sx, sy), (ex, ey), (tx, ty) = edges[0][0], edges[-1][1], edges[0][0]
+    return (f"M{sx * size:.1f} {sy * size:.1f} {outer} A{r1:.1f} {r1:.1f} 0 0 1 {ex * size:.1f} {ey * size:.1f} "
+            f"{inner} A{r0:.1f} {r0:.1f} 0 0 1 {tx * size:.1f} {ty * size:.1f}Z")
 
 
 @functools.lru_cache(maxsize=32)
 def _tile(size: int) -> Image.Image:
-    """The dark squircle behind the glyph, with a light edge along its top, at `size` pixels."""
+    """The dark squircle behind the ring, with a light edge along its top, at `size` pixels."""
     # A "superellipse" |x|^5 + |y|^5 <= 1 has corners that bend in gradually,
     # unlike a rounded rectangle, where the curve starts abruptly.
     points = []
@@ -105,60 +174,52 @@ def _tile(size: int) -> Image.Image:
         c, s = math.cos(angle), math.sin(angle)
         points.append((half + (half - 1) * math.copysign(abs(c) ** 0.4, c),
                        half + (half - 1) * math.copysign(abs(s) ** 0.4, s)))
-    tile = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    ImageDraw.Draw(tile).polygon(points, fill=INK + (255,))
+    shape = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(shape).polygon(points, fill=255)
+    # The body is a touch lighter at the top, as if lit from there.
+    shade = Image.linear_gradient("L").resize((size, size))
+    tile = Image.composite(Image.new("RGB", (size, size), INK), Image.new("RGB", (size, size), (44, 45, 52)), shade).convert("RGBA")
+    tile.putalpha(shape)
     # The edge: white, strong at the top and fading out downwards.
     edge = Image.new("L", (size, size), 0)
     ImageDraw.Draw(edge).line(points + points[:1], fill=255, width=max(2, size // 48), joint="curve")
-    fade = Image.linear_gradient("L").resize((size, size)).point(lambda v: max(16, 80 - v // 2))
+    fade = shade.point(lambda v: max(16, 80 - v // 2))
     light = Image.new("RGBA", (size, size), (255, 255, 255, 0))
     light.putalpha(ImageChops.multiply(edge, fade))
     # "atop": the light only shows where the tile is, so the outline stays crisp.
     return Image.alpha_composite(tile, Image.composite(light, Image.new("RGBA", tile.size), tile.getchannel("A")))
 
 
-def glyph(size: int, *, core: bool = True) -> Image.Image:
+def glyph(size: int, *, turn: float = 0.0) -> Image.Image:
     """
-    Just the "j", without its tile, as a size x size coverage picture
-    (mode "L": 255 = ink). The overlay uses it on its own; mark() puts it on
-    the tile. Drawn several times larger and shrunk (supersampling) for
-    smooth edges; small sizes need the most, so they get 8x.
+    Just the ring, without its tile, as a size x size coverage picture (mode
+    "L": 255 = ink). Drawn several times larger and shrunk (supersampling) for
+    smooth edges. turn: how far it has gone round (1 = once).
     """
-    s = size * (8 if size < 48 else 4)
-    img = Image.new("L", (s, s), 0)
-    d = ImageDraw.Draw(img)
-    w = MARK_STROKE * s
-    cx, cy, r = MARK_HOOK_CX * s, MARK_HOOK_CY * s, MARK_HOOK_R * s
-    stem_x, top = MARK_STEM_X * s, MARK_STEM_TOP * s
-
-    def round_end(x: float, y: float) -> None:  # PIL's lines end square; a disc rounds them off
-        d.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=255)
-
-    d.rectangle((stem_x - w / 2, top, stem_x + w / 2, cy), fill=255)  # the upright
-    # The hook: the lower half of a circle. PIL draws an arc's thickness inwards
-    # from the box, hence the box is half a stroke bigger than the radius.
-    d.arc((cx - r - w / 2, cy - r - w / 2, cx + r + w / 2, cy + r + w / 2), 0, 180, fill=255, width=round(w))
-    round_end(stem_x, top)
-    round_end(cx - r, cy)
-    if core:
-        dot, y = MARK_DOT_R * s, MARK_DOT_Y * s
-        d.ellipse((stem_x - dot, y - dot, stem_x + dot, y + dot), fill=255)
-    return img.resize((size, size), Image.Resampling.LANCZOS)
+    ss = 8 if size < 48 else 4
+    return _draw_ring(size * ss, size, turn).resize((size, size), Image.Resampling.LANCZOS)
 
 
-def mark(size: int, colour: tuple[int, int, int] = TEXT, *, core: bool = True) -> Image.Image:
+def mark(size: int, colour: tuple[int, int, int] | None = None, *, dim: bool = False) -> Image.Image:
     """
-    The Jarvis mark as a size x size RGBA image, so it reads on light and
-    dark taskbars alike.
+    The Jarvis mark on its tile, as a size x size RGBA image, so it reads on
+    light and dark taskbars alike.
 
-    colour: the glyph's colour (the tray passes the state's colour).
-    core:   draw the dot (the tray's "paused" icon leaves it off).
+    colour: one colour for the whole ring (the tray passes the state's
+            colour); None = the ring in its own light, for the app icon.
+    dim:    the ring at half strength (the tray's "paused" icon).
     """
-    ss = 4
-    tile = _tile(size * ss).resize((size, size), Image.Resampling.LANCZOS)
-    ink = Image.new("RGBA", (size, size), colour + (255,))
-    ink.putalpha(glyph(size, core=core))
-    return Image.alpha_composite(tile, ink)
+    ss = 8 if size < 48 else 4
+    big = _tile(size * ss).copy()
+    ring = _draw_ring(size * ss, size, colour=_mark_colour if colour is None else lambda t: colour)
+    if colour is None:  # the light it gives off, softly, on the tile around it
+        glow = ring.resize((max(16, size), max(16, size)), Image.Resampling.BOX)
+        glow = glow.filter(ImageFilter.GaussianBlur(glow.width * 0.055)).resize(big.size, Image.Resampling.BICUBIC)
+        glow.putalpha(ImageChops.multiply(glow.getchannel("A").point(lambda v: v // 2), big.getchannel("A")))
+        big = Image.alpha_composite(big, glow)
+    if dim:
+        ring.putalpha(ring.getchannel("A").point(lambda v: v // 2))
+    return Image.alpha_composite(big, ring).resize((size, size), Image.Resampling.LANCZOS)
 
 
 def to_hex(rgb: tuple[int, int, int]) -> str:

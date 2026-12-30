@@ -49,7 +49,7 @@ def test_listening_shows_your_words_and_nothing_else():
 def test_thinking_lists_finished_steps_with_their_times():
     card = _card("thinking", status="Reading weather.com", caption="weather?", thinking_started=NOW - 2.4,
                  steps=(("Searching the web", 0.9),))
-    assert (card.title, card.timer) == ("Reading weather.com", "2.4s")
+    assert (card.title, card.timer) == ("Reading weather.com", "2s")
     assert card.steps == (("Searching the web", 0.9),) and card.lines == () and card.stop
     # Until there is a step to show, your question stands there instead, muted.
     first = _card("thinking", status="Thinking", caption="weather?", thinking_started=NOW)
@@ -128,7 +128,7 @@ def test_send_shows_only_with_text():
 def test_a_long_typed_text_wraps_instead_of_running_out_of_the_box():
     one = hud.shape_for(hud.Card(kind="input", text="hi")).height
     many = hud.shape_for(hud.Card(kind="input", text=LONG)).height
-    assert one == hud.ROW and many == hud.ROW + 3 * hud.BODY_H  # four lines at most
+    assert one == hud.FIELD_H and many == hud.FIELD_H + 3 * hud.FIELD_LINE  # four lines at most
 
 
 # --- drawing --------------------------------------------------------------------------------

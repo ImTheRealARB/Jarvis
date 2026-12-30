@@ -32,6 +32,8 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
+from jarvis import info_phrases, window_phrases
+
 
 # With JARVIS_DRY_RUN on, click, type_text and press_keys change nothing and
 # return a line starting with this ("Dry run: would press ctrl+tab ...").
@@ -56,6 +58,16 @@ class Instant:
         if not result.startswith(self.ok_prefixes):
             return None
         return self.say(result) if self.say else result
+
+
+@dataclass(frozen=True)
+class _Checked(Instant):
+    """An Instant whose success can't be read from the first word of the result."""
+
+    worked: Callable[[str], bool] | None = None
+
+    def confirmation(self, result: str) -> str | None:
+        return self.say(result) if self.worked(result) else None
 
 
 # --- small helpers --------------------------------------------------------------
@@ -110,14 +122,13 @@ def _scroll(direction: str, little: bool = False) -> Instant:
 
 
 # get_time answers "Wednesday 30 December 2026, 04:24 PM IST (Asia/Kolkata)".
-# Read out as it is, that is a lot of words for "what's the time", so each
-# phrase keeps only the half it asked for.
+# Read out as it is, that is a lot of words for "what's the time".
 def _clock() -> Instant:
     return Instant("get_time", {}, _DAYS, lambda r: "It's " + r.split(", ")[1].split(" (")[0].rsplit(" ", 1)[0].lstrip("0") + ".")
 
 
 def _date() -> Instant:
-    return Instant("get_time", {}, _DAYS, lambda r: "It's " + r.split(", ")[0] + ".")
+    return Instant("get_date", {}, _DAYS, lambda r: f"It's {r}.")
 
 
 _DAYS = ("Monday ", "Tuesday ", "Wednesday ", "Thursday ", "Friday ", "Saturday ", "Sunday ")
@@ -126,6 +137,16 @@ _DAYS = ("Monday ", "Tuesday ", "Wednesday ", "Thursday ", "Friday ", "Saturday 
 def _keys(combo: str) -> Instant:
     return Instant("press_keys", {"keys": combo}, ("Pressed ",), lambda r: "Done.")
 
+
+_TIME_LEFT = ("No timer", "1 ", "2 ", "3 ", "4 ", "5 ", "6 ", "7 ", "8 ", "9 ")  # "4 minutes 10 seconds left."
+# How a window tool says it worked (tools/windows.py).
+_WINDOW_OK = ("Moved ", "Maximised ", "Minimised ", "Restored ", "Switched to ", "Showing the desktop", "Brought back ")
+# answer_now and convert_currency start their results with this, so an error can never pass for an answer.
+ANSWER = "Answer: "
+# App names as the Start menu has them, in lower case (desktop.py fills this in
+# once it has read them). "Open <exactly one of these>" needs no guessing, so it
+# may be any length, unlike the names the _OPEN pattern below accepts.
+known_apps: set[str] = set()
 
 # Exact phrases (after _normalise) -> the request they mean.
 _EXACT: dict[str, Callable[[], Instant]] = {
@@ -194,6 +215,12 @@ _EXACT: dict[str, Callable[[], Instant]] = {
     # What learn.py picked up from you by itself.
     "what have you learned": lambda: Instant("learned_shortcuts", {}, ("Learned", "Nothing learned", "Learning is off")),
     "what shortcuts have you learned": lambda: Instant("learned_shortcuts", {}, ("Learned", "Nothing learned", "Learning is off")),
+    "what routines do i have": lambda: Instant("list_routines", {}, ("Routines: ", "No routines yet")),
+    "my routines": lambda: Instant("list_routines", {}, ("Routines: ", "No routines yet")),
+    "how long is left": lambda: Instant("time_left", {}, _TIME_LEFT),
+    "how much time is left": lambda: Instant("time_left", {}, _TIME_LEFT),
+    "how long is left on the timer": lambda: Instant("time_left", {}, _TIME_LEFT),
+    "how much time is left on the timer": lambda: Instant("time_left", {}, _TIME_LEFT),
     "forget that shortcut": lambda: Instant("forget_shortcut", {}, ("Forgotten", "No learned shortcut")),
     "lock": lambda: Instant("lock_screen", {}, ("Locked",)),
     "lock the screen": lambda: Instant("lock_screen", {}, ("Locked",)),
@@ -300,6 +327,41 @@ def repeat(text: str, earlier: list[dict], available: set[str] | frozenset[str] 
     return found if worked else None
 
 
+def _plain_app(name: str) -> bool:
+    """Is this short enough and plain enough to be just the name of an app?"""
+    return name not in _NOT_AN_APP and not _JOINERS.search(name) and len(name.split()) <= 3
+
+
+def _open_app(name: str) -> Instant:
+    return Instant("open_app", {"name": name}, ("Opened ",),
+                   lambda r: "Opened " + r.removeprefix("Opened ").split(";")[0] + ".")
+
+
+def is_whole(text: str) -> bool:
+    """
+    Is this a fixed phrase that nothing can follow ("volume up", "next song")?
+    The listener then stops waiting for more. "Open Spotify" is not one: "and
+    play something" may still come.
+    """
+    return _normalise(text) in _EXACT
+
+
+def commands(available: set[str] | frozenset[str] | dict) -> list[str]:
+    """One phrase for each different thing the fixed phrases can do, for the command bar (suggest.py)."""
+    first: dict[str, str] = {}
+    for phrase, make in _EXACT.items():
+        found = make()
+        if found.tool in available:
+            first.setdefault(json.dumps([found.tool, found.arguments]), phrase)
+    return [*first.values(), *(p for p in _MORE_COMMANDS if match(p, available) is not None)]
+
+
+# Offered by the command bar, understood by the patterns and by window_phrases / info_phrases.
+_MORE_COMMANDS = ("left half", "right half", "maximise", "minimise", "centre this window", "full height",
+                  "show desktop", "bring my windows back", "weather", "weather tomorrow", "nifty", "sensex",
+                  "timer for 5 minutes", "timer for 10 minutes", "timer for 25 minutes")
+
+
 def match(text: str, available: set[str] | frozenset[str] | dict) -> Instant | None:
     """
     The Instant for this request, or None when the model should handle it.
@@ -311,7 +373,10 @@ def match(text: str, available: set[str] | frozenset[str] | dict) -> Instant | N
         return None
 
     found: Instant | None = None
-    if t in _EXACT:
+    raw = " ".join(text.lower().split()).rstrip(".!?")
+    if raw.startswith("open ") and raw[5:] in known_apps:
+        found = _open_app(raw[5:])
+    elif t in _EXACT:
         found = _EXACT[t]()
     elif m := _VOLUME_TO.match(t):
         found = _volume(level=min(100, int(m.group(1))))
@@ -340,11 +405,28 @@ def match(text: str, available: set[str] | frozenset[str] | dict) -> Instant | N
         found = Instant("open_website", {"url": url}, (f"Opened {url};",), lambda r: f"Opened {name.capitalize()}.")
     elif (m := _YOUTUBE.match(t)) and not _YOUTUBE_NOT_A_QUERY.search(query := (m.group(1) or m.group(2))):
         found = Instant("play_youtube", {"query": query}, ("Playing on YouTube: ",))
-    elif (m := _OPEN.match(t)) and not re.search(r"\w\.\w", text):  # "open github.com" is a website, not an app (checked before _normalise removes the dot)
-        name = m.group(1).strip()
-        if name not in _NOT_AN_APP and not _JOINERS.search(name) and len(name.split()) <= 3:
-            found = Instant("open_app", {"name": name}, ("Opened ",),
-                            lambda r: "Opened " + r.removeprefix("Opened ").split(";")[0] + ".")
+    elif (m := _OPEN.match(t)) and not re.search(r"\w\.\w", text) and _plain_app(m.group(1).strip()):  # "open github.com" is a website, not an app (checked before _normalise removes the dot)
+        found = _open_app(m.group(1).strip())
+    # After the phrases above, so an exact command always wins.
+    elif window := window_phrases.match(t):
+        found = Instant(*window, _WINDOW_OK)
+    elif question := info_phrases.match(t):
+        tool = question[0]
+        found = Instant(*question, ("",), lambda r: info_phrases.say(tool, r))
+        # These tools have no fixed first word, so info_phrases judges the whole result.
+        if tool in available:
+            return _Checked(found.tool, found.arguments, ("",), found.say, lambda r: info_phrases.worked(tool, r))
+    else:
+        # Imported here, not at the top: its patterns take about 40 ms to
+        # prepare, which the start shouldn't wait for. main.py loads it right
+        # after "ready".
+        from jarvis import answers
+
+        # From the text as it was: _normalise takes out the % and the decimal point.
+        if answers.answer(text) is not None:
+            found = Instant("answer_now", {"question": text}, (ANSWER,), lambda r: r.removeprefix(ANSWER))
+        elif answers.needs_rates(text):
+            found = Instant("convert_currency", {"question": text}, (ANSWER,), lambda r: r.removeprefix(ANSWER))
 
     if found is None or found.tool not in available:
         return None

@@ -70,7 +70,8 @@ PRIVATE_TEXT = {name: what for name, what in OUTSIDE_TEXT.items() if name not in
     "read_notes": "your notes",
 }
 # Tools that can do damage with it.
-GUARDED = frozenset({"click", "type_text", "press_keys", "use_browser", "claude_code_start"})
+GUARDED = frozenset({"click", "type_text", "press_keys", "use_browser", "claude_code_start",
+                     "save_routine"})  # its steps later run as the owner's own words
 
 # A clear yes is made ONLY of these words ("yes", "ok go ahead", "yes please,
 # send it"). "Yes but change the name" contains other words, so it is a new
@@ -328,6 +329,10 @@ def describe(name: str, arguments: str) -> str:
         action = f'press {_short(args.get("keys"), 40)} in "{_short(front_window_title(), 40)}"'
     elif name == "claude_code_start":
         action = f'start a Claude Code job in {args.get("folder") or "Documents"}: "{_short(args.get("task"))}"'
+    elif name == "save_routine":
+        steps = args.get("steps")
+        steps = ", ".join(map(str, steps)) if isinstance(steps, list) else steps
+        action = f'save the routine "{_short(args.get("name"), 40)}" that does: {_short(steps, 300)}'
     elif name in ("open_website", "read_webpage"):
         address = addresses(name, arguments)[0]
         what = "open" if name == "open_website" else "read"

@@ -4,7 +4,7 @@ import subprocess
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from jarvis import config
+from jarvis import config, glance
 from jarvis.tools.schema import tool
 
 # Friendly city/abbreviation -> IANA timezone name so voice queries like
@@ -47,7 +47,18 @@ def get_time(timezone: str = "") -> str:
     except ZoneInfoNotFoundError:
         return f"Unknown timezone or city '{timezone}'. Try an IANA name like 'Europe/London' or 'America/New_York'."
     now = datetime.now(tz)
+    # "4:24 PM" large, with the place above it when it isn't your own.
+    glance.show(glance.Glance(now.strftime("%I:%M %p").lstrip("0"), label=raw.title() if raw else "",
+                              detail=f"{now:%A} {now.day} {now:%B}", icon="clock"))
     return now.strftime(f"%A %d %B %Y, %I:%M %p %Z ({tz_name})")
+
+
+def get_date() -> str:
+    """Today, for "what's the date" (instant.py). The model already knows the date, so it isn't told about this one."""
+    now = datetime.now(ZoneInfo(config.TIMEZONE))
+    text = f"{now:%A} {now.day} {now:%B %Y}"
+    glance.show(glance.Glance(f"{now.day} {now:%B}", label=f"{now:%A}", icon="calendar", copy=text))
+    return text
 
 
 def copy_to_clipboard(text: str) -> str:

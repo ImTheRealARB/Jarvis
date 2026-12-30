@@ -61,6 +61,8 @@ SETTINGS: list[Setting] = [
             "Hold to talk. Double-tap for hands-free, tap to stop.", HOTKEY_CHOICES),
     Setting("JARVIS_TYPE_HOTKEY", "Type", "Activation", "choice", "right_ctrl",
             "Tap to type a request.", HOTKEY_CHOICES),
+    Setting("JARVIS_DICTATION", "Dictate", "Activation", "bool", "true",
+            "Hold the Type key and talk: your words are typed where the cursor is."),
     Setting("JARVIS_WAKE_WORD", "Wake word \"Jarvis\"", "Activation", "bool", "false",
             "Keeps the microphone open all the time."),
     Setting("JARVIS_WAKE_THRESHOLD", "Wake word sensitivity", "Activation", "number", "0.5",
@@ -139,6 +141,10 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_INDICATOR", "Show what Jarvis hears, does and answers", "App", "bool", "true"),
     Setting("JARVIS_PILL", "Keep the capsule on screen while Jarvis waits", "App", "bool", "true",
             "Hover it to talk, type or open Settings."),
+    Setting("JARVIS_GLASS", "See-through capsule", "App", "bool", "true",
+            "Goes solid while the battery saver is on."),
+    Setting("JARVIS_HISTORY", "Keep a history of requests", "App", "bool", "true",
+            "Stays on this laptop."),
 ]
 
 BY_ENV = {s.env: s for s in SETTINGS}

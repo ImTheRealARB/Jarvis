@@ -14,7 +14,7 @@ To add a new integration, write a new module and add it to load_tools().
 """
 
 from jarvis import config
-from jarvis.tools import basic, info, laptop, notes, reminders, screen, settings_tool, web
+from jarvis.tools import basic, info, laptop, notes, reminders, routine_tools, screen, settings_tool, web
 
 
 def load_tools():
@@ -25,8 +25,8 @@ def load_tools():
       functions -> dict: tool name -> the Python function to run
     """
     # Always on: need no accounts (look_at_screen uses the same OpenCode key as the brain).
-    modules = [basic, laptop, reminders, notes, info, screen, web, settings_tool]
-    enabled = ["time", "laptop basics", "reminders", "notes", "weather/news/markets", "screen reading", "web pages", "settings"]
+    modules = [basic, laptop, reminders, notes, info, screen, web, settings_tool, routine_tools]
+    enabled = ["time", "laptop basics", "reminders", "notes", "weather/news/markets", "screen reading", "web pages", "settings", "routines"]
 
     if config.POINTER:
         from jarvis.tools import guiding, marking, pointing
@@ -72,9 +72,9 @@ def load_tools():
         enabled.append("claude")
 
     if config.ALLOW_DESKTOP:
-        from jarvis.tools import browse, claude_code, clicking, desktop
+        from jarvis.tools import browse, claude_code, clicking, desktop, windows
 
-        modules += [desktop, clicking, browse, claude_code]
+        modules += [desktop, clicking, browse, claude_code, windows]
         enabled.append("laptop control (desktop, Claude Code)")
         enabled.append("web search + browser (OpenCode Browse)")
         if config.GRIDCRAFT_CLI.exists():
