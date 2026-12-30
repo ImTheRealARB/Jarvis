@@ -224,7 +224,7 @@ def open_website(url: str, keep_scrolling: bool = False, seconds: float | None =
         url = "https://" + url
     if keep_scrolling and _one_at_a_time(url):
         # One video at a time: move on when it ENDS, which only the page knows
-        # (standing.py). Only without Browse is it a key press every few seconds.
+        # (standing.py). Only if the browser can't be reached is it a key press every few seconds.
         try:
             return f"Opened {url} in front. Scrolling. " + standing.start(url, *_video_rule(seconds), sure=True)
         except RuntimeError as e:

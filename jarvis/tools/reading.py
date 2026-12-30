@@ -7,8 +7,8 @@ Why not a screenshot: look_at_screen costs 2-4 s and shows only the visible
 part. Programs hand their full text to screen readers, and reading it that way
 took 0.12 s for a whole page in Brave (2026-12-30).
 
-Why not use_browser for tabs: Browse only reaches tabs it opened itself. "Sort
-my tabs" failed three times in the log because of that (2026-12-19).
+Why not use_browser for tabs: this works in any browser, also one that doesn't
+let Jarvis in (brave.py).
 
 Everything here is text other people may have written, so all three are in
 approval.OUTSIDE_TEXT and PRIVATE_TEXT.

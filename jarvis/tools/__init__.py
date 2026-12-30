@@ -76,7 +76,7 @@ def load_tools():
 
         modules += [desktop, clicking, browse, claude_code, windows, files, reading, standing]
         enabled.append("laptop control (desktop, files, tabs, Claude Code)")
-        enabled.append("web search + browser (OpenCode Browse)")
+        enabled.append("web search + browser")
         if config.GRIDCRAFT_CLI.exists():
             from jarvis.tools import spreadsheet
 

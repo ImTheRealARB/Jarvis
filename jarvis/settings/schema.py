@@ -134,6 +134,8 @@ SETTINGS: list[Setting] = [
     Setting("COMPOSIO_USER_ID", "Composio user ID", "Keys and integrations"),
     Setting("JARVIS_VAULT", "Obsidian vault folder", "Keys and integrations", "path",
             hint="Memory lives in <vault>/Jarvis/."),
+    Setting("JARVIS_BROWSER_DATA", "Browser profile folder", "Keys and integrations", "path",
+            hint="Empty = Brave's own. Another Chrome-type browser: its \"User Data\" folder.", advanced=True),
     Setting("JARVIS_GRIDCRAFT_CLI", "GridCraft command-line tool", "Keys and integrations", "path",
             r"C:\Program Files\GridCraft\gridcraft-cli.exe", advanced=True),
     Setting("JARVIS_SECRET", "Alexa bridge secret", "Keys and integrations", "secret", hint="Unused unless you run server.py.", advanced=True),

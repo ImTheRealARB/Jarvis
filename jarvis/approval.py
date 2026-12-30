@@ -277,11 +277,12 @@ def _arguments(arguments: str) -> dict:
 def addresses(name: str, arguments: str) -> list[str]:
     """The web addresses an action would open (for a browser script: the ones written in it)."""
     args = _arguments(arguments)
-    if name == "use_browser":
-        return re.findall(r"""https?://[^\s'"`<>]+""", str(args.get("code", "")), re.I)
-    if name == "keep_doing":
+    if name in ("use_browser", "keep_doing"):
         url = str(args.get("url") or "").strip()
-        return ([url if url.startswith(("http://", "https://")) else "https://" + url] if url else []) + re.findall(r"""https?://[^\s'"`<>]+""", str(args.get("code", "")), re.I)
+        opened = [url if url.startswith(("http://", "https://")) else "https://" + url] if url else []
+        # Inside a page an address may also start with // ("the same kind as this page").
+        written = re.findall(r"""https?:[\\/]{2}[^\s'"`<>]+|(?<=['"`])[\\/]{2}[^\s'"`<>/\\]+\.[^\s'"`<>]+""", str(args.get("code", "")), re.I)
+        return opened + [address if address[:4].lower() == "http" else "https:" + address for address in written]
     if name in ("open_website", "read_webpage"):
         address = str(args.get("url", ""))
         # Completed exactly as those two tools do it, so both read the same site.
@@ -358,10 +359,10 @@ def describe(name: str, arguments: str) -> str:
         sites = sorted({site_of(a) or "a misleading address" for a in addresses(name, arguments)})
         action = f'keep a script running on {", ".join(sites) or "the page in front"} ("{_short(args.get("what"), 80)}")'
     else:  # use_browser
-        # The addresses written in the script. One can be hidden (glued
-        # together from pieces), so an unnamed site is said to be unknown.
+        # Without an address it works in the page in front. One can also be hidden
+        # in the script (glued together from pieces); then only the page is named.
         sites = sorted({site_of(a) or f"a misleading address ({_short(a, 60)})" for a in addresses(name, arguments)})
-        action = f"run a script in your signed-in browser on {', '.join(sites) or 'a site it does not name'}"
+        action = f"run a script in your signed-in browser on {', '.join(sites) or 'the page in front'}"
     return action
 
 

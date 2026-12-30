@@ -3,8 +3,6 @@ Tests for the backend bugs from the 2026-12-24 audit. Everything that would
 touch the real desktop, network or model is replaced by a stub.
 """
 
-import asyncio
-import concurrent.futures
 import json
 import os
 import runpy
@@ -18,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from jarvis import approval, brain, config, stop
-from jarvis.tools import browse, claude_code, clicking, desktop, eyes, reminders, uia
+from jarvis.tools import claude_code, clicking, desktop, eyes, reminders, uia
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -150,24 +148,6 @@ def test_settle_gets_the_title_from_before_the_click(monkeypatch):
     assert seen == ["Inbox"]
 
 
-# --- 8. a queued browser script is timed from when it starts ----------------------
-def test_waiting_in_the_queue_does_not_count_as_running(monkeypatch):
-    result = types.SimpleNamespace(content=[types.SimpleNamespace(text="ok")], isError=False)
-
-    def enqueue(code, timeout_ms, reply, tab=None):
-        def run():
-            time.sleep(0.5)  # another script is ahead
-            reply.started.set()
-            time.sleep(0.05)
-            reply.set_result(result)
-
-        threading.Thread(target=run, daemon=True).start()
-
-    monkeypatch.setattr(browse, "_enqueue", enqueue)
-    monkeypatch.setattr(browse, "_REPLY_MARGIN", 0.1)
-    assert browse._run_once("1", 0.1, concurrent.futures.Future()) == "ok"
-
-
 # --- 9. open_website works with any default browser -------------------------------
 def test_default_browser_window_is_used(monkeypatch):
     fronted = []
@@ -259,19 +239,6 @@ def test_a_stop_pressed_while_waiting_is_not_lost(monkeypatch):
     stop.clear()
     brain.forget("a")
     assert answers == ["Stopped."]
-
-
-def test_browse_reports_a_failed_start_at_once(monkeypatch):
-    async def broken(_ready):
-        raise OSError("can't open browse.log")
-
-    monkeypatch.setattr(browse, "_serve", broken)
-    monkeypatch.setattr(browse, "_server_task", None)
-    monkeypatch.setattr(browse, "_connect_lock", None)
-    started = time.monotonic()
-    with pytest.raises(OSError, match="browse.log"):
-        asyncio.run(browse._ensure_connected())
-    assert time.monotonic() - started < 2
 
 
 def test_another_conversation_does_not_drop_the_voice_question():

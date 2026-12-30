@@ -399,7 +399,7 @@ def match(text: str, available: set[str] | frozenset[str] | dict) -> Instant | N
         if m.group(1):  # "... and scroll": open_website starts the scrolling itself
             found = Instant("open_website", {"url": _REELS_URL, "keep_scrolling": True},
                             (f"Opened {_REELS_URL} in front. Scrolling",),
-                            # The second one is the pace without Browse (desktop.open_website).
+                            # The second one is the pace when the page can't be reached (desktop.open_website).
                             lambda r: "Opened Reels. " + ("Next one when each ends." if "when each one ends" in r
                                                           else r.split(" in front. ", 1)[1].split(" while ")[0] + "."))
         else:

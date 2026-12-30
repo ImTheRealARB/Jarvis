@@ -101,7 +101,12 @@ def draw_grid(image: Image.Image) -> Image.Image:
 
 # --- the two ways of finding it ----------------------------------------------
 def _pick(target: str, window: uia.Window) -> uia.Control | None:
-    """Ask the brain's text model which control on the list the user means."""
+    """Which control on the list the user means: the one with exactly that name, else the brain's text model says."""
+    # No need to ask when one control is called just that. The question took over
+    # a second of a click (2026-12-31, "Audio is muted" on Instagram).
+    named = [c for c in window.controls if c.name.strip().casefold() == target.strip().casefold()]
+    if len(named) == 1:
+        return named[0]
     prompt = (
         "Which on-screen control does the user mean? Reply with only its number, "
         "or 0 if none of them is it.\n"

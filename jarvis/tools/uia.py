@@ -358,6 +358,35 @@ def page_address(hwnd: int) -> str:
     return _worker.submit(_page_address, hwnd).result(timeout=10)
 
 
+def _close_bar(hwnd: int, words: str) -> bool:
+    """Runs on the UIA thread."""
+    uia = _uia
+
+    def named(kind: int, name: str, part: bool = False):
+        by_name = (_automation.CreatePropertyConditionEx(uia.UIA_NamePropertyId, name,
+                                                         uia.PropertyConditionFlags_IgnoreCase | uia.PropertyConditionFlags_MatchSubstring)
+                   if part else _automation.CreatePropertyCondition(uia.UIA_NamePropertyId, name))
+        return _automation.CreateAndCondition(_automation.CreatePropertyCondition(uia.UIA_ControlTypePropertyId, kind), by_name)
+
+    window = _automation.ElementFromHandle(ctypes.c_void_p(hwnd))
+    text = window.FindFirst(uia.TreeScope_Subtree, named(uia.UIA_TextControlTypeId, words, part=True))
+    if not text:
+        return False
+    # The cross sits beside the words, so only look inside what holds them both:
+    # never at a "Close" elsewhere in the window.
+    bar = _automation.ControlViewWalker.GetParentElement(text)
+    cross = bar.FindFirst(uia.TreeScope_Children, named(uia.UIA_ButtonControlTypeId, "Close")) if bar else None
+    if not cross:
+        return False
+    cross.GetCurrentPattern(INVOKE).QueryInterface(uia.IUIAutomationInvokePattern).Invoke()
+    return True
+
+
+def close_bar(hwnd: int, words: str) -> bool:
+    """Press the cross on the notice with these words in this window. False if there is none."""
+    return _worker.submit(_close_bar, hwnd, words).result(timeout=10)
+
+
 # Kinds that never take typing: button, link, list item, menu item, picture, tab.
 # Not "group": some web editors are only that.
 _NOT_FOR_TEXT = {50000, 50005, 50007, 50011, 50006, 50019}

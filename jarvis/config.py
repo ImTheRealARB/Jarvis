@@ -182,6 +182,10 @@ if MCP and len(MCP_TOKEN or "") < 32:
         "JARVIS_MCP is on, so JARVIS_MCP_TOKEN must be a long random password (32+ characters). "
         "Make one with: python -c \"import secrets; print(secrets.token_urlsafe(32))\""
     )
+# The folder where your browser keeps its profile. With remote debugging switched
+# on (brave://inspect/#remote-debugging) it writes there how to reach it (tools/brave.py).
+_browser_data = _optional("JARVIS_BROWSER_DATA")
+BROWSER_DATA = Path(_browser_data) if _browser_data else Path.home() / "AppData/Local/BraveSoftware/Brave-Browser/User Data"
 # GridCraft's command-line tool, used by build_spreadsheet. If this file
 # doesn't exist, the spreadsheet tool is switched off (and the startup line says so).
 GRIDCRAFT_CLI = Path(os.getenv("JARVIS_GRIDCRAFT_CLI", r"C:\Program Files\GridCraft\gridcraft-cli.exe"))

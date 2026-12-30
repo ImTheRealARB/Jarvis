@@ -76,7 +76,7 @@ def quit_jarvis() -> None:
     """Stop everything, close every program Jarvis started, then exit."""
     stop_everything()
     print("[jarvis] quitting")
-    # Helper processes (Claude Code, OpenCode Browse, gridcraft-cli) would
+    # Helper processes (Claude Code, gridcraft-cli) would
     # otherwise outlive us. Each is killed with its own children (Claude
     # Code runs through cmd.exe, so the real claude.exe is a grandchild).
     # Windows you are using are spared: GridCraft opened by

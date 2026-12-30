@@ -215,9 +215,9 @@ brain.warm_up()  # one tiny request now, so your first command isn't the slow on
 
 def _start_helpers() -> None:
     """
-    Boot the helper program OpenCode Browse. Called only once Jarvis is
-    READY, so it doesn't compete with the start; it is still up long before
-    anyone asks for a web search.
+    Connect to the owner's browser. Called only once Jarvis is READY, so it
+    doesn't compete with the start; the line is open long before anyone asks
+    for a web search.
 
     The hidden Claude Code (Gmail, Calendar, Drive) is NOT started here any
     more: it holds ~600 MB while it waits, and account questions are rare.
@@ -226,7 +226,7 @@ def _start_helpers() -> None:
     if config.ALLOW_DESKTOP:
         from jarvis.tools import browse, desktop
 
-        browse.warm_up()  # connect to OpenCode Browse (~4 s), not on the first search
+        browse.warm_up()  # the browser asks the owner to click Allow: now, not on the first search
         # The Start-menu app list for open_app: a PowerShell run of ~2.6 s
         # that used to start at import time, during the start (AUDIT M2).
         desktop.start_loading_apps()

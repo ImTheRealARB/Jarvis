@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 import time
 from zoneinfo import ZoneInfo
 
@@ -312,12 +312,3 @@ def test_info_and_web_error_handling():
         assert "not readable web text" in out
 
 
-def test_browse_templates_and_error_surfacing():
-    from jarvis.tools import browse
-
-    assert "finally" in browse._SEARCH and "page.close()" in browse._SEARCH
-    assert 'waitUntil: "domcontentloaded"' in browse._SEARCH
-
-    with patch.object(browse, "_run_once", side_effect=RuntimeError("Browse script error: boom")):
-        with pytest.raises(RuntimeError, match="boom"):
-            browse.use_browser("throw new Error('boom')")

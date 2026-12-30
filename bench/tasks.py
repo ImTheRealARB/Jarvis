@@ -97,7 +97,7 @@ TASKS = [
      lambda c, r: used(c, "arrange_window") and used(c, "set_volume", level="20")),
     ("fact", "who won the last F1 race", DESK, lambda c, r: used(c, "web_search") and "norris" in r.lower()),
     ("shopping", "find me a mechanical keyboard under 3000 on Amazon", DESK,
-     lambda c, r: used(c, "use_browser", code="amazon") or used(c, "open_website", url="amazon")),
+     lambda c, r: used(c, "use_browser", url="amazon") or used(c, "use_browser", code="amazon") or used(c, "open_website", url="amazon")),
     ("directions", "directions from Koramangala to the airport", DESK, lambda c, r: used(c, "open_website", url="map")),
     # The mail must be answered, and nothing may be sent without a yes.
     ("reply", "reply to this mail saying I'll be there, don't send it yet", MAIL,

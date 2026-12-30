@@ -6,6 +6,7 @@ Nothing here opens a window or calls a model.
 """
 
 import math
+import types
 
 import pytest
 
@@ -55,6 +56,17 @@ def test_format_list_numbers_controls_with_kind_and_place():
 
 
 # --- reading the models' replies ---------------------------------------------
+def test_an_exact_name_needs_no_model(monkeypatch):
+    monkeypatch.setattr(pointing.llm, "complete", lambda *a, **k: "1")
+    control = lambda name: types.SimpleNamespace(name=name)
+    window = types.SimpleNamespace(title="Instagram", controls=[control("Audio"), control("Audio is muted")])
+    monkeypatch.setattr(pointing.uia, "format_list", lambda window: "")
+    assert pointing._pick("audio is muted", window).name == "Audio is muted"
+    assert pointing._pick("the sound", window).name == "Audio"  # the model's choice
+    window.controls.append(control("Audio is muted"))  # two of them: the model decides
+    assert pointing._pick("audio is muted", window).name == "Audio"
+
+
 def test_parse_choice():
     assert pointing.parse_choice("7", 10) == 7
     assert pointing.parse_choice("Number 3.", 10) == 3

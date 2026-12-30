@@ -20,14 +20,13 @@ was started on.
 Only one rule runs at a time; a new one replaces it, and "stop" ends it.
 """
 
-import json
 import re
 import threading
 import time
 from urllib.parse import urlsplit
 
 from jarvis import stop
-from jarvis.tools import clicking
+from jarvis.tools import brave, browse, clicking
 from jarvis.tools.schema import tool
 
 _tab: str | None = None  # the tab used last...
@@ -39,7 +38,7 @@ NEXT_VIDEO = "if (videoEnded()) next();"
 # %(code)s is the model's rule. It is part of the script, not text handed to the
 # page to run, because many sites forbid pages to run text (CSP).
 _SCRIPT = r"""
-const seen = await page.evaluate(async (a) => {
+async (a) => {
   const here = location.hostname.replace(/^www\./, '');
   if (a.site && here !== a.site) return {left: true};
   if (document.readyState === 'loading') return {memory: a.memory};  // after a reload: next time
@@ -50,7 +49,6 @@ const seen = await page.evaluate(async (a) => {
     const memory = job.memory = a.memory || {};   // the rule's own notes; they survive a reload
     const say = (text) => { text = String(text).slice(0, 200); if (memory.__last !== text) { memory.__last = text; job.said.push(text); } };
     const done = (text) => { if (text) say(text); job.done = true; clearInterval(job.timer); };
-    const text = () => document.body?.innerText || '';
     const every = (seconds) => {
       const now = Date.now(), key = '__every' + seconds;
       if (!memory[key]) { memory[key] = now; return false; }
@@ -58,15 +56,7 @@ const seen = await page.evaluate(async (a) => {
       memory[key] = now;
       return true;
     };
-    const onScreen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
-    const label = (e) => (e.getAttribute('aria-label') || e.innerText || e.value || e.title || '').trim();
-    const find = (name) => {
-      const word = new RegExp('(^|[^a-z0-9])' + name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^a-z0-9])');
-      return [...document.querySelectorAll('button, a, input[type=button], input[type=submit], [role=button], [aria-label]')]
-        .filter(e => !e.disabled && onScreen(e) && label(e).length < 80 && word.test(label(e).toLowerCase()))
-        .sort((x, y) => label(x).length - label(y).length)[0];
-    };
-    const press = (name) => {
+""" + browse.FINDERS + r"""    const press = (name) => {
       const e = find(name);
       if (!e) return false;
       if (new RegExp(a.risky, 'i').test(label(e))) { job.error = 'risky'; done(); return false; }
@@ -116,13 +106,11 @@ const seen = await page.evaluate(async (a) => {
   // Also run it from here: a browser slows the timers of a tab you can't see to one a minute.
   await Promise.race([job.step(), new Promise(r => setTimeout(r, 1000))]);
   return {said: job.said.splice(0), done: job.done, error: job.error, memory: job.memory, site: here};
-}, %(input)s);
-return "<<<" + JSON.stringify(seen) + ">>>";
-"""
-_REMOVE = """return await page.evaluate((t) => {
+}"""
+_REMOVE = """(t) => {
   const job = window.__jarvisJob;
   if (job && job.token === t) { clearInterval(job.timer); job.done = true; }
-}, %d);"""
+}"""
 
 # An error text can carry words from the page, and those must never reach the
 # model as if Jarvis said them. Only these shapes, which hold nothing but a name
@@ -148,70 +136,58 @@ def _site(url: str) -> str:
     return (urlsplit(url).hostname or "").removeprefix("www.")
 
 
-def _answer(result: str):
-    """What the script returned. Browse writes the tab before it and what happened to the page after it."""
-    return json.loads(result.partition("<<<")[2].rpartition(">>>")[0])
+# The page has arrived (not every picture in it).
+_ARRIVED = "async () => { if (document.readyState === 'loading') await new Promise(r => document.addEventListener('DOMContentLoaded', r, {once: true})); }"
+_PAUSE = "() => document.querySelectorAll('video, audio').forEach(v => v.pause())"
 
 
 def _open(url: str) -> str:
     """
-    Show the page in a tab of Jarvis's own, in front (Browse can only look inside
-    tabs it opened). Returns the tab's name. Doesn't wait for the page to load.
+    Show the page and return its tab. The tab in front is used when it is already
+    on that site, whoever opened it: a second Instagram beside the first would
+    play over it. Next choice is the tab used last, then a new one.
     """
     global _tab, _tab_site
-    from jarvis.tools import browse, desktop
+    from jarvis.tools import desktop
 
+    front = browse.front_tab()
+    if front and _site(front["url"]) == _site(url):
+        tab, address = front["targetId"], front["url"]
+    else:
+        open_now = {t["targetId"]: t["url"] for t in brave.tabs()}
+        tab = _tab if _tab in open_now and _tab_site == _site(url) else None  # None: closed, or for another site
+        address = open_now.get(tab, "")
     old = _tab
-    if old is not None and _tab_site == _site(url):
-        try:
-            _go(old, url)
-            desktop.show_browser(url)
-            return old
-        except RuntimeError as e:  # you closed it
-            if stop.requested():
-                raise
-            print(f"[standing] the old tab is gone, opening a new one ({str(e)[:80]})")
-            old = None
-    # A fresh tab for another site: leaving Instagram inside its own tab took up
-    # to 15 s (2026-12-30), a new tab a fraction of a second.
-    tab = f"jarvis-go-{time.time_ns() // 1_000_000}"
-    browse._execute(f"await browse.tabs({{action: 'new', id: {json.dumps(tab)}, keepOpen: true}}); return 'ok';", timeout_s=8)
-    _go(tab, url)
+    if tab is None:
+        tab = brave.open_tab(url)
+    else:
+        brave.show(tab)
+        # Already there, or further down the same page (/reels/ became /reels/abc/):
+        # don't start it again.
+        if not address.startswith(url.rstrip("/")):
+            brave.go(tab, url)
     _tab, _tab_site = tab, _site(url)
     desktop.show_browser(url)
-    if old is not None:  # it stays open, but two videos must not play at once
+    if old not in (None, tab):  # it stays open, but two videos must not play at once
         threading.Thread(target=_quiet, args=(old,), daemon=True, name="standing-quiet").start()
+    if stop.requested():
+        raise RuntimeError(brave.STOPPED)
     return tab
 
 
-def _go(tab: str, url: str) -> None:
-    from jarvis.tools import browse
-
-    # Already there (only the pace changes, say): don't start the page again.
-    # 300 ms is only how long to wait here: the page goes on loading after it.
-    browse._execute(
-        f"if (page.url() === 'about:blank' && {json.dumps(tab)} === {json.dumps(_tab)}) throw new Error('closed'); "
-        f"await page.bringToFront(); if (page.url() !== {json.dumps(url)}) "
-        f"await page.goto({json.dumps(url)}, {{waitUntil: 'commit', timeout: 300}}); return 'ok';", timeout_s=8, tab=tab)
-
-
 def _quiet(tab: str) -> None:
-    from jarvis.tools import browse
-
     try:
-        browse._execute("return await page.evaluate(() => document.querySelectorAll('video, audio').forEach(v => v.pause()));",
-                        timeout_s=8, tab=tab)
-    except RuntimeError as e:
+        brave.run(tab, _PAUSE, timeout=8)
+    except (RuntimeError, OSError) as e:
         print(f"[standing] couldn't pause the page before (closed already?): {str(e)[:80]}")
 
 
 def _look(job: dict, timeout_s: float = 10) -> dict:
     """Run the rule once and hear how it goes. Puts it in the page first if it isn't there."""
-    from jarvis.tools import browse
-
     given = {"site": job["site"], "token": job["token"], "until": job["until"], "memory": job["memory"],
              "risky": _NEVER}
-    found = _answer(browse._execute(_SCRIPT % {"code": job["code"], "input": json.dumps(given)}, timeout_s=timeout_s, tab=job["tab"]))
+    # own_timers=False: the rule's timer must go on after this script has ended.
+    found = brave.run(job["tab"], _SCRIPT.replace("%(code)s", job["code"]), given, timeout=timeout_s, own_timers=False)
     job["memory"] = found.get("memory") or job["memory"]
     job["site"] = job["site"] or found.get("site")  # where the page ended up: twitter.com becomes x.com
     return found
@@ -267,9 +243,12 @@ def _react(job: dict, found: dict) -> bool:
 
 
 def _loaded(tab: str) -> None:
-    from jarvis.tools import browse
-
-    browse._execute("await page.waitForLoadState('domcontentloaded'); return 'ok';", timeout_s=20, tab=tab)
+    for _ in range(4):  # some addresses send you on: twitter.com to x.com
+        try:
+            return brave.run(tab, _ARRIVED, timeout=20)
+        except brave.Moved:
+            continue
+    raise RuntimeError("the page keeps sending itself to other addresses")
 
 
 def _keep_up(job: dict, at_once: bool = False) -> None:
@@ -282,7 +261,7 @@ def _keep_up(job: dict, at_once: bool = False) -> None:
             if not _react(job, _look(job)):
                 return
             failed = 0
-        except (RuntimeError, ValueError) as e:  # ValueError: an answer that isn't JSON
+        except (RuntimeError, OSError) as e:  # OSError: the connection broke
             if _job is not job:
                 return
             failed += 1
@@ -327,12 +306,12 @@ def start(url: str, code: str, what: str, minutes: float = 30, sure: bool = Fals
     try:
         _loaded(tab)
         found = _look(job, timeout_s=20)
-    except (RuntimeError, ValueError) as e:
+    except (RuntimeError, OSError) as e:
         _finish(job)
         print(f"[standing] didn't start: {str(e)[:300]}")
-        # The code can't be read at all. The page never saw it, so these are no words of the page.
-        if (typo := re.search(r"^SyntaxError: .{1,120}$", str(e), re.M)) and "execute.js" in str(e):
-            return f"Error: {typo.group()}. Nothing is running: correct the code and call it again."
+        # The code can't be read at all. The browser says so without running it, so these are no words of the page.
+        if isinstance(e, brave.ScriptError) and (typo := brave.typo(tab, _SCRIPT.replace("%(code)s", code))):
+            return f"Error: {typo[:140]}. Nothing is running: correct the code and call it again."
         return ("Error: the rule didn't start (a mistake in the code, or the page didn't answer). "
                 "Check the code; if it looks right, tell the user.")
     if found.get("error"):
@@ -367,16 +346,9 @@ def end() -> bool:
 
 
 def _remove(tab: str, token: int) -> None:
-    from jarvis.tools import browse
-
-    # Pressing Stop cancels every Browse script, this one too, until its flag
-    # is cleared about half a second later.
-    deadline = time.monotonic() + 3
-    while stop.requested() and time.monotonic() < deadline:
-        time.sleep(0.02)
     try:
-        browse._execute(_REMOVE % token, timeout_s=8, tab=tab)
-    except RuntimeError as e:
+        brave.run(tab, _REMOVE, token, timeout=8, own_timers=False, always=True)  # always: Stop is what brought us here
+    except (RuntimeError, OSError) as e:
         print(f"[standing] couldn't reach the page to stop it (closed already?): {str(e)[:160]}")
 
 
