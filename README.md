@@ -59,7 +59,7 @@ Wait for `[voice] ready`, then:
 
 - **Talk:** hold **Right Alt**, ask "what's the weather?", and let go. Double-tap it to talk hands-free until you tap again.
 - **Type:** tap **Right Ctrl**. Apps, routines, earlier requests and sums show up as you type: pick one with the arrow keys and press Enter, or just type your request.
-- **Dictate:** hold **Right Ctrl** and talk. The words are typed where your cursor is.
+- **Dictate:** hold **Right Ctrl** and talk. The words are typed where your cursor is. On a web page with no text box selected, Jarvis answers them instead.
 - **Stop:** tap Right Alt, or press Esc twice, while Jarvis is busy.
 - **Repeat yourself:** Jarvis learns harmless requests you make often (open a page or app, volume, music) and then runs them without asking the model. Press Stop on one, or say "no" right after, and it is switched off. Ask "what have you learned?", or run `python -m jarvis.learn` for the list.
 
@@ -73,6 +73,10 @@ Wait for `[voice] ready`, then:
 | "18% of 4500", "100 usd in inr", "what's the time in Tokyo?" | Answered on your laptop, without the model (exchange rates are downloaded). |
 | "Left half", "put Brave and VS Code side by side", "show desktop" (with app control on) | Moves the windows. |
 | "Make a routine called work mode that opens VS Code and sets the volume to 20" | From then on "work mode" does both. You can also build routines in the Jarvis window. |
+| "Open the last PDF I downloaded", "close all my YouTube tabs", "open Bluetooth settings" (with app control on) | Does it in one step. |
+| "Summarise this", "fix the grammar in what I copied" (with app control on) | Reads the page, document or clipboard in front of you, then answers. |
+| "Skip the ads", "refresh this every minute and tell me when it's in stock", "next slide every 20 seconds" (with app control on) | Writes a small rule that keeps running in the web page until it is done or you say stop. It never presses buttons like Send, Buy, Delete, Like or Follow. |
+| "Open Instagram Reels and scroll" (with app control on) | Moves to the next reel when each one ends. |
 | "What's on my screen?", "where's the save button?" | Describes the screen, or flies a ring to the button. |
 | "How do I insert a table?" | Guide mode: the cursor points at each step with one short line, and waits for your own click before the next. |
 | "Highlight the plus and equals buttons" | Draws blue outlines, arrows or numbered steps that fade when you click. |
@@ -144,6 +148,7 @@ pip install --no-deps kokoro-onnx==0.6.1
 
 - Windows only: app control, volume, the HUD and single-instance locking use Win32 APIs.
 - The prompts assume Brave is your browser. If it is not, edit the system prompt in `jarvis/brain.py` and `_BROWSER_PROGRAM` in `jarvis/tools/desktop.py`. Your name comes from `JARVIS_OWNER_NAME`.
+- Rules that keep running ("tell me when...") work on web pages only, one at a time, for up to 30 minutes unless you ask for longer. They run in a tab Jarvis opens, so a page you opened yourself is opened a second time.
 - Jarvis forgets the conversation on restart (Obsidian memory persists). Your requests and its replies stay readable in the History page until you clear it, unless you set `JARVIS_HISTORY=false`.
 - With the MCP server on, any program holding the token can read your screen without asking (only actions are asked about).
 - Screenshots ("what's on my screen?") and memory notes are sent to your model provider. Pointing sends the names of the front window's buttons and tabs, and a screenshot only when those don't match. Password manager apps are blacked out and their contents are never listed, but a password manager inside the browser, or a secret shown in an ordinary window, is not hidden.
