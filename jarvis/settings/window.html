@@ -973,10 +973,9 @@ function entryNode(e) {
     open_.has(e.id) ? open_.delete(e.id) : open_.add(e.id);
     said.setAttribute("aria-expanded", open_.has(e.id));
   };
-  const took = e.ms > 0 ? `, ${(e.ms / 1000).toFixed(e.ms < 950 ? 2 : 1)} s` : "";
   return el("div", { className: "entry" }, said, el("div", { className: "meta" },
     el("span", { className: "soft" }, timeOf(new Date(e.at))),
-    el("span", { className: "soft" }, (HOW[e.path] ?? "") + took),
+    el("span", { className: "soft" }, HOW[e.path] ?? ""),
     el("div", { className: "acts" },
       tool("\uE72C", "Ask again", () => send(e.text)),
       tool("\uE8C8", "Copy", () => attempt(() => copy(e.error || e.reply || e.text))),

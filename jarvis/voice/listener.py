@@ -133,7 +133,10 @@ def is_whisper_junk(text: str) -> bool:
 # expecting it turned a similar name, "Niket", into yours.
 _INITIAL_PROMPT = (
     f"Jarvis, {config.CITY}, Nifty, Sensex, GridCraft, Brave, Instagram Reels, YouTube Shorts, Spotify, "
-    "WhatsApp, LinkedIn, Lichess, Excalidraw, Gmail, Google Docs, GitHub, Claude, ChatGPT, Figma, Substack."
+    "WhatsApp, LinkedIn, Lichess, Excalidraw, Gmail, Google Docs, GitHub, Claude, ChatGPT, Figma, Substack"
+    # Your own names and places (Settings > Hearing) go last: if the list is
+    # ever too long, Whisper drops words from the front, so yours are kept.
+    + (f", {config.NAMES.strip(' ,.')}" if config.NAMES else "") + "."
 )
 
 # Global mic pause toggle (controlled from the system tray menu).

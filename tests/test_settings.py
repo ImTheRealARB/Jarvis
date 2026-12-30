@@ -128,3 +128,28 @@ def test_running_status_follows_the_windows_objects(monkeypatch):
     finally:
         running._k32.CloseHandle(running.wintypes.HANDLE(handle))
     assert running.status() == "off"  # Windows forgets it when Jarvis ends
+
+
+def test_your_names_join_the_words_whisper_expects():
+    """A fresh Python for each: the list is put together when the listener is imported."""
+    import os
+    import subprocess
+    import sys
+
+    def prompt(names):
+        env = {**os.environ, "OPENCODE_GO_API_KEY": "test", "JARVIS_OWNER_NAME": "Test", "JARVIS_ENV_FILE": "", "JARVIS_NAMES": names}
+        code = "from jarvis.voice.listener import _INITIAL_PROMPT as p; print('PROMPT', p)"
+        done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        return next(line for line in done.stdout.splitlines() if line.startswith("PROMPT"))
+
+    assert prompt("").endswith("Figma, Substack.")  # nothing set: exactly as before
+    assert prompt("Meera, Hebbal, ").endswith("Substack, Meera, Hebbal.")  # last, and no stray comma
+
+
+def test_a_list_of_names_too_long_for_whisper_is_refused():
+    from jarvis.settings import schema
+
+    names = schema.BY_ENV["JARVIS_NAMES"]
+    assert schema.validate(names, "Meera, Hebbal") is None
+    assert "at most 400" in schema.validate(names, "x" * 401)

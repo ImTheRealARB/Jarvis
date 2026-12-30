@@ -87,13 +87,13 @@ SHADOW_SIDE, SHADOW_BOTTOM = 34.0, 40.0  # how far the shadow reaches past the n
 # --- text ------------------------------------------------------------------------
 # name: (size in logical pixels, weight). Three steps of hierarchy: title,
 # body (what you read) and small (the quiet rest).
-_TYPE = {"title": (14, 600), "body": (15, 400), "small": (12.5, 400), "timer": (12.5, 400),
+_TYPE = {"title": (14, 600), "body": (15, 400), "small": (12.5, 400),
          "button": (13, 600), "key": (12, 400), "field": (18, 400), "live": (12.5, 600),
          "hero": (40, 350), "big": (24, 500), "delta": (15, 600)}
 # Large letters look too far apart at their normal spacing, so they are pulled
 # together a little (a fraction of the size). Small ones are left alone.
 _TIGHTER = {"hero": -0.028, "big": -0.014, "field": -0.004}
-_TABULAR = ("timer", "live")  # "tabular figures": every digit takes the same room, so a ticking clock stays still
+_TABULAR = ("live",)  # "tabular figures": every digit takes the same room, so a ticking clock stays still
 
 
 @functools.lru_cache(maxsize=None)
@@ -219,7 +219,7 @@ class Snapshot:
     reply: str = ""
     reply_until: float = 0.0
     thinking_started: float | None = None
-    steps: tuple[tuple[str, float], ...] = ()  # finished steps: (what, seconds)
+    steps: tuple[str, ...] = ()  # what is finished already
     notice: Notice | None = None
     notice_until: float = 0.0
     asking: bool = False                       # a yes/no question of Jarvis's is waiting for you
@@ -251,8 +251,8 @@ class Card:
     """
     kind: str = "status"
     title: str = ""
-    timer: str = ""
-    steps: tuple[tuple[str, float], ...] = ()
+    timer: str = ""                   # live: how many more timers run ("+2")
+    steps: tuple[str, ...] = ()       # what is finished already
     lines: tuple[str, ...] = ()
     voice: str = "jarvis"             # whose words `lines` are: "jarvis", "you" or "muted"
     foot: str = ""                    # one quiet line under everything
@@ -270,7 +270,7 @@ class Card:
     part: float = 0.0                 # live: how much of the time is left, 0..1
 
     def key(self) -> tuple:
-        """Everything but the ticking timer and the caret."""
+        """Everything but the running timers and the caret."""
         return (self.kind, self.title, self.steps, self.lines, self.voice, self.foot, self.stop, self.copy, self.copied,
                 self.buttons, self.text, self.selected, self.keys, self.results, self.pick, self.glance)
 
@@ -299,7 +299,7 @@ def layout_card(snap: Snapshot, now: float) -> Card | None:
     The notch's content for this moment, or None for none (the sliver).
       listening  your own words, live. Before you speak: the word "Listening",
                  or Jarvis's last reply, still readable, during the follow-up.
-      thinking   what Jarvis is doing now, with a clock, and the steps it has done
+      thinking   what Jarvis is doing now, and the steps it has done
       speaking   the sentence being spoken
       replying   the answer, from its beginning
       stopped    that it stopped, and why
@@ -325,17 +325,15 @@ def layout_card(snap: Snapshot, now: float) -> Card | None:
             return Card(lines=reply, foot="Listening for more", stop=True, buttons=ask)
         return Card(title=snap.status or "Listening", stop=True)
     if st == "thinking":
-        # Whole seconds, from the first one on. Tenths made it a stopwatch that
-        # asks to be watched, and redrew the words ten times a second.
-        waited = int(now - snap.thinking_started) if snap.thinking_started is not None else 0
-        timer = f"{waited}s" if waited else ""
+        # No seconds here, nor beside the steps (the owner's choice, 2026-12-31):
+        # they are in the log ([timing] lines), and the orb shows it is busy.
         title = cut_short(snap.status or "Thinking", "title", TEXT_MAX - 60)
-        done = tuple((cut_short(what, "small", TEXT_MAX - 60), secs) for what, secs in snap.steps[-MAX_STEPS:])
+        done = tuple(cut_short(what, "small", TEXT_MAX - 60) for what in snap.steps[-MAX_STEPS:])
         if reply:
-            return Card(title=title, timer=timer, steps=done, lines=reply, stop=True)
+            return Card(title=title, steps=done, lines=reply, stop=True)
         # What you asked stands under the title until there are steps to show instead.
         you = wrap(caption, "body", TEXT_MAX)[:2] if caption and not done else ()
-        return Card(title=title, timer=timer, steps=done, lines=you, voice="muted", stop=True)
+        return Card(title=title, steps=done, lines=you, voice="muted", stop=True)
     if glance is not None and st in ("speaking", "replying"):
         return Card(glance=glance, lines=shown, stop=True, buttons=ask)
     if st == "speaking":
@@ -454,8 +452,8 @@ def shape_for(card: Card | None, at_least: float = 0.0) -> Shape:
         need = 2 * HERO_X + max(hero_width(card.glance), lines, buttons)
         w = max(next((w for w in WIDTHS[1:] if w >= need), WIDTHS[-1]), at_least)
         return Shape(LEAD_X - w / 2, -w / 2, w / 2, _card_height(card))
-    title = width_of(card.title, "title") + (width_of(card.timer, "timer") + 10 if card.timer else 0)
-    steps = [width_of(what, "small") + 58 for what, _ in card.steps]
+    title = width_of(card.title, "title")
+    steps = [width_of(what, "small") + 16 for what in card.steps]  # 16: the tick before it
     lines = [width_of(line, "body") for line in card.lines]
     buttons = sum(_button_width(b) + 6 for b in card.buttons)
     widest = max([title, buttons, width_of(card.foot, "small"), *steps, *lines])
@@ -1118,16 +1116,11 @@ class Renderer:
         y = top + ((ROW - content_height(card)) / 2 if alone else PAD_Y)
         if card.title:
             self._text(card.title, "title", x, y + TITLE_H / 2, _COLOURS["jarvis"], alpha, room)
-            if card.timer:
-                tx = x + width_of(card.title, "title") + 10
-                self._text(card.timer, "timer", tx, y + TITLE_H / 2 + 0.5, _COLOURS["muted"], alpha, room)
             y += TITLE_H + (2 if card.steps or card.lines else 0)
-        for what, seconds in card.steps:
+        for what in card.steps:
             mid = y + STEP_H / 2
             self._icon("done", x + 5, mid, _COLOURS["muted"], alpha * 0.9, scale=0.66)
             self._text(what, "small", x + 16, mid, _COLOURS["muted"], alpha, room)
-            took = f"{seconds:.1f}s"
-            self._text(took, "timer", x + 16 + width_of(what, "small") + 8, mid, _COLOURS["muted"], alpha * 0.55, room)
             y += STEP_H
         if card.lines:
             self._lines(card, look, x, y, room, alpha)

@@ -57,11 +57,10 @@ _glitches = GlitchLog("hud")
 _state_lock = threading.Lock()
 state = "idle"  # idle | listening | thinking | speaking | replying | stopped | error
 _status_text = ""  # what Jarvis is doing, e.g. "Opening excalidraw.com"
-_status_since = 0.0  # when it started doing that
 _caption_text = ""  # your live words while listening / the request while thinking / the spoken sentence
 _reply_text = ""  # Jarvis's text reply (text mode), kept on screen until read
 _reply_until = 0.0  # monotonic time until which an idle overlay keeps showing the reply
-_steps: list[tuple[str, float]] = []  # what this request has finished doing: (what, seconds)
+_steps: list[str] = []  # what this request has finished doing
 _notice: Notice | None = None  # an error or a message, shown until read
 _notice_until = 0.0
 _retry_text = ""  # the request the "Try again" button sends once more
@@ -161,15 +160,14 @@ def set_status(label: str) -> None:
     Say what Jarvis is doing ("Opening excalidraw.com"). What it was doing
     before then counts as finished and joins the list of steps.
     """
-    global _status_text, _status_since
+    global _status_text
     label = (label or "").strip()
-    now = time.monotonic()
     with _state_lock:
         if label == _status_text:
             return
         if _status_text and _thinking_started is not None and not _status_text.lower().startswith(_NOT_STEPS):
-            _steps.append((_status_text, now - _status_since))
-        _status_text, _status_since = label, now
+            _steps.append(_status_text)
+        _status_text = label
 
 
 def set_caption(text: str) -> None:

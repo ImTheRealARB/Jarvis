@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="docs/screenshots/jarvis-listening.png" alt="A black notch in the top edge of the screen: an orb of small lights that ripples with your voice, and the words you are saying" width="640"><br>
-  <img src="docs/screenshots/jarvis-thinking.png" alt="The notch while Jarvis works: the step it is on, the seconds so far and your request" width="640"><br>
+  <img src="docs/screenshots/jarvis-thinking.png" alt="The notch while Jarvis works: the step it is on and your request" width="640"><br>
   <img src="docs/screenshots/jarvis-reply.png" alt="A weather card: the temperature large, the forecast, and a ring round the Copy button that shows how long it stays" width="640"><br>
   <img src="docs/screenshots/jarvis-type.png" alt="The command bar: typing sp offers Spotify, a routine and an earlier request" width="640">
 </p>
@@ -111,6 +111,7 @@ Settings live in `.env`; only the key and your name are required. To change them
 | `JARVIS_VOICE_REPLIES` | `false` | Speak replies out loud instead of showing text |
 | `JARVIS_TTS_VOICE` | `bm_george` | Kokoro voice (`bm_daniel`, `bf_emma`, ...) |
 | `JARVIS_WHISPER_DEVICE`, `JARVIS_TTS_DEVICE` | `cuda` | `cpu` without an NVIDIA GPU |
+| `JARVIS_NAMES` | empty | Names and places you say often, with commas between, so speech recognition spells them right |
 | `JARVIS_MIC_DEVICE` | system default | Part of a microphone's name |
 | `JARVIS_CITY`, `JARVIS_TIMEZONE` | `Bengaluru`, `Asia/Kolkata` | Location for weather, news and time |
 | `JARVIS_DECIDER` | `true` | In the follow-up window, ignore speech meant for someone else (a quick model check that runs while the answer starts) |

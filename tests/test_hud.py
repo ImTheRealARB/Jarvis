@@ -46,11 +46,11 @@ def test_listening_shows_your_words_and_nothing_else():
     assert _card("listening", status="Hands-free. Tap Right Alt to send", caption="open").foot.startswith("Hands-free")
 
 
-def test_thinking_lists_finished_steps_with_their_times():
+def test_thinking_lists_finished_steps_and_no_seconds():
     card = _card("thinking", status="Reading weather.com", caption="weather?", thinking_started=NOW - 2.4,
-                 steps=(("Searching the web", 0.9),))
-    assert (card.title, card.timer) == ("Reading weather.com", "2s")
-    assert card.steps == (("Searching the web", 0.9),) and card.lines == () and card.stop
+                 steps=("Searching the web",))
+    assert (card.title, card.timer) == ("Reading weather.com", "")
+    assert card.steps == ("Searching the web",) and card.lines == () and card.stop
     # Until there is a step to show, your question stands there instead, muted.
     first = _card("thinking", status="Thinking", caption="weather?", thinking_started=NOW)
     assert first.lines == ("weather?",) and first.voice == "muted"
@@ -136,7 +136,7 @@ def test_every_state_draws_at_every_screen_scale(k):
     cards = {
         "idle": None,
         "listening": _card("listening", caption="open spotify"),
-        "thinking": _card("thinking", status="Searching", thinking_started=NOW, steps=(("Opened Brave", 0.5),)),
+        "thinking": _card("thinking", status="Searching", thinking_started=NOW, steps=("Opened Brave",)),
         "replying": _card("replying", reply=LONG),
         "stopped": _card("stopped", caption="Stopped: you took over"),
     }
@@ -257,7 +257,7 @@ def test_the_notch_runs_smoothly_into_the_edge_of_the_screen(k):
 
 
 def test_the_timer_digits_all_take_the_same_room():
-    assert hud.width_of("1.1s", "timer") == hud.width_of("8.8s", "timer")
+    assert hud.width_of("1:11", "live") == hud.width_of("8:88", "live")
 
 
 # --- the messages from other threads -------------------------------------------------------------
@@ -270,7 +270,7 @@ def test_statuses_become_finished_steps(monkeypatch):
         indicator.set_status(label)
         clock[0] += seconds
     snap = indicator._snapshot()
-    assert snap.steps == (("Searching the web", 2.0),)  # not "Thinking", not the last request's words
+    assert snap.steps == ("Searching the web",)  # not "Thinking", not the last request's words
     assert snap.thinking_started == 100.0
     indicator.set_state("idle")
     indicator.set_state("thinking")
