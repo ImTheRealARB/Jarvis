@@ -8,7 +8,7 @@
   window and answers calls made through window.pywebview.api.
 
   Pages: Home, History, Routines, Shortcuts (their data comes from
-  settings/pages.py) and the settings. Every setting comes from
+  settings/pages.py) and one for each section of the settings. Every setting comes from
   jarvis/settings/schema.py, so a new one appears here without touching this
   file. schema.py also says when a setting shows:
     needs     only while another on/off setting is on
@@ -19,33 +19,38 @@
   textContent or append(), never innerHTML, so it can't become code.
 -->
 <style>
-  /* The look: a first-party system app. A sidebar, and on the right pages built
-     from rows on rounded cards, parted by hairlines. Light or dark as Windows
-     is. The accent appears only where something is ON, FOCUSED, SELECTED or is
-     the main action; red only where something is WRONG or destroys data.
+  /* The look: a Mac-like system app. A see-through sidebar, and on the right one
+     page at a time, built from rows on quiet cards. Light or dark as Windows is.
+     The accent appears only where something is ON, FOCUSED or is the main
+     action; red only where something is WRONG or destroys data. The other
+     colours belong to the sidebar's tiles, so a page is found by its colour.
 
      light-dark(a, b) is CSS for "a in light mode, b in dark mode"; it works
-     because color-scheme below allows both. The ink and accent colours repeat
-     jarvis/voice/style.py: change one, change the other. The page colour also
-     repeats in __main__.py (title bar). */
+     because color-scheme below allows both. The accent and the mark's colours
+     repeat jarvis/voice/style.py: change one, change the other.
+
+     The window has no title bar (settings/frame.py). "app-region: drag" marks
+     what you can drag the window by; everything you can click inside such a
+     part needs "no-drag". */
   :root {
     color-scheme: light dark;
-    --paper: light-dark(#f5f5f7, #161617);
-    --side-bg: light-dark(#ececee, #1d1d1f);
-    --card: light-dark(#ffffff, #222224);
-    --field: light-dark(#ededf0, #343437);
-    --field-hover: light-dark(#e3e3e7, #3e3e42);
-    --press: light-dark(#d9d9de, #48484d);
-    --line: light-dark(#e4e4e8, #333336);
+    --paper: light-dark(#f7f7f9, #1a1a1d);
+    --side-bg: light-dark(#ebebef, #232327);              /* the sidebar where Windows can't make it see-through... */
+    --side-tint: light-dark(#f3f3f680, #1f1f2466);        /* ...and what lies over the see-through one */
+    --card: light-dark(#ffffff, #242428);
+    --menu: light-dark(#fdfdfe, #2c2c31);                 /* menus, sheets and other things that float */
+    --field: light-dark(#0000000d, #ffffff14);
+    --field-hover: light-dark(#00000017, #ffffff21);
+    --press: light-dark(#00000024, #ffffff2e);
+    --line: light-dark(#00000012, #ffffff12);
+    --edge: light-dark(#0000000f, #ffffff0f);             /* round a card */
     --text: light-dark(#1d1d1f, #f5f5f7);
-    --soft: light-dark(#66666c, #a1a1a7);
+    --soft: light-dark(#68686f, #9d9da6);
     --on: light-dark(#3b62d6, #70a0ff);
-    --on-text: light-dark(#ffffff, #121213);    /* what is written on top of --on */
-    --on-soft: light-dark(#3b62d61f, #70a0ff2e);
+    --on-text: light-dark(#ffffff, #121213);              /* what is written on top of --on */
     --bad: light-dark(#c4251b, #ff6961);
-    --ink: #121213;                             /* the mark's tile */
-    --side: 216px;
-    --control: 280px;      /* every control column is this wide, so edges line up */
+    --side: 232px;
+    --bar: 32px;                                          /* the window's own buttons */
     /* A critically damped spring (no overshoot), sampled into points CSS can
        play: quick off the mark, a long soft landing. Used with .4s. */
     --spring: linear(0, .075 5%, .228 10%, .391 15%, .537 20%, .657 25%, .751 30%, .822 35%, .874 40%, .912 45%,
@@ -55,309 +60,360 @@
     --small: "Segoe UI Variable Small", "Segoe UI", system-ui, sans-serif;
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--paper); color: var(--text);
+  html, body { margin: 0; height: 100%; color: var(--text);
     font: 14px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-optical-sizing: auto; }
   body { display: grid; grid-template-columns: var(--side) minmax(0, 1fr); grid-template-rows: 100%; overflow: hidden; }
   button, input, select { font: inherit; color: inherit; }
-  button { cursor: pointer; border: 0; background: none; padding: 0; }
-  button:disabled { cursor: default; }
+  button { cursor: default; border: 0; background: none; padding: 0; }
   h1, h2, p { margin: 0; }
   :focus-visible { outline: 2px solid var(--on); outline-offset: 2px; }
   [hidden] { display: none !important; }
-  .icon { font: 400 15px/1 var(--icons); flex: none; }
+  .icon { font: 400 14px/1 var(--icons); flex: none; }
+
+  /* --- the window's frame --- */
+  nav, .head, .hero, #strip { app-region: drag; -webkit-app-region: drag; user-select: none; }
+  nav :is(button, input), #menu, .head :is(button, input), .hero button, #window, #grab { app-region: no-drag; -webkit-app-region: no-drag; }
+  #strip { position: fixed; z-index: 4; top: 0; left: var(--side); right: 132px; height: 26px; }
+  #grab { position: fixed; z-index: 9; top: 0; left: 0; right: 132px; height: 4px; cursor: ns-resize; }   /* the window's upper edge */
+  #window { position: fixed; z-index: 8; top: 0; right: 0; display: flex; }
+  #window button { width: 44px; height: var(--bar); font: 400 10px/1 var(--icons); color: var(--soft); transition: background-color .12s, color .12s; }
+  #window button:hover { background: var(--field); color: var(--text); }
+  #window button:active { background: var(--press); }
+  #window #w-close:hover { background: #e0392d; color: #fff; }
+  #window #w-close:active { background: #b92c22; }
 
   /* --- the sidebar --- */
-  nav { padding: 12px 10px; display: flex; flex-direction: column; gap: 10px; min-height: 0; background: var(--side-bg);
-    border-right: 1px solid var(--line); user-select: none; }
+  nav { padding: 14px 10px 10px; display: flex; flex-direction: column; gap: 12px; min-height: 0; background: var(--side-bg);
+    box-shadow: inset -1px 0 var(--line); }
+  .glass nav { background: var(--side-tint); }
   .search { position: relative; display: flex; align-items: center; }
-  .search .icon { position: absolute; left: 10px; font-size: 13px; color: var(--soft); pointer-events: none; }
-  .search .field { width: 100%; padding-left: 30px; }
-  nav .search .field { background-color: var(--card); }
-  nav .search .field:hover { background-color: var(--card); }
-  #menu { overflow-y: auto; min-height: 0; padding: 2px; }
-  #menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 31px; padding: 4px 8px; text-align: left;
-    border-radius: 8px; line-height: 1.2; transition: background-color .15s; }
-  #menu button .icon { width: 18px; color: var(--soft); text-align: center; }
-  #menu button.gap { margin-top: 12px; }        /* a new group of sections starts */
-  #menu button:hover { background: var(--field); }
-  #menu button:active { background: var(--press); }
-  #menu button.here { background: var(--on-soft); font-weight: 600; }
-  #menu button.here .icon { color: var(--on); }
+  .search .icon { position: absolute; left: 9px; font-size: 12px; color: var(--soft); pointer-events: none; }
+  .search .field { width: 100%; padding-left: 29px; height: 30px; }
+  .search .field::-webkit-search-cancel-button { appearance: none; }
+  #menu { overflow-y: auto; min-height: 0; margin: 0 -10px; padding: 0 10px 8px; }
+  #menu button { display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding: 0 8px; text-align: left; border-radius: 8px;
+    font-size: 13.5px; white-space: nowrap; }
+  #menu button.gap { margin-top: 14px; }        /* a new group starts */
+  #menu button:hover { background: light-dark(#0000000a, #ffffff0d); }
+  #menu button:active, #menu button.here { background: light-dark(#00000014, #ffffff1c); }
+  #menu button.here { font-weight: 600; }
   #menu button i { margin-left: auto; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--on); }  /* unsaved here */
-  #menu hr { border: 0; height: 1px; background: var(--line); margin: 12px 8px; }
+  .tile { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; font: 400 13px/1 var(--icons); color: #fff;
+    background: linear-gradient(var(--a, #9a9aa2), var(--b, #6c6c74)); box-shadow: inset 0 .5px #ffffff40; text-shadow: 0 .5px 1px #0003; }
+  /* Jarvis itself: the way Home. */
+  #menu button.me { height: 54px; gap: 11px; border-radius: 10px; margin-bottom: 12px; }
+  .me svg { width: 38px; height: 38px; flex: none; }
+  .me b { display: block; font: 600 14px/1.25 var(--display); }
+  .me span { display: block; font-size: 12px; font-weight: 400; color: var(--soft); }
 
   /* --- pages: stacked on top of each other, so each keeps its own scroll --- */
-  main { position: relative; overflow: clip; min-height: 0; }
-  .view { position: absolute; inset: 0; overflow: hidden auto; padding: 0 32px 110px; opacity: 0; visibility: hidden;
-    transition: opacity .18s ease-out, visibility .18s; }
+  main { position: relative; overflow: clip; min-height: 0; background: var(--paper); }
+  .view { position: absolute; inset: 0; overflow: hidden auto; padding: 0 36px 110px; opacity: 0; visibility: hidden;
+    transition: opacity .16s ease-out, visibility .16s; scrollbar-gutter: stable both-edges; }
   .view.on { opacity: 1; visibility: visible; }
-  .page { max-width: 700px; margin: 0 auto; }
-  .title { font: 700 30px/1.15 var(--display); letter-spacing: -.022em; }
-  h2 { font: 600 15px/1.3 var(--display); letter-spacing: -.005em; }
+  .page { max-width: 680px; margin: 0 auto; }
+  .title { font: 700 26px/1.2 var(--display); letter-spacing: -.02em; }
+  h2 { font: 600 13px/1.3 "Segoe UI Variable Text", "Segoe UI", sans-serif; }
 
-  /* A page's header stays put. What scrolls under it is blurred; the blur only
-     shows once something is actually under it. */
-  .head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-    margin: 0 -8px; padding: 22px 8px 14px; }
-  .head h1 { margin-right: auto; }
-  .head::before { content: ""; position: absolute; inset: 0 -40px; z-index: -1; opacity: 0; transition: opacity .2s;
-    background: color-mix(in srgb, var(--paper) 78%, transparent); backdrop-filter: blur(20px) saturate(1.6);
-    border-bottom: 1px solid var(--line); }
+  /* A page's header stays put, just under the window's buttons. What scrolls
+     under it is blurred; the blur only shows once something is under it. */
+  .head { position: sticky; top: -10px; z-index: 3; display: flex; align-items: center; gap: 8px; min-height: 92px;
+    padding: 44px 4px 14px; }
+  .head h1 { margin-right: auto; white-space: nowrap; }
+  .head::before { content: ""; position: absolute; inset: 0 -60px; z-index: -1; opacity: 0; transition: opacity .2s;
+    background: color-mix(in srgb, var(--paper) 80%, transparent); backdrop-filter: blur(24px) saturate(1.6); box-shadow: 0 1px var(--line); }
   .scrolled .head::before { opacity: 1; }
 
   .block { margin-top: 26px; }
-  .block > .top { display: flex; align-items: baseline; justify-content: space-between; margin: 0 4px 10px; min-height: 22px; }
-  .card { background: var(--card); border-radius: 12px; box-shadow: 0 0 0 1px var(--line); }
-  .item { position: relative; display: flex; align-items: center; gap: 14px; padding: 11px 16px; min-height: 56px; }
-  .item + .item::before, .row + .row::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: 1px; background: var(--line); }
-  .item:first-child { border-radius: 12px 12px 0 0; }
-  .item:last-child { border-radius: 0 0 12px 12px; }
-  .item:only-child { border-radius: 12px; }
+  .head + div > .block:first-child { margin-top: 0; }
+  .block > .top { display: flex; align-items: baseline; justify-content: space-between; margin: 0 4px 8px; min-height: 20px; }
+  .card, .rows { background: var(--card); border-radius: 12px; box-shadow: 0 0 0 1px var(--edge), 0 1px 2px light-dark(#0000000a, #0000); }
+  .item { position: relative; display: flex; align-items: center; gap: 14px; padding: 10px 14px 10px 16px; min-height: 54px; }
+  .item + .item::before, .row + .row::before, .entry + .entry::before { content: ""; position: absolute; top: 0; left: 16px; right: 16px; height: 1px; background: var(--line); }
+  .item:first-child, .entry:first-child { border-radius: 12px 12px 0 0; }
+  .item:last-child, .entry:last-child { border-radius: 0 0 12px 12px; }
+  .item:only-child, .entry:only-child { border-radius: 12px; }
   .grow { flex: 1; min-width: 0; }
   .grow > * { display: block; }
   .name { font-weight: 600; overflow-wrap: anywhere; }
-  .soft { color: var(--soft); font-size: 12.5px; letter-spacing: .004em; overflow-wrap: anywhere; }
+  .soft { color: var(--soft); font-size: 12.5px; overflow-wrap: anywhere; }
   .one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .num { font-variant-numeric: tabular-nums; }
   .problem { color: var(--bad); font-size: 13px; margin: 10px 4px 0; overflow-wrap: anywhere; }
 
   /* An empty or broken page: what is going on, and what to do about it. */
-  .blank { text-align: center; padding: 72px 24px; color: var(--soft); }
-  .blank .icon { display: block; font-size: 36px; margin-bottom: 16px; }
-  .blank h2 { font: 600 19px/1.3 var(--display); letter-spacing: -.01em; color: var(--text); margin-bottom: 6px; }
-  .blank p { max-width: 380px; margin: 0 auto; overflow-wrap: anywhere; }
-  .blank .btn { margin-top: 18px; }
-  .blank.lead { padding-block: 28px 22px; }
+  .blank { text-align: center; padding: 96px 24px; color: var(--soft); }
+  .blank .icon { display: block; font-size: 38px; margin-bottom: 18px; opacity: .7; }
+  .blank h2 { font: 600 18px/1.3 var(--display); letter-spacing: -.01em; color: var(--text); margin-bottom: 6px; }
+  .blank p { max-width: 360px; margin: 0 auto; overflow-wrap: anywhere; }
+  .blank .btn { margin-top: 20px; }
+  .blank.lead { padding-block: 36px 30px; }
 
   /* --- Home --- */
-  #greet { padding: 30px 4px 18px; overflow-wrap: anywhere; }
-  .status { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; padding: 16px; }
-  .status svg { width: 52px; height: 52px; display: block; }
-  .status b { display: block; font: 600 19px/1.25 var(--display); letter-spacing: -.01em; }
-  .status p { margin-top: 4px; color: var(--soft); line-height: 1.9; }
-  kbd { font: 600 12px/1 var(--small); color: var(--text); background: var(--field); border-radius: 6px; padding: 4px 7px;
-    white-space: nowrap; margin: 0 1px; box-shadow: 0 1px 0 light-dark(#0002, #0008); }
+  .hero { display: flex; align-items: center; gap: 20px; padding: 58px 4px 8px; }
+  .hero svg { width: 72px; height: 72px; flex: none; filter: drop-shadow(0 6px 14px light-dark(#0003, #0007)); }
+  .hero h1 { font-size: 28px; overflow-wrap: anywhere; }
+  #how { margin-top: 5px; color: var(--soft); line-height: 1.8; }
+  kbd { font: 600 11.5px/1 var(--small); color: var(--text); background: var(--field); border-radius: 5px; padding: 4px 7px;
+    white-space: nowrap; margin: 0 1px; box-shadow: inset 0 0 0 1px var(--edge), 0 1px 0 light-dark(#0000001f, #00000080); }
   /* The mark is a ring of light (style.mark_path() in jarvis/voice/style.py). It
      tells the state too: coloured = ready, slowly turning = starting, grey = not
      running. A conic gradient sweeps colour around a centre; the ring's shape
      cuts it out. The turn is the only spinner in the window. */
   .ring-fill { width: 100px; height: 100px; background: conic-gradient(from 41deg, rgb(112,160,255), rgb(140,220,255) 25%,
     rgb(164,140,255) 55%, rgb(255,215,235) 85%, rgb(255,215,235) 91%, rgb(112,160,255)); }
-  #mark[data-state=off] .ring-fill { background: #76767e; }
+  .mark[data-state=off] .ring-fill { background: #76767e; }
   .ring-turn { transform-origin: 50px 50px; }
-  #mark[data-state=starting] .ring-turn { animation: turn 1.1s linear infinite; }
+  .mark[data-state=starting] .ring-turn { animation: turn 1.1s linear infinite; }
   @keyframes turn { to { transform: rotate(1turn); } }
 
-  .count { font: 600 26px/1.1 var(--display); letter-spacing: -.02em; min-width: 108px; font-variant-numeric: tabular-nums; }
-  button.item { width: 100%; text-align: left; transition: background-color .15s; }
-  button.item:hover { background: var(--field); }
-  button.item:active { background: var(--field-hover); }
+  .count { font: 600 24px/1.1 var(--display); letter-spacing: -.02em; min-width: 104px; font-variant-numeric: tabular-nums; }
+  button.item { width: 100%; text-align: left; }
+  button.item:hover { background: light-dark(#00000006, #ffffff08); }
+  button.item:active { background: var(--field); }
   .try { line-height: 1.9; }
 
-  .stats { display: grid; grid-template-columns: repeat(3, 1fr); }
-  .stat { padding: 18px 16px 16px; position: relative; min-width: 0; }
-  .stat + .stat::before { content: ""; position: absolute; left: 0; top: 18px; bottom: 16px; width: 1px; background: var(--line); }
-  .stat b { display: block; font: 600 36px/1.05 var(--display); letter-spacing: -.028em; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .stat b small { font-size: 18px; font-weight: 600; letter-spacing: -.01em; margin-left: 2px; color: var(--soft); }
+  .week { display: grid; grid-template-columns: 200px 1fr; }
+  .stat { padding: 16px 16px 0; }
+  .stat:last-child { padding-bottom: 16px; }
+  .stat b { display: block; font: 600 32px/1.05 var(--display); letter-spacing: -.028em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .stat b small { font-size: 17px; font-weight: 600; letter-spacing: -.01em; margin-left: 2px; color: var(--soft); }
   .stat span { display: block; margin-top: 2px; }
-  .chart { display: grid; grid-template-columns: repeat(7, 1fr); align-items: end; padding: 14px 12px 12px; border-top: 1px solid var(--line); }
-  .chart div { display: flex; flex-direction: column; align-items: center; gap: 6px; font: 400 11.5px/1 var(--small);
+  .chart { display: grid; grid-template-columns: repeat(7, 1fr); align-items: end; padding: 16px 12px 14px; box-shadow: inset 1px 0 var(--line); }
+  .chart div { display: flex; flex-direction: column; align-items: center; gap: 7px; font: 400 11.5px/1 var(--small);
     color: var(--soft); font-variant-numeric: tabular-nums; }
-  .chart i { width: min(28px, 60%); border-radius: 5px 5px 3px 3px; background: color-mix(in srgb, var(--on) 38%, transparent); }
+  .chart i { width: min(22px, 60%); border-radius: 5px; background: color-mix(in srgb, var(--on) 36%, transparent); }
   .chart .today { color: var(--text); font-weight: 600; }
   .chart .today i { background: var(--on); }
   .chart .zero i { background: var(--field); }
 
   /* --- History --- */
-  .head .search .field { width: 220px; }
-  .day { margin: 18px 4px 8px; }
-  .day:first-child { margin-top: 4px; }
-  .entry { position: relative; display: flex; flex-wrap: wrap; gap: 0 8px; padding: 0 10px 0 0; }
-  .entry + .entry::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: 1px; background: var(--line); }
-  .said { flex: 1; min-width: 0; text-align: left; padding: 12px 0 12px 16px; border-radius: 10px; }
+  .head .search .field { width: 210px; }
+  .day { margin: 22px 4px 8px; }
+  .day:first-child { margin-top: 2px; }
+  .entry { position: relative; display: flex; flex-wrap: wrap; gap: 0 8px; padding: 0 14px 0 0; }
+  .said { flex: 1; min-width: 0; text-align: left; padding: 11px 0 11px 16px; border-radius: 10px; }
   .said > span { display: block; overflow-wrap: anywhere; }
-  .said .name { font-weight: 600; }
   .reply { color: var(--soft); margin-top: 2px; white-space: pre-line; display: -webkit-box !important; -webkit-box-orient: vertical;
     -webkit-line-clamp: 2; overflow: hidden; }
   .said[aria-expanded=true] .reply { -webkit-line-clamp: unset; }
-  .reply.failed { color: var(--bad); }
-  .meta { position: relative; flex: none; width: 126px; display: flex; flex-direction: column; align-items: flex-end; padding: 13px 4px 10px 0;
+  .failed { color: var(--bad) !important; }
+  .meta { position: relative; flex: none; width: 122px; display: flex; flex-direction: column; align-items: flex-end; padding: 13px 0 10px;
     text-align: right; }
   .meta .soft { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; transition: opacity .12s; }
+  .meta .path { visibility: hidden; }
+  .said[aria-expanded=true] + .meta .path { visibility: visible; }   /* how it was answered: only once you look closer */
   /* The row's buttons take the place of the time while you point at it, so a row
      is no taller for having them. */
-  .acts { position: absolute; top: 12px; right: 0; display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
-  .entry:hover, .entry:has(:focus-visible) { background: color-mix(in srgb, var(--field) 40%, transparent); }
+  .acts { position: absolute; top: 9px; right: -6px; display: flex; gap: 1px; opacity: 0; transition: opacity .12s; }
+  .entry:hover, .entry:has(:focus-visible) { background: light-dark(#00000006, #ffffff08); }
   .entry:hover .acts, .entry:has(:focus-visible) .acts { opacity: 1; }
   .entry:hover .meta > .soft, .entry:has(:focus-visible) .meta > .soft { opacity: 0; }
-  .tool { width: 30px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--soft);
-    font: 400 14px/1 var(--icons); transition: background-color .15s, transform .1s; }
-  .tool:hover { background: var(--field-hover); color: var(--text); }
+  .tool { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--soft); flex: none;
+    font: 400 14px/1 var(--icons); transition: background-color .12s, transform .1s; }
+  .tool:hover { background: var(--field); color: var(--text); }
   .tool:active { background: var(--press); transform: scale(.92); }
   .tool:disabled { opacity: .35; background: none; transform: none; }
   .fix { flex: 0 0 100%; display: flex; gap: 8px; padding: 0 0 12px 16px; }
   .fix .field { flex: 0 1 280px; min-width: 0; }
-  .taught { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 16px; }
+  .taught { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
   .taught .token { background: var(--field); box-shadow: none; }
-  .entry:first-child { border-radius: 12px 12px 0 0; }
-  .entry:last-child { border-radius: 0 0 12px 12px; }
-  .entry:only-child { border-radius: 12px; }
 
   /* --- Shortcuts --- */
   .quote { font-weight: 600; overflow-wrap: anywhere; }
-  .phrase { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; min-height: 42px; padding-block: 9px; }
+  .phrase { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; min-height: 40px; padding-block: 8px; }
+  .phrase .soft { text-align: right; }
   .phrase .also { color: var(--soft); font-weight: 400; }
   .badge { flex: none; font-size: 12.5px; color: var(--soft); white-space: nowrap; }
   .note { margin: 10px 4px 0; }
 
-  /* --- settings: sections and rows --- */
-  #v-settings section { padding-top: 14px; }
-  /* A section's title stays at the top while you read it. What scrolls under it
-     is blurred and fades out, so no hard line cuts the page. */
-  #v-settings h2 { position: sticky; top: 0; z-index: 2; margin: 0 -8px; padding: 14px 12px 10px; }
-  #v-settings h2::before { content: ""; position: absolute; inset: 0; z-index: -1;
-    background: linear-gradient(color-mix(in srgb, var(--paper) 94%, transparent) 72%, transparent);
-    backdrop-filter: blur(10px); mask: linear-gradient(#000 72%, transparent); }
-  .rows, details > .row { background: var(--card); }
-  .rows { border-radius: 12px; box-shadow: 0 0 0 1px var(--line); }
-  .row { position: relative; display: grid; grid-template-columns: 1fr var(--control); gap: 8px 24px; align-items: center;
-    padding: 11px 16px; min-height: 56px; }
+  /* --- settings: one section, its rows --- */
+  #sections.fresh { animation: fresh .22s ease-out; }
+  @keyframes fresh { from { opacity: 0; } }
+  #sections section + section { margin-top: 26px; }
+  #sections section > h2 { margin: 0 4px 8px; }
+  .rows + .rows, .stage + .rows, #stage + .rows, .rows + details { margin-top: 16px; }
+  .row { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 6px 24px; padding: 9px 14px 9px 16px; min-height: 50px; }
+  .row > :first-child { flex: 1 1 0; min-width: 0; max-width: 430px; }
   .row.new { animation: arrive .4s var(--spring); }         /* it just became useful: its switch was turned on */
   @keyframes arrive { from { opacity: 0; transform: translateY(-6px); } }
-  .label { line-height: 1.3; }
-  .hint { color: var(--soft); font-size: 12.5px; margin-top: 2px; }
-  .error { color: var(--bad); font-size: 12.5px; margin-top: 2px; }
-  .control { display: flex; gap: 8px; align-items: center; justify-content: flex-end; min-width: 0; }
-  .control > input, .control > select { flex: 1; min-width: 0; }
-  summary { display: flex; align-items: center; gap: 10px; width: fit-content; margin: 8px 0 0; padding: 6px 16px; color: var(--soft);
-    cursor: pointer; list-style: none; border-radius: 8px; }
+  .label { line-height: 1.35; }
+  .hint { color: var(--soft); font-size: 12px; line-height: 1.4; margin-top: 1px; text-wrap: pretty; }
+  .error { color: var(--bad); font-size: 12px; margin-top: 2px; }
+  .control { display: flex; gap: 4px; align-items: center; justify-content: flex-end; flex: 0 1 auto; min-width: 0; }
+  /* A value is plain text at the right until you point at its row: then it shows that it can be changed. */
+  .control input.field { width: 250px; min-width: 0; text-align: right; background-color: transparent; margin-right: -10px; }
+  .control .field[type=number] { width: 110px; }
+  .control:has(.tool:not([hidden])) input.field { margin-right: 0; }
+  .control .tool:last-child { margin-right: -6px; }
+  .row:hover .control input.field:enabled { background-color: var(--field); }
+  .control input.field:focus { background-color: var(--field); }
+  summary { display: flex; align-items: center; gap: 9px; width: fit-content; margin-left: -4px; height: 30px; padding: 0 12px 0 10px; color: var(--soft);
+    font-size: 13px; list-style: none; border-radius: 8px; }
   summary::before { content: ""; width: 6px; height: 6px; border: solid; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
     transition: transform .4s var(--spring); }
   details[open] summary::before { transform: rotate(45deg); }
-  details[open] summary { margin-bottom: 8px; }
+  summary + .rows { margin-top: 8px; }
   summary:hover { color: var(--text); background: var(--field); }
-  summary:active { background: var(--field-hover); }
-  details > .row:first-of-type { border-radius: 12px 12px 0 0; }
-  details > .row:last-of-type { border-radius: 0 0 12px 12px; }
-  details > .row:only-of-type { border-radius: 12px; }
-  details > .row { border-inline: 1px solid var(--line); }
-  details > .row:first-of-type { border-top: 1px solid var(--line); }
-  details > .row:last-of-type { border-bottom: 1px solid var(--line); }
+
+  /* --- the screens, drawn to scale: click one and the notch goes there --- */
+  .stage { position: relative; height: 236px; border-radius: 12px; overflow: hidden; box-shadow: 0 0 0 1px var(--edge);
+    background: radial-gradient(120% 140% at 50% 0, light-dark(#e9ecf6, #2a2c38), light-dark(#f4f4f8, #202024)); }
+  .map { position: absolute; inset: 0; }
+  .screen { position: absolute; border-radius: 9px; background: radial-gradient(130% 150% at 100% 110%, #e58fb4, #8a62dc 42%, #4668d8 80%);
+    box-shadow: 0 0 0 3px light-dark(#25252a, #0c0c0e), 0 0 0 4px light-dark(#0003, #ffffff24), 0 10px 22px -8px #0008; transition: box-shadow .2s; }
+  .screen:hover { box-shadow: 0 0 0 3px light-dark(#25252a, #0c0c0e), 0 0 0 5px light-dark(#0006, #ffffff52), 0 10px 22px -8px #0008; }
+  .screen[aria-pressed=true] { box-shadow: 0 0 0 3px light-dark(#25252a, #0c0c0e), 0 0 0 5.5px var(--on), 0 10px 22px -8px #0008; }
+  .screen i { position: absolute; top: -1px; width: 36px; height: 9px; margin-left: -18px; border-radius: 0 0 5px 5px; background: #000;
+    transition: left .4s var(--spring), opacity .2s; }
+  .screen span { position: absolute; top: calc(100% + 12px); left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--soft); white-space: nowrap; }
+  .screen[aria-pressed=true] span { color: var(--text); font-weight: 600; }
+  .pick { display: flex; padding: 2px; border-radius: 8px; background: var(--field); position: relative; }
+  .pick button { min-width: 66px; height: 26px; padding: 0 10px; border-radius: 6px; font-size: 13px; }
+  .pick button[aria-pressed=true] { background: light-dark(#fff, #636369); box-shadow: 0 1px 2px #0003; font-weight: 600; }
 
   /* --- fields and buttons --- */
-  .field { height: 32px; background-color: var(--field); border: 0; border-radius: 8px; padding: 0 11px; outline: 0;
-    transition: background-color .15s, box-shadow .15s; }
-  .field:hover { background-color: var(--field-hover); }
+  .field { height: 30px; background-color: var(--field); border: 0; border-radius: 7px; padding: 0 10px; outline: 0; text-overflow: ellipsis;
+    transition: background-color .12s, box-shadow .12s; }
   .field:focus { box-shadow: 0 0 0 2px var(--on); }
-  .field:disabled { opacity: .5; }
+  .field:disabled { opacity: .6; }
   .field::placeholder { color: var(--soft); opacity: 1; }
-  .field[type=number] { max-width: 110px; text-align: right; font-variant-numeric: tabular-nums; }
+  .field[type=number] { font-variant-numeric: tabular-nums; }
   .field[type=number]::-webkit-inner-spin-button { appearance: none; }
-  select.field { appearance: none; padding-right: 32px; cursor: pointer; text-overflow: ellipsis; background-repeat: no-repeat;
-    background-position: right 12px center;
-    /* our own arrow; a mid grey that shows on both light and dark */
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%2386868c' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
-  select option { background: var(--card); color: var(--text); }
-  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 32px; padding: 0 14px; border-radius: 8px;
-    background: var(--field); font-weight: 600; font-size: 13px; white-space: nowrap; flex: none;
-    transition: background-color .15s, filter .15s, transform .1s ease-out; }
+
+  /* A choice: its value and a small up-and-down arrow. The menu is ours too (base-select). */
+  select.field { appearance: none; background-color: transparent; padding: 0 26px 0 10px; margin-right: -8px; max-width: 300px; field-sizing: content;
+    text-align: right; background-repeat: no-repeat; background-position: right 8px center;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='14'%3E%3Cpath d='M2 5l3-3 3 3M2 9l3 3 3-3' fill='none' stroke='%238e8e96' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+  .row:hover select.field, select.field:focus-visible, select.field:open { background-color: var(--field); }
+  .row select.field:hover { background-color: var(--field-hover); }
+  select.field:focus:not(:focus-visible) { box-shadow: none; }
+  select option { background: var(--menu); color: var(--text); }
+  @supports (appearance: base-select) {
+    select.field, ::picker(select) { appearance: base-select; }
+    select.field { display: flex; align-items: center; justify-content: flex-end; white-space: nowrap; }
+    select.field::picker-icon { display: none; }
+    ::picker(select) { border: 0; border-radius: 10px; padding: 5px; margin-block: 4px; background: var(--menu); max-height: 320px;
+      position-area: block-end span-inline-start; position-try-fallbacks: flip-block;
+      box-shadow: 0 0 0 1px var(--line), 0 12px 32px -6px #0006, 0 2px 6px #0002; opacity: 0; transition: opacity .12s, overlay .12s allow-discrete, display .12s allow-discrete; }
+    ::picker(select):popover-open { opacity: 1; }
+    @starting-style { ::picker(select):popover-open { opacity: 0; } }
+    select option { background: none; border-radius: 6px; padding: 0 14px 0 6px; min-height: 28px; font-size: 13.5px; gap: 6px; outline: 0; }
+    select option:is(:hover, :focus-visible) { background: var(--on); color: var(--on-text); }
+    select option::checkmark { content: "\E73E"; font: 400 11px/1 var(--icons); width: 16px; }
+  }
+
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 30px; padding: 0 13px; border-radius: 7px;
+    background: var(--field); font-weight: 500; font-size: 13px; white-space: nowrap; flex: none;
+    transition: background-color .12s, filter .12s, transform .1s ease-out; }
+  .btn .icon { font-size: 12px; }
   .btn:hover { background: var(--field-hover); }
-  .btn:active { transform: scale(.96); background: var(--press); }        /* answers on the way down */
-  .btn.main { background: var(--on); color: var(--on-text); }
-  .btn.main:hover { filter: brightness(1.08); }
-  .btn.main:active { filter: brightness(.9); }
-  .btn.danger { background: var(--bad); color: light-dark(#fff, #121213); }
-  .btn.danger:hover { filter: brightness(1.08); }
-  .btn.danger:active { filter: brightness(.9); }
-  .btn.plain { background: none; color: var(--soft); padding: 0 8px; font-weight: 400; }
+  .btn:active { transform: scale(.97); background: var(--press); }        /* answers on the way down */
+  .btn.main { background: var(--on); color: var(--on-text); font-weight: 600; }
+  .btn.danger { background: var(--bad); color: light-dark(#fff, #121213); font-weight: 600; }
+  .btn:is(.main, .danger):hover { filter: brightness(1.08); }
+  .btn:is(.main, .danger):active { filter: brightness(.9); }
+  .btn.plain { background: none; color: var(--soft); padding: 0 10px; }
   .btn.plain:hover { color: var(--text); background: var(--field); }
-  .btn.plain:active { background: var(--field-hover); }
   .btn.plain.red { color: var(--bad); }
-  .btn.link { background: none; color: var(--on); height: 22px; padding: 0 6px; font-weight: 400; }
-  .btn.link:hover { background: var(--on-soft); }
+  .btn.link { background: none; color: var(--on); height: 20px; padding: 0 4px; font-weight: 400; }
+  .btn.link:hover { text-decoration: underline; }
   .btn:disabled, .btn:disabled:hover { opacity: .4; transform: none; filter: none; }
 
-  .switch { position: relative; width: 40px; height: 24px; flex: none; }
-  .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
-  .switch span { position: absolute; inset: 0; border-radius: 12px; background: light-dark(#d1d1d6, #48484d); pointer-events: none;
+  .switch { position: relative; width: 38px; height: 22px; flex: none; }
+  .switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; z-index: 1; }
+  .switch span { position: absolute; inset: 0; border-radius: 11px; background: light-dark(#d3d3d9, #4a4a50); pointer-events: none;
     transition: background-color .2s; }
-  .switch span::after { content: ""; position: absolute; left: 2px; top: 2px; width: 20px; height: 20px; border-radius: 10px; background: #fff;
-    box-shadow: 0 1px 3px #0004; transition: transform .4s var(--spring), width .15s ease-out; }
-  .switch input:hover + span { filter: brightness(1.06); }
-  .switch input:checked + span { background: var(--on); }
+  .switch span::after { content: ""; position: absolute; left: 2px; top: 2px; width: 18px; height: 18px; border-radius: 9px; background: #fff;
+    box-shadow: 0 1px 2px #0004; transition: transform .4s var(--spring), width .15s ease-out; }
+  .switch input:checked + span { background: light-dark(#3b62d6, #5b8cf7); }
   .switch input:checked + span::after { transform: translateX(16px); }
-  .switch input:active + span::after { width: 24px; }              /* the knob leans where it is about to go */
-  .switch input:checked:active + span::after { transform: translateX(12px); }
+  .switch input:active + span::after { width: 21px; }              /* the knob leans where it is about to go */
+  .switch input:checked:active + span::after { transform: translateX(13px); }
   .switch input:focus-visible + span { outline: 2px solid var(--on); outline-offset: 2px; }
 
+  /* A number between two ends: --p is how far along it is. */
+  .slide { appearance: none; width: 180px; height: 22px; margin: 0; background: none; outline-offset: 4px; border-radius: 6px; }
+  .slide::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+    background: linear-gradient(90deg, light-dark(#3b62d6, #5b8cf7) var(--p), light-dark(#d8d8de, #47474d) var(--p)); }
+  .slide::-webkit-slider-thumb { appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%; background: #fff;
+    box-shadow: 0 0 0 .5px #0002, 0 1px 3px #0005; transition: transform .1s; }
+  .slide:active::-webkit-slider-thumb { transform: scale(1.1); }
+  .reads { min-width: 48px; text-align: right; color: var(--soft); font-variant-numeric: tabular-nums; }
+
   /* A key you can record: click it, then press the key you want. */
-  .key { min-width: 112px; height: 32px; padding: 0 14px; border-radius: 8px; font-weight: 600; font-size: 13px; background: var(--field);
-    box-shadow: 0 1px 0 light-dark(#0002, #0008); transition: transform .08s, background-color .15s; }
+  .key { min-width: 84px; height: 28px; padding: 0 12px; border-radius: 7px; font: 600 12.5px/1 var(--small); background: var(--field);
+    box-shadow: inset 0 0 0 1px var(--edge), 0 1px 0 light-dark(#0000001f, #00000080); transition: transform .08s, background-color .12s; }
   .key:hover { background: var(--field-hover); }
-  .key:active { transform: translateY(1px); box-shadow: none; }
+  .key:active { transform: translateY(1px); }
   .key.wait { background: var(--on); color: var(--on-text); }
   .key.off { color: var(--soft); }
   .key.no { animation: no .3s ease-out; }
+  .control .tool.quiet { opacity: 0; }                           /* turning a key off: offered while you are at its row */
+  .row:hover .tool.quiet, .tool.quiet:focus-visible { opacity: 1; }
   @keyframes no { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
 
   /* --- floating things: the save bar and the undo toast --- */
-  .float { position: fixed; left: calc(var(--side) + (100vw - var(--side)) / 2); bottom: 20px; z-index: 5; display: flex; align-items: center; gap: 6px;
-    padding: 8px 8px 8px 18px; border-radius: 16px; background: color-mix(in srgb, var(--card) 80%, transparent);
-    backdrop-filter: blur(24px) saturate(1.7); width: max-content; transform: translateX(-50%);
-    box-shadow: 0 0 0 1px var(--line), 0 2px 6px #0002, 0 14px 34px -6px #0005;
+  .float { position: fixed; left: calc(var(--side) + (100vw - var(--side)) / 2); bottom: 22px; z-index: 5; display: flex; align-items: center; gap: 6px;
+    padding: 8px 8px 8px 18px; border-radius: 15px; background: color-mix(in srgb, var(--menu) 82%, transparent);
+    backdrop-filter: blur(28px) saturate(1.7); width: max-content; transform: translateX(-50%);
+    box-shadow: 0 0 0 1px var(--line), 0 2px 6px #0002, 0 16px 36px -8px #0006;
     transition: transform .4s var(--spring), opacity .2s, visibility .2s, bottom .4s var(--spring); max-width: calc(100vw - var(--side) - 32px); }
   .float.away { transform: translate(-50%, 14px) scale(.96); opacity: 0; visibility: hidden; }
-  .float > span { padding-right: 10px; min-height: 32px; display: flex; align-items: center; }
+  .float > span { padding-right: 10px; min-height: 30px; display: flex; align-items: center; }
   #bar.bad #says { color: var(--bad); }
-  #bar:not(.away) ~ #toast { bottom: 80px; }
+  #bar:not(.away) ~ #toast { bottom: 82px; }
 
   /* --- sheets --- */
-  dialog { color: var(--text); background: var(--card); border: 0; padding: 0; border-radius: 16px; max-width: calc(100vw - 48px);
+  dialog { color: var(--text); background: var(--menu); border: 0; padding: 0; border-radius: 14px; max-width: calc(100vw - 48px);
     max-height: calc(100vh - 48px); box-shadow: 0 0 0 1px var(--line), 0 24px 70px -12px #0008; flex-direction: column; overflow: hidden;
     opacity: 0; transform: scale(.8); transition: transform .4s var(--spring), opacity .2s; }
   dialog[open] { display: flex; }
   dialog.in { opacity: 1; transform: none; }
   dialog::backdrop { background: transparent; transition: background-color .25s; }
   dialog.in::backdrop { background: light-dark(#00000038, #00000080); }
-  #confirm { width: 340px; padding: 22px 20px 16px; text-align: center; }
-  #confirm h2 { font: 600 17px/1.3 var(--display); letter-spacing: -.008em; }
+  #confirm { width: 320px; padding: 22px 18px 16px; text-align: center; }
+  #confirm h2 { font: 600 16px/1.3 var(--display); }
   #confirm p { margin: 8px 0 18px; color: var(--soft); font-size: 13px; }
   #confirm div { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  #editor { width: 540px; }
-  #editor h2 { font: 600 19px/1.3 var(--display); letter-spacing: -.01em; padding: 18px 20px 10px; }
+  #editor { width: 520px; }
+  #editor h2 { font: 600 18px/1.3 var(--display); letter-spacing: -.01em; padding: 18px 20px 10px; }
   .sheet-body { overflow-y: auto; min-height: 0; padding: 4px 20px 14px; }
   .sheet-foot { display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); }
   .sheet-foot .problem { flex: 1; margin: 0; min-width: 0; }
-  .lab { display: block; font-weight: 600; font-size: 13px; margin: 14px 2px 6px; }
+  .lab { display: block; font-weight: 600; font-size: 13px; margin: 16px 2px 6px; }
   .lab:first-child { margin-top: 0; }
   #r-name { width: 100%; }
-  .tokens { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px; min-height: 36px; border-radius: 8px; background: var(--field); cursor: text; }
+  .tokens { display: flex; flex-wrap: wrap; gap: 6px; padding: 3px; min-height: 34px; border-radius: 8px; background: var(--field); cursor: text; }
   .tokens:focus-within { box-shadow: 0 0 0 2px var(--on); }
   .tokens input { flex: 1; min-width: 140px; height: 28px; border: 0; outline: 0; background: none; padding: 0 7px; }
   .tokens input::placeholder { color: var(--soft); }
-  .token { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 4px 0 10px; border-radius: 7px; background: var(--card);
-    font-size: 13px; max-width: 100%; overflow-wrap: anywhere; box-shadow: 0 0 0 1px var(--line); }
+  .token { display: inline-flex; align-items: center; gap: 3px; height: 28px; padding: 0 3px 0 10px; border-radius: 7px; background: var(--field);
+    font-size: 13px; max-width: 100%; overflow-wrap: anywhere; }
   .token .tool { width: 22px; height: 22px; font-size: 9px; }
   #r-steps { position: relative; }
-  .step { display: flex; align-items: center; gap: 6px; height: 44px; position: relative; }
+  .step { display: flex; align-items: center; gap: 4px; height: 40px; position: relative; }
   .step .field { flex: 1; min-width: 0; }
   .grip { cursor: grab; touch-action: none; }
+  #r-add { margin-top: 6px; }
   .sorting .step { transition: transform .4s var(--spring); }
   .sorting .step.drag { transition: none; z-index: 2; }
-  .step.drag .field { background: var(--field-hover); box-shadow: 0 6px 18px -4px #0006; }
+  .step.drag .field { background: light-dark(#fff, #46464c); box-shadow: 0 6px 18px -4px #0006; }
   .step.drag .grip { cursor: grabbing; }
 
   ::-webkit-scrollbar { width: 12px; }
-  ::-webkit-scrollbar-thumb { background: light-dark(#0000002e, #ffffff2e); border-radius: 6px; border: 3px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb { background: transparent; border-radius: 6px; border: 3px solid transparent; background-clip: padding-box; }
+  :hover::-webkit-scrollbar-thumb { background-color: light-dark(#0000002e, #ffffff2e); }
 
   @media (max-width: 900px) {
-    :root { --control: 236px; }
-    .view { padding-inline: 20px; }
-    .row { column-gap: 16px; }
-    .head .search .field { width: 170px; }
-    .stat b { font-size: 32px; }
+    :root { --side: 208px; }
+    .view { padding-inline: 14px; }
+    .head .search .field { width: 160px; }
+    .control input.field { width: 200px; }
+    .week { grid-template-columns: 160px 1fr; }
+    .map { scale: .8; }
   }
-  @media (max-height: 640px) { #menu button { min-height: 28px; padding-block: 2px; } #menu button.gap { margin-top: 8px; } #menu hr { margin-block: 8px; } }
+  @media (max-height: 660px) { #menu button { height: 28px; } #menu button.gap { margin-top: 9px; } #menu button.me { margin-bottom: 6px; } }
   /* Less motion: nothing slides or grows, things still fade so changes are seen. */
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition-property: opacity, visibility, background-color, color !important; }
@@ -365,34 +421,46 @@
     .float, .float.away { transform: translateX(-50%); }
   }
   @media (prefers-reduced-transparency: reduce) {
-    #v-settings h2::before, .head::before { background: var(--paper); backdrop-filter: none; }
-    .float { background: var(--card); backdrop-filter: none; }
+    .glass nav { background: var(--side-bg); }
+    .head::before { background: var(--paper); backdrop-filter: none; }
+    .float { background: var(--menu); backdrop-filter: none; }
   }
   @media (prefers-contrast: more) {
-    :root { --line: light-dark(#8a8a90, #77777d); --soft: light-dark(#3a3a3e, #d0d0d6); }
-    .head::before, .float { background: var(--card); backdrop-filter: none; }
+    :root { --line: light-dark(#8a8a90, #77777d); --edge: light-dark(#8a8a90, #77777d); --soft: light-dark(#3a3a3e, #d0d0d6); }
+    .glass nav { background: var(--side-bg); }
+    .head::before { background: var(--paper); backdrop-filter: none; }
+    .float { background: var(--menu); backdrop-filter: none; }
   }
 </style>
 </head>
 <body>
+<!-- The Jarvis mark: a copy of style.mark_path(); a test compares the two. Both marks below are cut out with it. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><clipPath id="ring"><path id="mark-path" d="M73.5 23.4 L78.8 29.2 L82.7 36.2 L84.9 43.8 L85.5 51.7 L84.2 59.5 L81.2 66.9 L76.7 73.4 L70.9 78.7 L64.0 82.6 L56.4 84.9 L48.5 85.5 L40.6 84.2 L33.3 81.3 L26.7 76.8 L21.4 71.0 L17.4 64.1 L15.1 56.5 L14.5 48.6 L15.7 40.8 L18.6 33.4 L23.1 26.8 L28.9 21.4 L35.8 17.5 L43.3 15.1 A7.5 7.5 0 0 1 46.2 29.9 L41.5 30.6 L37.0 32.4 L33.0 35.3 L29.6 39.2 L27.1 43.8 L25.7 49.0 L25.4 54.6 L26.5 60.2 L28.9 65.5 L32.5 70.2 L37.1 74.1 L42.6 76.9 L48.8 78.4 L55.2 78.5 L61.6 77.2 L67.7 74.3 L73.0 70.1 L77.3 64.7 L80.3 58.4 L81.9 51.5 L81.8 44.3 L80.1 37.2 L76.8 30.7 L72.0 25.0 A1.1 1.1 0 0 1 73.5 23.4Z"/></clipPath></svg>
+
+<!-- The window's own frame, drawn here (settings/frame.py). -->
+<div id="strip"></div>
+<div id="grab"></div>
+<div id="window">
+  <button id="w-min" aria-label="Minimise">&#xE921;</button>
+  <button id="w-max" aria-label="Maximise">&#xE922;</button>
+  <button id="w-close" aria-label="Close">&#xE8BB;</button>
+</div>
+
 <nav>
   <div class="search"><span class="icon" aria-hidden="true">&#xE721;</span>
-    <input id="find" class="field" type="search" placeholder="Search settings" aria-label="Search settings" spellcheck="false"></div>
+    <input id="find" class="field" type="search" placeholder="Search" aria-label="Search settings" spellcheck="false"></div>
   <div id="menu"></div>
 </nav>
 <main>
   <div class="view" id="v-home"><div class="page">
-    <h1 class="title" id="greet">&nbsp;</h1>
-    <div class="card status">
-      <!-- The Jarvis mark on its tile: a copy of style.mark_path(); a test compares the two. -->
-      <svg id="mark" viewBox="0 0 100 100" aria-hidden="true" data-state="off">
-        <rect width="100" height="100" rx="26" fill="var(--ink)" stroke="#ffffff24" stroke-width="1.5"/>
-        <clipPath id="ring"><path id="mark-path" d="M73.5 23.4 L78.8 29.2 L82.7 36.2 L84.9 43.8 L85.5 51.7 L84.2 59.5 L81.2 66.9 L76.7 73.4 L70.9 78.7 L64.0 82.6 L56.4 84.9 L48.5 85.5 L40.6 84.2 L33.3 81.3 L26.7 76.8 L21.4 71.0 L17.4 64.1 L15.1 56.5 L14.5 48.6 L15.7 40.8 L18.6 33.4 L23.1 26.8 L28.9 21.4 L35.8 17.5 L43.3 15.1 A7.5 7.5 0 0 1 46.2 29.9 L41.5 30.6 L37.0 32.4 L33.0 35.3 L29.6 39.2 L27.1 43.8 L25.7 49.0 L25.4 54.6 L26.5 60.2 L28.9 65.5 L32.5 70.2 L37.1 74.1 L42.6 76.9 L48.8 78.4 L55.2 78.5 L61.6 77.2 L67.7 74.3 L73.0 70.1 L77.3 64.7 L80.3 58.4 L81.9 51.5 L81.8 44.3 L80.1 37.2 L76.8 30.7 L72.0 25.0 A1.1 1.1 0 0 1 73.5 23.4Z"/></clipPath>
+    <header class="hero">
+      <svg class="mark" id="mark" viewBox="0 0 100 100" aria-hidden="true" data-state="off">
+        <rect width="100" height="100" rx="24" fill="#121213" stroke="#ffffff24" stroke-width="1.5"/>
         <g class="ring-turn"><foreignObject width="100" height="100" clip-path="url(#ring)"><div class="ring-fill"></div></foreignObject></g>
       </svg>
-      <div><b id="state" role="status">&nbsp;</b><p id="how"></p></div>
+      <div class="grow"><h1 class="title" id="greet">&nbsp;</h1><p id="how"></p></div>
       <button class="btn" id="restart">Restart</button>
-    </div>
+    </header>
     <div id="home"></div>
   </div></div>
 
@@ -419,7 +487,10 @@
     <div id="shortcuts"></div>
   </div></div>
 
-  <div class="view" id="v-settings"><div class="page"><div id="sections"></div></div></div>
+  <div class="view" id="v-settings"><div class="page">
+    <header class="head"><h1 class="title" id="section"></h1></header>
+    <div id="sections"></div>
+  </div></div>
 </main>
 
 <div id="bar" class="float away" role="status">
@@ -469,6 +540,8 @@ const el = (tag, props = {}, ...kids) => {
 };
 // Errors from Python arrive as "SomeError: message"; the message is the part for people.
 const words = error => String(error?.message ?? error).replace(/^\w*(Error|Exception):\s*/, "");
+// A copy of the mark on Home, for elsewhere.
+const markCopy = () => { const n = $("mark").cloneNode(true); n.id = "mark-small"; return n; };
 // A glyph from the Windows icon font. Decoration: screen readers skip it.
 const icon = glyph => { const n = el("span", { className: "icon", textContent: glyph }); n.setAttribute("aria-hidden", "true"); return n; };
 // A button that is only an icon needs its words said (aria-label) and shown on hover (title).
@@ -505,6 +578,7 @@ let errors = {};            // name -> what is wrong with it, from the last save
 let needsRestart = false;   // saved, but the running Jarvis still uses the old values
 let state = "off";          // off | starting | ready
 let page = "home";          // the page you are looking at
+let screens = null;         // the connected screens and where the notch is: { list, display, side }
 const opened = new Set();   // sections whose "Advanced" you opened
 
 const all = () => data.sections.flatMap(s => s.settings);
@@ -557,7 +631,9 @@ function keyControl(r) {
     addEventListener("keydown", pressed, true);
     key.onblur = finish;
   };
-  return [now && el("button", { className: "btn plain", textContent: "Turn off", onclick: () => { change(r, ""); redraw(r.env); } }) || null, key];
+  const off = now && tool("\uE711", `Turn the ${r.label} key off`, () => { change(r, ""); redraw(r.env); });
+  if (off) off.classList.add("quiet");
+  return [off || null, key];
 }
 
 // --- the other controls --------------------------------------------------------------
@@ -585,10 +661,10 @@ function listControl(r) {
   const list = el("select", { className: "field", onchange: () => change(r, list.value) },
     ...names.map(c => el("option", { value: c, selected: c === now }, text(c))));
   if (r.env !== "JARVIS_TTS_VOICE") return [list];
-  const play = el("button", { className: "btn", textContent: "Play", onclick: () => attempt(() => api().play_voice(list.value)) });
+  const play = tool("\uE768", "Hear this voice", () => attempt(() => api().play_voice(list.value)));
   const canPlay = () => { play.disabled = !data.voice_samples.includes(list.value); };
   list.addEventListener("change", canPlay); canPlay();
-  return [list, play];
+  return [play, list];
 }
 
 function secretControl(r) {
@@ -597,25 +673,40 @@ function secretControl(r) {
       el("button", { className: "btn", textContent: "Undo", onclick: () => { change(r, ""); redraw(r.env); } })];
   }
   const box = el("input", { type: "password", className: "field", value: changes[r.env] ?? "", autocomplete: "off",
-    placeholder: r.set ? "Saved" : "Not set", oninput: () => { change(r, box.value); show.disabled = !r.set && !box.value; } });
-  const show = el("button", { className: "btn", textContent: "Show", disabled: !r.set && !box.value });
-  show.onclick = () => attempt(async () => {
+    placeholder: r.set ? "\u2022".repeat(12) : "Not set", oninput: () => { change(r, box.value); show.hidden = !r.set && !box.value; } });
+  const show = tool("\uE7B3", "Show", () => attempt(async () => {
     const hide = box.type === "text";
     if (!hide && !(r.env in changes)) box.value = await api().reveal(r.env);
     if (hide && !(r.env in changes)) box.value = "";
-    box.type = hide ? "password" : "text"; show.textContent = hide ? "Show" : "Hide";
-  });
+    box.type = hide ? "password" : "text"; show.textContent = hide ? "\uE7B3" : "\uED1A";
+    show.title = hide ? "Show" : "Hide"; show.setAttribute("aria-label", show.title);
+  }));
+  show.hidden = !r.set && !box.value;
   const extra = r.env === "JARVIS_MCP_TOKEN" && !r.set && !box.value
     ? el("button", { className: "btn", textContent: "Make one", onclick: () => attempt(async () => { change(r, await api().new_token()); redraw(r.env); }) })
-    : r.set && !r.required ? el("button", { className: "btn plain", textContent: "Remove", onclick: () => { changes[r.env] = null; redraw(r.env); drawMenu(); drawBar(); } }) : null;
-  return [extra, box, show];
+    : r.set && !r.required ? tool("\uE74D", "Remove", () => { changes[r.env] = null; redraw(r.env); drawMenu(); drawBar(); }) : null;
+  return [box, show, extra];
 }
 
 function textControl(r) {
   const box = el("input", { className: "field", type: r.kind === "number" ? "number" : "text", value: value(r), spellcheck: false,
-    placeholder: r.default ?? "", oninput: () => change(r, box.value) });
+    placeholder: r.default ?? "Not set", oninput: () => change(r, box.value) });
   if (r.kind === "number") { box.step = "any"; box.min = r.min ?? ""; box.max = r.max ?? ""; }
   return [box];
+}
+
+// A number between two ends: a slider, and what it stands at.
+function slideControl(r) {
+  const reads = el("span", { className: "reads" });
+  const step = r.max - r.min > 10 ? 1 : 0.05;
+  const box = el("input", { type: "range", className: "slide", min: r.min, max: r.max, step, value: value(r) || r.default });
+  const draw = now => {
+    box.style.setProperty("--p", `${(Math.min(Math.max(now, r.min), r.max) - r.min) / (r.max - r.min) * 100}%`);
+    reads.textContent = now + r.unit;
+  };
+  box.oninput = () => { const now = String(+(+box.value).toFixed(2)); draw(now); change(r, now); };
+  draw(value(r) || r.default);      // as saved, even when that lies between two steps
+  return [box, reads];
 }
 
 function controls(r) {
@@ -628,6 +719,7 @@ function controls(r) {
   }
   if (KEYS.includes(r.env)) return keyControl(r);
   if (r.kind === "choice" || r.kind === "mic") return listControl(r);
+  if (r.slider) return slideControl(r);
   return r.kind === "secret" ? secretControl(r) : textControl(r);
 }
 
@@ -650,26 +742,71 @@ function row(r) {
 
 // Things the App section can do that aren't lines in .env.
 function appRows() {
-  const button = (text, run, done) => el("button", { className: "btn", textContent: text,
-    onclick: () => attempt(async () => { await run(); if (done) { needsRestart = state !== "off"; say(done); } }) });
+  const button = (text, run) => el("button", { className: "btn", textContent: text, onclick: () => attempt(run) });
   return [
     data.task && rowOf("Start Jarvis when you log in", "", [switchControl(data.task !== "Disabled", (on, box) =>
       attempt(async () => { data.task = await api().set_run_at_login(on); }, () => { box.checked = !on; }), "Start Jarvis when you log in")]),
-    rowOf("Position on screen", "Drag the notch along the top edge. This puts it back in the middle.",
-      [button("Reset", () => api().reset_pill(), "It moves back when Jarvis restarts.")]),
     rowOf("Files", "What Jarvis heard and did, your reminders and notes.",
       [button("Open log", () => api().open_log()), button("Open folder", () => api().open_data())]),
   ].filter(Boolean);
+}
+
+// --- where the notch is ----------------------------------------------------------------
+// This isn't a line in .env: Jarvis looks at the choice itself (voice/displays.py),
+// so it moves at once, without Save.
+const SIDES = [["left", "Left", 25], ["center", "Middle", 50], ["right", "Right", 75]];
+async function placeNotch(display, side) {
+  screens = await api().place_notch(display, side);
+  drawStage();
+}
+async function loadScreens() {
+  const now = await api().displays();
+  if (JSON.stringify(now) === JSON.stringify(screens)) return;     // plugged in, unplugged, or dragged by hand
+  screens = now; drawStage();
+}
+function drawStage() { $("stage")?.replaceWith(stageNode()); }
+// The screens as they stand on your desk, drawn to scale, each with the notch on it.
+function stageNode() {
+  const { list, display, side } = screens, box = el("div", { id: "stage" });
+  const chosen = list.some(s => s.id === display) ? display : "";     // "": it goes where you are
+  const at = SIDES.find(([id]) => id === side)[2];
+  const map = el("div", { className: "map" });
+  const [left, top, right, bottom] = [0, 1, 2, 3].map(i => Math[i < 2 ? "min" : "max"](...list.map(s => s.area[i])));
+  const scale = Math.min(560 / (right - left), 150 / (bottom - top)), gap = 12;
+  const columns = [...new Set(list.map(s => s.area[0]))].sort((a, b) => a - b);
+  const wide = (right - left) * scale + gap * (columns.length - 1);
+  for (const s of list) {
+    const [l, t, r, b] = s.area, lit = !chosen || chosen === s.id;
+    const notch = el("i"); notch.style.left = at + "%"; notch.style.opacity = lit ? 1 : 0;
+    const node = el("button", { className: "screen", onclick: () => attempt(() => placeNotch(s.id, side)) }, notch, el("span", {}, s.name));
+    node.setAttribute("aria-label", `Keep the notch on ${s.name}`);
+    node.setAttribute("aria-pressed", chosen === s.id);
+    Object.assign(node.style, { width: `${(r - l) * scale}px`, height: `${(b - t) * scale}px`, top: `${(t - top) * scale + (204 - (bottom - top) * scale) / 2}px`,
+      left: `calc(50% + ${(l - left) * scale + gap * columns.indexOf(l) - wide / 2}px)` });
+    map.append(node);
+  }
+  const where = el("select", { className: "field", onchange: () => attempt(() => placeNotch(where.value, side)) },
+    el("option", { value: "follow", selected: !chosen }, "The screen I'm using"),
+    ...list.map(s => el("option", { value: s.id, selected: s.id === chosen }, s.name)));
+  where.setAttribute("aria-label", "Show Jarvis on");
+  const pick = el("div", { className: "pick" }, ...SIDES.map(([id, label]) => {
+    const b = el("button", { textContent: label, onclick: () => attempt(() => placeNotch(display, id)) });
+    b.setAttribute("aria-pressed", id === side);
+    return b;
+  }));
+  const away = display !== "follow" && !chosen ? "The screen you chose isn't connected. Until it is, Jarvis goes where you are." : "";
+  box.append(el("div", { className: "stage" }, map), el("div", { className: "rows" }, rowOf("Show Jarvis on", away, [where]), rowOf("Position", "", [pick])));
+  return box;
 }
 
 function sectionNode(s) {
   const basic = s.settings.filter(r => !r.advanced && useful(r)).map(row);
   const deep = s.settings.filter(r => r.advanced && useful(r));
   if (s.name === "App") basic.push(...appRows());
-  const node = el("section", { id: "s-" + s.name }, el("h2", {}, s.name), el("div", { className: "rows" }, ...basic));
+  const node = el("section", { id: "s-" + s.name }, s.name === "Display" && stageNode(), el("div", { className: "rows" }, ...basic));
   if (deep.length) {
     const fold = el("details", { open: opened.has(s.name) || deep.some(r => r.env in errors),
-      ontoggle: () => fold.open ? opened.add(s.name) : opened.delete(s.name) }, el("summary", {}, "Advanced"), ...deep.map(row));
+      ontoggle: () => fold.open ? opened.add(s.name) : opened.delete(s.name) }, el("summary", {}, "Advanced"), el("div", { className: "rows" }, ...deep.map(row)));
     node.append(fold);
   }
   return node;
@@ -680,7 +817,9 @@ function sectionNode(s) {
 // shows every match, folded or not.
 function drawSections() {
   const query = $("find").value.trim().toLowerCase();
-  if (!query) return $("sections").replaceChildren(...data.sections.map(sectionNode));
+  const shown = data.sections.find(s => s.name === here);
+  $("section").textContent = query ? "Search" : shown.name;
+  if (!query) return $("sections").replaceChildren(sectionNode(shown));
   const hit = (s, r) => query.split(/\s+/).every(w => `${r.label} ${r.hint} ${s.name} ${r.env}`.toLowerCase().includes(w));
   const found = data.sections.map(s => [s, s.settings.filter(r => hit(s, r))]).filter(([, rows]) => rows.length);
   $("sections").replaceChildren(...found.map(([s, rows]) => el("section", {}, el("h2", {}, s.name), el("div", { className: "rows" }, ...rows.map(row)))),
@@ -692,7 +831,9 @@ function redraw(env, markNew = false) {
   if ($("find").value.trim()) drawSections();
   else {
     const s = data.sections.find(x => x.settings.some(r => r.env === env));
-    const old = $("s-" + s.name), before = new Set([...old.querySelectorAll("[data-env]")].map(n => n.dataset.env));
+    const old = $("s-" + s.name);
+    if (!old) return;         // another section is open
+    const before = new Set([...old.querySelectorAll("[data-env]")].map(n => n.dataset.env));
     const next = sectionNode(s);
     if (markNew) next.querySelectorAll("[data-env]").forEach(n => before.has(n.dataset.env) || n.classList.add("new"));
     old.replaceWith(next);
@@ -702,36 +843,50 @@ function redraw(env, markNew = false) {
 }
 
 // --- menu ----------------------------------------------------------------------------------
-// Pictures from the icon font Windows ships. A new section in schema.py still
-// appears, just without one until it is added here.
-const PAGES = [["home", "Home", "\uE80F"], ["history", "History", "\uE81C"], ["routines", "Routines", "\uE9D5"], ["shortcuts", "Shortcuts", "\uE945"]];
-const ICONS = { You: "\uE77B", Activation: "\uE765", Voice: "\uE767", Hearing: "\uE720", Brain: "\uE99A",
-  Cursor: "\uE7C9", Permissions: "\uE72E", "Keys and integrations": "\uE8D7", App: "\uE713" };
-let here = "";              // the settings section being read
-const menuButtons = new Map();   // "page:home" or "section:Voice" -> its button
+// Pictures from the icon font Windows ships, each on a tile of its own colour
+// (at the top, at the bottom). A new section in schema.py still appears, just
+// with a grey tile, until it is added here.
+const PAGES = [["home", "Home"], ["history", "History"], ["routines", "Routines"], ["shortcuts", "Shortcuts"]];
+const TILES = { history: ["\uE81C", "#58c4c6", "#2a8f9c"], routines: ["\uE9D5", "#b083ff", "#7a48e4"], shortcuts: ["\uE945", "#ffab4d", "#f27a0c"],
+  You: ["\uE77B", "#62a5ff", "#2c6cf0"], Activation: ["\uE765", "#8683ff", "#5552d8"], Voice: ["\uE767", "#ff7d9f", "#ea3c70"],
+  Hearing: ["\uE720", "#ff8468", "#ec4a34"], Brain: ["\uE99A", "#4fd0b4", "#1c9f88"], Display: ["\uE7F4", "#56bdfb", "#1583dc"],
+  Cursor: ["\uE7C9", "#fccb4c", "#e79c05"], Permissions: ["\uE72E", "#5fd07c", "#2ba250"],
+  "Keys and integrations": ["\uE8D7", "#9d9da6", "#6b6b74"], App: ["\uE713", "#9d9da6", "#6b6b74"] };
+let here = "";              // the settings section that is open
+const menuButtons = new Map();   // "page:history" or "section:Voice" -> its button
 
 function buildMenu() {
-  const button = (key, glyph, label, onclick) => {
-    const b = el("button", { onclick }, icon(glyph), label);
+  const button = (key, name, label, onclick) => {
+    const [glyph, above, below] = TILES[name] ?? ["\uE713", "", ""];
+    const tile = el("span", { className: "tile", textContent: glyph });
+    tile.setAttribute("aria-hidden", "true");
+    if (above) { tile.style.setProperty("--a", above); tile.style.setProperty("--b", below); }
+    const b = el("button", { onclick }, tile, label);
     menuButtons.set(key, b);
     return b;
   };
-  let group = data.sections[0].group;
-  $("menu").replaceChildren(
-    ...PAGES.map(([id, label, glyph]) => button("page:" + id, glyph, label, () => { leaveSearch(); show(id); })),
-    el("hr"),
-    ...data.sections.map(s => {
-      const b = button("section:" + s.name, ICONS[s.name] ?? "", s.name, () => {
-        const wasHere = page === "settings";
-        leaveSearch(); show("settings");
-        here = s.name; drawMenu();
-        // Coming from another page there is nothing to scroll past: jump.
-        $("s-" + s.name).scrollIntoView({ behavior: wasHere && !still.matches ? "smooth" : "auto" });
-      });
-      if (s.group !== group) b.classList.add("gap");
+  const says = el("span", { id: "state" });
+  says.setAttribute("role", "status");
+  const me = el("button", { className: "me", onclick: () => { leaveSearch(); show("home"); } }, markCopy(), el("div", {}, el("b", {}, "Jarvis"), says));
+  menuButtons.set("page:home", me);
+  let group = "";
+  $("menu").replaceChildren(me,
+    ...PAGES.slice(1).map(([id, label]) => button("page:" + id, id, label, () => { leaveSearch(); show(id); })),
+    ...data.sections.map((s, i) => {
+      const b = button("section:" + s.name, s.name, s.name, () => openSection(s.name));
+      if (!i || s.group !== group) b.classList.add("gap");
       group = s.group;
       return b;
     }));
+}
+function openSection(name) {
+  leaveSearch();
+  if (name !== here || page !== "settings") {
+    here = name; drawSections(); $("v-settings").scrollTop = 0;
+    const box = $("sections"); box.classList.remove("fresh"); void box.offsetWidth; box.classList.add("fresh");
+    if (name === "Display") attempt(loadScreens);
+  }
+  show("settings");
 }
 function drawMenu() {
   for (const [key, b] of menuButtons) {
@@ -746,18 +901,8 @@ function drawMenu() {
     if (!unsaved) dot?.remove();
   }
 }
-// The menu marks the section you are reading: the last one that has passed the top quarter of the page.
-function markHere() {
-  const sections = [...document.querySelectorAll("#sections > section[id]")];
-  if (!sections.length) return;
-  const view = $("v-settings"), atEnd = view.scrollTop + view.clientHeight >= view.scrollHeight - 4;
-  const seen = sections.filter(s => s.getBoundingClientRect().top < view.clientHeight * .3);
-  const now = (atEnd && view.scrollTop > 0 ? sections.at(-1) : seen.at(-1) ?? sections[0]).id.slice(2);
-  if (now !== here) { here = now; drawMenu(); }
-}
-$("v-settings").addEventListener("scroll", markHere, { passive: true });
 document.querySelectorAll(".view").forEach(v =>
-  v.addEventListener("scroll", () => v.classList.toggle("scrolled", v.scrollTop > 4), { passive: true }));
+  v.addEventListener("scroll", () => v.classList.toggle("scrolled", v.scrollTop > 12), { passive: true }));
 
 // --- pages ------------------------------------------------------------------------------------
 const loaders = { home: loadHome, history: loadHistory, routines: loadRoutines, shortcuts: loadShortcuts };
@@ -772,9 +917,11 @@ function show(next) {
 const key = name => el("kbd", {}, keyLabel(name));
 const keysNow = () => KEYS.map(env => value(setting(env)));
 function drawStatus() {
-  $("mark").dataset.state = state;
-  $("state").textContent = { off: "Jarvis isn't running", starting: "Jarvis is starting", ready: "Jarvis is ready" }[state];
+  $("mark").dataset.state = $("mark-small").dataset.state = state;
+  $("state").textContent = { off: "Not running", starting: "Starting", ready: "Ready" }[state];
   $("restart").textContent = state === "off" ? "Start" : "Restart";
+  $("restart").classList.toggle("main", state === "off");
+  if (state !== "ready") return $("how").replaceChildren(state === "off" ? "Jarvis isn't running." : "Jarvis is starting.");
   // How you start a request, with the keys as they are set right now.
   const [talk, type] = keysNow();
   const ways = [];
@@ -884,7 +1031,7 @@ function weekBlock() {
   const most = Math.max(...w.days.map(d => d.count));
   const weekday = d => WEEKDAYS[new Date(d.date + "T12:00").getDay()];
   const chart = el("div", { className: "chart" }, ...w.days.map((d, i) => {
-    const bar = el("i"); bar.style.height = `${d.count ? Math.max(6, Math.round(52 * d.count / most)) : 3}px`;
+    const bar = el("i"); bar.style.height = `${d.count ? Math.max(6, Math.round(74 * d.count / most)) : 3}px`;
     const col = el("div", { className: (i === 6 ? "today " : "") + (d.count ? "" : "zero") },
       el("span", {}, d.count ? String(d.count) : " "), bar, el("span", {}, i === 6 ? "Today" : weekday(d).slice(0, 3)));
     col.title = `${weekday(d)}: ${d.count} request${d.count === 1 ? "" : "s"}`;
@@ -892,12 +1039,9 @@ function weekBlock() {
   }));
   chart.setAttribute("role", "img");
   chart.setAttribute("aria-label", "Requests per day, last 7 days: " + w.days.map(d => `${weekday(d)} ${d.count}`).join(", "));
-  const ms = w.median_ms;
-  return block("This week", null, el("div", { className: "card" }, el("div", { className: "stats" },
+  return block("This week", null, el("div", { className: "card week" }, el("div", {},
     stat(String(w.total), "", w.total === 1 ? "request" : "requests"),
-    stat(String(Math.round(w.local_share * 100)), "%", "answered without the model"),
-    ms === null ? stat("None", "", "answers were timed")
-      : stat(ms < 950 ? (Math.max(ms, 10) / 1000).toFixed(2) : (ms / 1000).toFixed(1), "s", "typical wait for an answer")), chart));
+    stat(String(Math.round(w.local_share * 100)), "%", "answered without the model")), chart));
 }
 
 function recentBlock() {
@@ -905,7 +1049,7 @@ function recentBlock() {
   const all_ = el("button", { className: "btn link", textContent: "Show all", onclick: () => show("history") });
   return block("Recent", all_, el("div", { className: "card" }, ...home.recent.map(e =>
     el("button", { className: "item", onclick: () => { open_.add(e.id); show("history"); } },
-      el("span", { className: "grow" }, el("span", { className: "name one" }, e.text), el("span", { className: "soft one" }, e.error || e.reply)),
+      el("span", { className: "grow" }, el("span", { className: "name one" }, e.text), el("span", { className: "soft one" + (e.error ? " failed" : "") }, e.error || e.reply)),
       el("span", { className: "soft num" }, timeOf(new Date(e.at)))))));
 }
 
@@ -1000,7 +1144,7 @@ function entryNode(e) {
   };
   return el("div", { className: "entry" }, said, el("div", { className: "meta" },
     el("span", { className: "soft" }, timeOf(new Date(e.at))),
-    el("span", { className: "soft" }, HOW[e.path] ?? ""),
+    el("span", { className: "soft path" }, HOW[e.path] ?? ""),
     el("div", { className: "acts" },
       SPOKEN.includes(e.trigger) && tool("\uE70F", "Fix a word", () => fixWord(fixing?.id === e.id ? null : e.id)),
       tool("\uE72C", "Ask again", () => send(e.text)),
@@ -1369,7 +1513,9 @@ async function save() {
   const wrong = Object.keys(errors);
   if (wrong.length) {
     $("find").value = "";
-    // A setting whose switch is off is hidden: an error on it must still be seen.
+    // Open the section with the first of them (or stay, if this one has any).
+    const sick = data.sections.filter(s => s.settings.some(r => r.env in errors));
+    if (!sick.some(s => s.name === here)) here = sick[0].name;
     show("settings"); drawSections();
     const first = document.querySelector(wrong.map(env => `[data-env=${env}]`).join());
     first?.scrollIntoView({ block: "center" });
@@ -1415,7 +1561,6 @@ $("find").oninput = () => {
   } else {
     drawSections();
     if (beforeSearch) { show(beforeSearch); beforeSearch = ""; }
-    markHere();
   }
   drawMenu();
 };
@@ -1427,7 +1572,16 @@ addEventListener("keydown", e => {
   if (e.key === "Escape" && document.activeElement === $("find")) { $("find").value = ""; $("find").oninput(); }
 });
 
-// The title bar is Windows' own: tell Python which colour the page has now.
+// --- the window's buttons (settings/frame.py does the work) ---------------------------------------------
+for (const [id, what] of [["w-min", "minimise"], ["w-max", "maximise"], ["w-close", "close"]]) $(id).onclick = () => attempt(() => api().window_button(what));
+$("grab").onpointerdown = e => { if (e.button === 0) attempt(() => api().window_button("upper edge")); };
+addEventListener("resize", () => {
+  const full = innerHeight >= screen.availHeight - 2 && innerWidth >= screen.availWidth - 2;
+  $("w-max").textContent = full ? "\uE923" : "\uE922"; $("w-max").setAttribute("aria-label", full ? "Restore" : "Maximise");
+  $("grab").hidden = full;
+});
+
+// The see-through material is Windows' own: tell it whether the page is dark now.
 const dark = matchMedia("(prefers-color-scheme: dark)");
 dark.addEventListener("change", () => attempt(() => api().theme(dark.matches)));
 
@@ -1440,12 +1594,14 @@ async function tick() {
   if (page === "home" && beat % 2 === 0) await loadHome();
   else if (page !== "home" && page !== "settings" && beat % 4 === 0) await loaders[page]();
   if (page === "home") drawHome();
+  if (page === "settings" && here === "Display" && beat % 2 === 0) await loadScreens();
 }
 
 function start() {
   attempt(async () => {
     data = await api().state();
-    state = data.status;
+    state = data.status; screens = data.screens;
+    document.documentElement.classList.toggle("glass", data.glass);
     here = data.sections[0].name;
     buildMenu(); drawSections(); drawStatus(); drawBar(); greet();
     show(data.page || "home");

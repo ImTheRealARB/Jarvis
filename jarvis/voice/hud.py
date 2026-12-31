@@ -13,20 +13,15 @@ edge to say something and goes back into it:
     ----[ (o) It is 24 degrees ]----     speaking / reply: opens into a card
 
 The orb at the left (the "lead") is the only thing that says which state this
-is. It is a ball made of small lights, and it is alive:
-  your voice     rings of light run outwards from its middle, as loud as you are
-  working        bands of light wind round it, as if it turned
-  Jarvis speaks  a wave runs through it
-  at rest        a still ball: a reply, a question, the typing box
+is. It is a core of light in one fine ring, and it is alive:
+  your voice     cyan: the ring moves like a string, as loud as you are
+  working        two rings turn over and over, with one gold spark
+  Jarvis speaks  blue: rings run from the core outwards
+  at rest        still: a reply, a question. It leans towards the mouse
   red, "!"       something went wrong
   grey square    stopped (two grey bars on the sliver: listening is paused)
-A fine ring shows time: how far through a spoken sentence Jarvis is, or how
-long before a reply tucks away or the microphone closes. It goes round the
-Stop or Copy button, or round the orb when the card has neither.
-
-The idea of showing a voice as a field of small lights, and of letting its
-history travel outwards from the middle, comes from Hex's "dot scope"
-(github.com/anomalyco/hex, MIT). The ball and its drawing are Jarvis's own.
+A fine ring round the Stop button shows time, where time matters: how far
+through a spoken sentence Jarvis is, or how long before the microphone closes.
 
 Sizes here are in "logical" pixels: what they measure on a 100% screen. The
 Renderer is told the screen's scale (1.5 on a 150% screen) and works each
@@ -58,29 +53,34 @@ CW, CH = 640, 450            # the window; everything outside the notch and its 
 CX = CW / 2                  # the middle of the notch at rest; its top is the window's top, the screen's edge
 ROW = 44.0                   # height of a notch with one line in it
 REST_W, REST_H = 72.0, 7.0   # the sliver that waits
-CORNER = 20.0                # the largest radius of the two lower corners
+CORNER, CORNER_TALL = 20.0, 28.0  # the two lower corners' radius: with one row, and at most (a bigger surface is rounder)
 FLARE = 11.0                 # the curve at the top, where the notch runs into the edge of the screen
-LEAD_X = 26.0                # from the left edge to the middle of the orb
-TEXT_X = 51.0                # from the left edge to the words
+LEAD_X = 25.0                # from the left edge to the middle of the orb
+TEXT_X = 49.0                # from the left edge to the words
 RIGHT_ROOM = 44.0            # room at the right end for the round Stop / Copy button
 PAD_R = 20.0                 # right padding when there is no button there
-PAD_Y = 12.0                 # above the first row of words and below the last
+PAD_Y = 12.0                 # above the first row of words...
+PAD_END = 15.0               # ...and below the last one of a card with several
 INSET = 8.0                  # buttons sit this far inside the edge, so their curve matches the notch's
-TITLE_H, BODY_H, STEP_H = 20.0, 21.0, 19.0  # row heights
+TITLE_H, BODY_H, STEP_H = 20.0, 22.0, 20.0  # row heights
 BUTTON_H, BUTTON_GAP = 32.0, 10.0           # the row of buttons (Yes, No, Try again...)
-APP_ICON = 22.0              # an app's own icon in a row of the command bar
+APP_ICON = 26.0              # the picture of a row of the command bar: an app's icon, or a coloured tile
 ACTION_R = 14.0              # the round button at the right end (Stop, Copy, Send)
 MAX_LINES = 10               # reply lines shown at once; the rest scrolls
 MAX_STEPS = 4                # finished steps listed at once (the newest)
-WIDTHS = (220.0, 320.0, 440.0, 560.0)       # a notch with words only ever has one of these widths
-INPUT_W = 560.0              # the command bar...
-FIELD_H, FIELD_LINE = 52.0, 24.0  # ...its text row, and each further line of a long text
-RESULT_H, ANSWER_H = 42.0, 66.0   # ...and what it found: a row, and a row with an answer in it
+MIN_W, MAX_W = 150.0, 560.0  # a notch with words is as wide as they are, between these two...
+STEP_W, STEP_LIVE = 8.0, 80.0  # ...in steps this wide. Your own words are still coming in: bigger steps, or it would twitch
+INPUT_W = 580.0              # the command bar...
+FIELD_H, FIELD_LINE = 54.0, 25.0  # ...its text row, and each further line of a long text
+RESULT_H, ANSWER_H = 44.0, 70.0   # ...and what it found: a row, and a row with an answer in it
 LIVE_H = 26.0                # the sliver while a timer runs
-LEVEL_W = 300.0              # the notch that shows a level (volume, brightness)
+LEVEL_W = 290.0              # the notch that shows a level (volume, brightness)
 HERO_X = 24.0                # an answer card: from the left edge to its words...
-HERO_LABEL, HERO_VALUE, HERO_DETAIL = 19.0, 46.0, 19.0  # ...and its three rows
-TREND_W, TREND_H = 132.0, 44.0
+HERO_LABEL, HERO_VALUE, HERO_DETAIL = 20.0, 50.0, 20.0  # ...and its three rows
+HERO_PICTURE = 56.0          # ...and the weather at its right end
+TREND_W, TREND_H = 148.0, 52.0
+KEYCAP_H = 19.0              # a key's name, drawn as a small key
+SEGMENT_X = 38.0             # in the Talk and Type buttons: from their left edge to the word
 ORB_R = 20.0                 # how close to the middle of the orb a click counts as "talk"
 SHADOW_SIDE, SHADOW_BOTTOM = 34.0, 40.0  # how far the shadow reaches past the notch
 
@@ -88,12 +88,18 @@ SHADOW_SIDE, SHADOW_BOTTOM = 34.0, 40.0  # how far the shadow reaches past the n
 # --- text ------------------------------------------------------------------------
 # name: (size in logical pixels, weight). Three steps of hierarchy: title,
 # body (what you read) and small (the quiet rest).
-_TYPE = {"title": (14, 600), "body": (15, 400), "small": (12.5, 400),
-         "button": (13, 600), "key": (12, 400), "field": (18, 400), "live": (12.5, 600),
-         "hero": (40, 350), "big": (24, 500), "delta": (15, 600)}
+_TYPE = {"title": (14, 600), "body": (15, 400), "small": (12.5, 400), "label": (13, 600),
+         "button": (13, 600), "key": (11, 500), "field": (19, 400), "live": (12.5, 600),
+         "hero": (44, 400), "big": (25, 500), "delta": (15, 600)}
+_CAPITAL = 0.7  # how tall a capital letter of this face is, as a part of its size
 # Large letters look too far apart at their normal spacing, so they are pulled
 # together a little (a fraction of the size). Small ones are left alone.
-_TIGHTER = {"hero": -0.028, "big": -0.014, "field": -0.004}
+_TIGHTER = {"hero": -0.03, "big": -0.016, "field": -0.006}
+# Letters are drawn this many times too large and shrunk. Drawn at their real
+# size they are bent to fit whole pixels ("hinting"), which leaves small text
+# unevenly spaced; shrunk, every letter keeps its shape and its place.
+_LARGER = 6
+_THICKEN = 0.8  # light letters on black look thinner than they are: this evens it out (1 = leave as it is)
 _TABULAR = ("live",)  # "tabular figures": every digit takes the same room, so a ticking clock stays still
 
 
@@ -105,16 +111,20 @@ def font(kind: str, k: float = 1.0):
         from PIL import ImageFont
 
         # Windows 10 has no Segoe Fluent Icons, so it gets the older set.
-        return ImageFont.truetype(new if os.path.exists(new) else new.replace("SegoeIcons", "segmdl2"), 15 * k)
+        return ImageFont.truetype(new if os.path.exists(new) else new.replace("SegoeIcons", "segmdl2"), 15 * k * _LARGER)
     if kind not in _TYPE:
         raise ValueError(f"no such lettering: {kind}")
     size, weight = _TYPE[kind]
-    return style.font(size * k, weight)
+    return style.font(size * k * _LARGER, weight, optical=size)
 
 
 ICONS = {"mic": "\ue720", "keys": "\ue765", "gear": "\ue713", "send": "\ue74a", "copy": "\ue8c8", "done": "\ue73e",
          "volume": "\ue767", "mute": "\ue74f", "bright": "\ue706", "enter": "\ue751",
-         "app": "\ue737", "command": "\ue945", "routine": "\ue768", "recent": "\ue81c", "ask": "\ue8bd"}
+         "app": "\ue737", "command": "\ue945", "routine": "\ue9d5", "recent": "\ue81c", "ask": "\ue8bd"}
+# The tile behind each kind of row in the command bar: (its colour at the top, at the bottom).
+TILES = {"app": ((112, 120, 140), (78, 84, 102)), "command": ((94, 146, 255), (52, 98, 235)),
+         "routine": ((176, 128, 255), (124, 74, 230)), "recent": ((126, 128, 138), (86, 88, 98)),
+         "ask": ((82, 200, 235), (32, 140, 210))}
 
 
 _measure_at = 1.0  # the screen scale text is measured at (set_scale)
@@ -122,8 +132,8 @@ _measure_at = 1.0  # the screen scale text is measured at (set_scale)
 
 def set_scale(k: float) -> None:
     """
-    Measure text at the scale it will be drawn at. Letters are fitted to whole
-    pixels, so a word is not exactly 1.5 times as wide on a 150% screen.
+    Measure text at the scale it will be drawn at, so what is measured is
+    exactly what is drawn.
     """
     global _measure_at
     if k != _measure_at:
@@ -146,8 +156,8 @@ def width_of(text: str, kind: str) -> float:
     f = font(kind, _measure_at)
     if kind in _TABULAR:
         cell = _digit_cell(f)
-        return sum(_advance(f, c, cell) for c in text) / _measure_at
-    return f.getlength(text) / _measure_at + _TIGHTER.get(kind, 0.0) * _TYPE[kind][0] * len(text)
+        return sum(_advance(f, c, cell) for c in text) / _measure_at / _LARGER
+    return f.getlength(text) / _measure_at / _LARGER + _TIGHTER.get(kind, 0.0) * _TYPE[kind][0] * len(text)
 
 
 @functools.lru_cache(maxsize=256)
@@ -296,7 +306,7 @@ class Card:
 
 BUTTON_WORDS = {"yes": "Yes, do it", "no": "No", "retry": "Try again", "log": "Open log", "settings": "Open settings", "resume": "Resume listening"}
 _PLACEHOLDERS = {"listening...", "listening", "listening for follow-up..."}
-TEXT_MAX = WIDTHS[-1] - TEXT_X - RIGHT_ROOM - 4  # the widest a line can be (about 70 characters)
+TEXT_MAX = MAX_W - TEXT_X - RIGHT_ROOM - 4  # the widest a line can be (about 70 characters)
 
 
 def layout_card(snap: Snapshot, now: float) -> Card | None:
@@ -385,10 +395,10 @@ def has_lead(card: Card | None) -> bool:
 
 def hero_width(g: Glance) -> float:
     """The room a large answer needs, from its left edge to the end of its trend line."""
-    value = width_of(g.value, "hero") + (HERO_VALUE if g.icon in pictures.WEATHER else 0)
+    value = width_of(g.value, "hero")
     value += width_of(g.delta, "delta") + 12 if g.delta else 0
-    words = max(width_of(g.label, "small") + RIGHT_ROOM, width_of(g.detail, "small"), value)
-    return words + (TREND_W + 28 if len(g.trend) > 1 else 0)
+    words = max(width_of(g.label, "label") + RIGHT_ROOM, width_of(g.detail, "small"), value)
+    return words + (TREND_W + 32 if len(g.trend) > 1 else HERO_PICTURE + 36 if g.icon in pictures.WEATHER else 0)
 
 
 def content_height(card: Card) -> float:
@@ -398,7 +408,7 @@ def content_height(card: Card) -> float:
     if card.glance is not None:
         g = card.glance
         h = 4 + (HERO_LABEL if g.label else 0) + HERO_VALUE + (HERO_DETAIL if g.detail else 0) + 2
-        return h + (8 + visible_lines(card) * BODY_H if card.lines else 0)
+        return h + (12 + visible_lines(card) * BODY_H if card.lines else 0)
     h = TITLE_H if card.title else 0.0
     if card.title and (card.steps or card.lines):
         h += 2
@@ -409,8 +419,9 @@ def content_height(card: Card) -> float:
 
 
 def _card_height(card: Card) -> float:
-    below = BUTTON_GAP + BUTTON_H + INSET if card.buttons else PAD_Y
-    return max(ROW, PAD_Y + content_height(card) + below)
+    below = BUTTON_GAP + BUTTON_H + INSET + 2 if card.buttons else PAD_END
+    tall = PAD_Y + content_height(card) + below
+    return tall if card.buttons or content_height(card) > BODY_H else ROW
 
 
 @dataclass(frozen=True)
@@ -425,51 +436,58 @@ class Shape:
 CLOSED = Shape(0.0, -REST_W / 2, REST_W / 2, REST_H)
 
 
+def _keycap_width(key: str) -> float:
+    return width_of(key, "key") + 12 if key else 0.0
+
+
 def _segment_width(word: str, key: str) -> float:
-    """A Talk or Type button: icon, word and, quietly, the key that does the same."""
-    return 14 + 8 + 8 + width_of(word, "title") + (8 + width_of(key, "key") if key else 0) + 14
+    """Talk or Type among the resting notch's controls: its picture, the word and, on a small key, what does the same."""
+    return SEGMENT_X + width_of(word, "title") + (9 + _keycap_width(key) if key else 0) + 9
+
+
+def _fitting(need: float, step: float = STEP_W) -> float:
+    """The width for words that need this much room."""
+    return min(max(math.ceil(need / step) * step, MIN_W), MAX_W)
 
 
 def shape_for(card: Card | None, at_least: float = 0.0) -> Shape:
     """
-    The notch's shape for a card, centred on the spot where it rests. Widths
-    come from a short list (WIDTHS): a notch that hugged its text exactly
-    would twitch with every word of a live reply. at_least: don't get narrower
-    than this.
+    The notch's shape for a card. It is always the same distance to the left
+    and to the right of the spot where it rests, so an open notch is as
+    centred as a closed one. at_least: don't get narrower than this (see
+    "widest" in indicator.py).
     """
     if card is None:
         return CLOSED
-    if card.kind == "controls":  # the orb stays where the sliver was; buttons come out on both sides
-        return Shape(0.0, -(ORB_R + _segment_width("Talk", card.keys[0]) + 6),
-                     ORB_R + _segment_width("Type", card.keys[1]) + 4 + 32 + 6, ROW)
+    if card.kind == "controls":
+        w = 6 + _segment_width("Talk", card.keys[0]) + 2 + _segment_width("Type", card.keys[1]) + 2 + 36 + 6
+        return Shape(LEAD_X - w / 2, -w / 2, w / 2, ROW)
     if card.kind == "input":
         w = INPUT_W
         h = field_height(card) + (sum(result_heights(card)) + INSET if card.results else 0)
-        return Shape(LEAD_X + 1 - w / 2, -w / 2, w / 2, h)
+        return Shape(LEAD_X + 3 - w / 2, -w / 2, w / 2, h)
     if card.kind == "live":
         w = 12 + 12 + 7 + width_of(card.title, "live") + (6 + width_of(card.timer, "key") if card.timer else 0) + 13
         return Shape(18 - w / 2, -w / 2, w / 2, LIVE_H)
     if is_level(card):
         return Shape(LEAD_X - LEVEL_W / 2, -LEVEL_W / 2, LEVEL_W / 2, ROW)
+    buttons = sum(_button_width(b) + 6 for b in card.buttons)
+    lines = [width_of(line, "body") for line in card.lines]
     if card.glance is not None:
-        lines = max((width_of(line, "body") for line in card.lines), default=0) + RIGHT_ROOM
-        buttons = sum(_button_width(b) + 6 for b in card.buttons)
-        need = 2 * HERO_X + max(hero_width(card.glance), lines, buttons)
-        w = max(next((w for w in WIDTHS[1:] if w >= need), WIDTHS[-1]), at_least)
+        need = 2 * HERO_X + max(hero_width(card.glance), max(lines, default=0) + 8, buttons)
+        w = max(_fitting(need), at_least)
         return Shape(LEAD_X - w / 2, -w / 2, w / 2, _card_height(card))
     title = width_of(card.title, "title")
-    steps = [width_of(what, "small") + 16 for what in card.steps]  # 16: the tick before it
-    lines = [width_of(line, "body") for line in card.lines]
-    buttons = sum(_button_width(b) + 6 for b in card.buttons)
-    widest = max([title, buttons, width_of(card.foot, "small"), *steps, *lines])
-    need = TEXT_X + widest + (RIGHT_ROOM if card.stop or card.copy else PAD_R) + 2
-    w = max(next((w for w in WIDTHS if w >= need), WIDTHS[-1]), at_least)
+    steps = [width_of(what, "small") + 18 for what in card.steps]  # 18: the tick before it
+    widest = max([title, width_of(card.foot, "small"), *steps, *lines])
+    need = max(TEXT_X + widest + (RIGHT_ROOM + 6 if card.stop or card.copy else PAD_R), buttons + 2 * INSET + 4)
+    w = max(_fitting(need, STEP_LIVE if card.voice == "you" else STEP_W), at_least)
     return Shape(LEAD_X - w / 2, -w / 2, w / 2, _card_height(card))
 
 
 def input_spans(card: Card) -> tuple[tuple[int, int], ...]:
     """The typed text's lines, as positions in it."""
-    room = INPUT_W - TEXT_X - RIGHT_ROOM - 12
+    room = INPUT_W - TEXT_X - RIGHT_ROOM - 16
     return wrap_spans(card.text, "field", room) or ((0, 0),)
 
 
@@ -526,12 +544,11 @@ def regions(look: Look, card: Card) -> list[Region]:
     """
     left, top, right, bottom = plate_box(look)
     if card.kind == "controls":
-        mid = CX + look.lead
-        talk = mid - ORB_R - _segment_width("Talk", card.keys[0])
-        type_end = mid + ORB_R + _segment_width("Type", card.keys[1])
-        return [("mic", talk, top + 6, mid - ORB_R, bottom - 6),
-                ("keys", mid + ORB_R, top + 6, type_end, bottom - 6),
-                ("gear", type_end + 4, top + 6, type_end + 36, bottom - 6)]
+        talk_end = left + 6 + _segment_width("Talk", card.keys[0])
+        type_end = talk_end + 2 + _segment_width("Type", card.keys[1])
+        return [("mic", left + 6, top + 6, talk_end, bottom - 6),
+                ("keys", talk_end + 2, top + 6, type_end, bottom - 6),
+                ("gear", type_end + 2, top + 6, type_end + 38, bottom - 6)]
     if card.kind == "live":
         return []
     if card.kind == "input":
@@ -550,7 +567,7 @@ def regions(look: Look, card: Card) -> list[Region]:
         found.append(("stop" if card.stop else "copy", x - ACTION_R, y - ACTION_R, x + ACTION_R, y + ACTION_R))
     # Buttons line up from the right, the likely next step outermost.
     x = right - INSET - 2
-    y = bottom - INSET - BUTTON_H
+    y = bottom - INSET - 2 - BUTTON_H
     for name in card.buttons:
         w = _button_width(name)
         found.append((name, x - w, y, x, y + BUTTON_H))
@@ -573,7 +590,7 @@ def element_at(look: Look | None, x: float, y: float) -> str | None:
     if look.card.kind == "live":  # the sliver with a timer in it is still the sliver
         return "orb" if left - 4 <= x <= right + 4 and top - 4 <= y <= bottom + 4 else None
     lx, ly = lead_point(look)
-    if look.card.kind != "input" and has_lead(look.card) and math.hypot(x - lx, y - ly) <= ORB_R:
+    if look.card.kind not in ("input", "controls") and has_lead(look.card) and math.hypot(x - lx, y - ly) <= ORB_R:
         return "orb"
     for name, x0, y0, x1, y1 in regions(look, look.card):
         near = 0 if name.startswith("pick") else 2  # rows touch each other; a round button gets a little extra
@@ -584,21 +601,28 @@ def element_at(look: Look | None, x: float, y: float) -> str | None:
 
 # --- the orb -----------------------------------------------------------------------------
 # A state's look as one row of numbers, so one state cross-fades into the next:
-# two colours (3 + 3: the lights' dim and bright ones), then how much of each
-# pattern there is: your voice, working, Jarvis's voice, still, "!", the square,
-# the timer's ring.
-LISTEN, WORK, SPEAK, CALM, ALERT, HALT, CLOCK = range(6, 13)
+# three colours (9 numbers: the core, the ring, the spark that runs round it),
+# then how much of each kind of movement there is: your voice, working,
+# Jarvis's voice, still, "!", the square, the timer's ring.
+LISTEN, WORK, SPEAK, CALM, ALERT, HALT, CLOCK = range(9, 16)
+# How fast the light runs round the ring (radians a second) for each of the first six of those.
+_TURNING = np.array((1.6, 3.4, 1.5, 0.0, 0.0, 0.0), np.float32)
 
 
 def _tone(rgb: tuple, *parts: int) -> np.ndarray:
-    tone = np.zeros(13, np.float32)
-    tone[:6] = np.array(rgb, np.float32).reshape(-1) / 255
+    tone = np.zeros(16, np.float32)
+    tone[:9] = np.array(rgb, np.float32).reshape(-1) / 255
     tone[list(parts)] = 1
     return tone
 
 
+# Still, with a little life: the light goes on running round the ring.
+_awake = _tone(style.ORB, CALM)
+_awake[[CALM, SPEAK]] = 0.5, 0.5
+
 TONES = {
     "idle":      _tone(style.ORB, CALM),
+    "awake":     _awake,  # the mouse is over the notch
     "listening": _tone(style.ORB_VOICE, LISTEN),
     "thinking":  _tone(style.ORB_WORK, WORK),
     "speaking":  _tone(style.ORB, SPEAK),
@@ -607,129 +631,261 @@ TONES = {
     "stopped":   _tone(style.ORB_OFF, HALT),
     "live":      _tone(style.ORB, CLOCK),
 }
-LIGHT_R = 13.0               # the ball's radius (it swells a little with a voice)
-LEAD_W, LEAD_H = 56.0, 44.0  # the patch it is drawn in, with room for its glow
-_TRAVEL = 16                 # sixtieths of a second a sound takes from the middle of the ball to its edge
+RING_R = 12.6                # the ring's radius...
+CORE_R = 4.6                 # ...and the core's (it swells with a voice)
+LEAD_W, LEAD_H = 44.0, 44.0  # the patch the orb is drawn in, with room for its glow
+WAVE_LIFE = 0.8              # seconds until a ring that was sent out has faded away
+_HEARD = 20                  # how many moments of loudness the ring shows (1/60 s each)
+_SPINS = (2.3, -3.1)         # how fast the two gyroscope rings turn over (radians a second)
 
 
 @dataclass
 class Meter:
     """The orb's moving parts, fed by indicator.py each frame."""
-    level: float = 0.0                       # loudness now, smoothed (0..1)
-    history: np.ndarray = field(default_factory=lambda: np.zeros(_TRAVEL + 1, np.float32))  # newest first
-    time: float = 0.0                        # seconds the patterns have been moving
-    part: float = 0.0                        # how much of a running timer is left (0..1)
-    _since: float = 0.0
+    level: float = 0.0           # loudness now, smoothed (0..1)
+    swell: float = 0.0           # the same, on a soft spring: it shoots past and swings back
+    turn: float = -0.7           # where the light on the ring is (radians); it starts where the still ring looks best
+    flow: float = 0.0            # how far the waves have run
+    part: float = 0.0            # how much of a running timer is left (0..1)
+    heard: np.ndarray = field(default_factory=lambda: np.zeros(_HEARD, np.float32))  # the last moments of loudness, newest first
+    waves: tuple = ()            # the rings sent out: (how old in seconds, how strong), newest last
+    spins: tuple = (0.0, 0.0)    # how far each gyroscope ring has turned over; a multiple of pi is flat
+    lean: tuple = (0.0, 0.0)     # how far the orb leans towards the mouse (right, down; 0..1)
+    shake: float = 9.0           # seconds since something went wrong: it shakes its head
+    _speed: float = 0.0          # of the spring
+    _usual: float = 0.0          # the loudness of the last moment: a syllable stands out above it
+    _doing: int = -1             # which kind of movement was the main one
+    _since: float = 0.0          # time not yet put into `heard`
+    _gaze: tuple = (0.0, 0.0)    # where the mouse was, the last time
 
-    def advance(self, dt: float, level: float, moving: bool = True) -> None:
+    @property
+    def restless(self) -> bool:
+        """Is something still on its way to rest, though the state itself is a still one?"""
+        return bool(self.waves) or self.shake < 0.6 or abs(self._speed) > 0.05 or self.level > 0.01 \
+            or max(abs(v - to) for v, to in zip(self.lean, self._gaze)) > 0.01 or any(abs(math.sin(s)) > 0.01 for s in self.spins)
+
+    def advance(self, dt: float, level: float, moving: bool = True, tone: np.ndarray | None = None,
+                gaze: tuple[float, float] = (0.0, 0.0)) -> None:
+        """
+        tone: the state's look; it says how fast things turn. Adding up small
+        turns keeps a change of state smooth. gaze: where the mouse is, seen
+        from the orb (right, down; 0..1).
+        """
         dt = min(dt, 0.25)  # after a stall, don't jump
-        tau = 0.04 if level > self.level else 0.14  # rise fast, fall slower, like a meter needle
+        tau = 0.05 if level > self.level else 0.16  # rise fast, fall slower, like a meter needle
         self.level += (level - self.level) * (1 - math.exp(-dt / tau))
-        if not moving:  # reduced motion: the ball gets brighter with the voice, and nothing travels
-            self.history[:] = self.level
+        if not moving:  # reduced motion: the orb gets brighter with the voice, and nothing turns
+            self.swell, self.waves, self.spins, self.lean, self.shake, self._speed = self.level, (), (0.0, 0.0), (0.0, 0.0), 9.0, 0.0
             return
-        self.time += dt
-        # A short history of loudness, always 60 values a second, so every
-        # frame rate draws the same rings.
+        speed = float((tone[LISTEN:CLOCK] * _TURNING).sum()) if tone is not None else 1.0
+        self.turn += dt * speed
+        self.flow += dt * min(speed, 1.6)
+
+        # A change of state gives the core a small push, and says what just happened.
+        self.shake += dt
+        doing = int(np.argmax(tone[LISTEN:CLOCK + 1])) + LISTEN if tone is not None else self._doing
+        if doing != self._doing:
+            if self._doing >= 0:
+                self._speed += 5.0
+                if doing == ALERT:
+                    self.shake = 0.0
+                elif self._doing == WORK:
+                    self.waves = (*self.waves[-2:], (0.0, 0.9))  # done: one ring goes out
+            self._doing = doing
+
+        # The spring, in steps of at most 1/120 s: a long step would make it explode.
+        steps = max(1, math.ceil(dt * 120))
+        for _ in range(steps):
+            self._speed += ((self.level - self.swell) * 420 - self._speed * 17) * dt / steps
+            self.swell += self._speed * dt / steps
+
+        # The gyroscope. Working, each ring turns over and over. Afterwards it
+        # goes on to the next place where it is flat, and stays there.
+        ease = 1 - math.exp(-dt / 0.11)
+        if doing == WORK:
+            self.spins = tuple(s + v * dt for s, v in zip(self.spins, _SPINS))
+        else:
+            self.spins = tuple(s + (round(s / math.pi + (0.2 if v > 0 else -0.2)) * math.pi - s) * ease
+                               for s, v in zip(self.spins, _SPINS))
+        self._gaze = gaze
+        self.lean = tuple(v + (to - v) * ease for v, to in zip(self.lean, gaze))
+
+        # Each syllable (louder than the moment before it) sends one ring out.
+        self.waves = tuple((age + dt, how) for age, how in self.waves if age + dt < WAVE_LIFE)
+        if level > self._usual + 0.14 and (not self.waves or self.waves[-1][0] > 0.17):
+            self.waves = (*self.waves[-2:], (0.0, min(1.0, 0.35 + level) * 0.6))
+        self._usual += (level - self._usual) * (1 - math.exp(-dt / 0.22))
+
+        # What was heard, moment by moment: the ring shows it (see paint_orb).
         self._since += dt
-        steps = int(self._since * 60)
-        if steps:
-            self._since -= steps / 60
-            self.history = np.concatenate((np.full(steps, self.level, np.float32), self.history))[:_TRAVEL + 1]
+        fresh = min(int(self._since * 60), _HEARD)
+        if fresh:
+            self._since = (self._since * 60 % 1) / 60
+            self.heard = np.concatenate([np.full(fresh, self.level, np.float32), self.heard[:-fresh]])
 
 
 @functools.lru_cache(maxsize=4)
-def _lights(k: float) -> tuple:
+def _patch(k: float) -> tuple[np.ndarray, ...]:
+    """Each pixel of the orb's patch in logical units from the middle pixel: x, y, how far, and in which direction."""
+    w, h = round(LEAD_W * k / 2), round(LEAD_H * k / 2)
+    xs, ys = (np.arange(-w, w + 1, dtype=np.float32) / k)[None, :], (np.arange(-h, h + 1, dtype=np.float32) / k)[:, None]
+    return xs, ys, np.hypot(xs, ys), np.arctan2(ys, xs)
+
+
+@functools.lru_cache(maxsize=4)
+def _string(k: float) -> tuple[np.ndarray, tuple[np.ndarray, ...]]:
+    """For each pixel's place on the ring: how many moments ago what it shows was heard, and four waves that fit on it."""
+    off = _patch(k)[3] - math.pi / 2  # from the bottom; cosines make left and right the same
+    return (0.5 - 0.5 * np.cos(off)) * (_HEARD - 1), tuple(np.cos(n * off) for n in (3, 4, 6, 7))
+
+
+def _hoop(xs, ys, radius, axis: float, over: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Where the lights are, at screen scale k. They stand a whole number of
-    screen pixels apart: otherwise some would be sharp and their neighbours
-    smeared over two pixels.
-    Returns (columns' and rows' distance from the middle, in ball radii when
-    divided by LIGHT_R; for every pixel of the patch which light is nearest
-    and how far off its middle it is; each pixel's distance from the ball's middle).
+    A ring in space, turned over by `over` radians round a line through its
+    middle that lies at the angle `axis`. For every pixel: how far it is from
+    the line you see, where round the ring that is, and how near that part of
+    the ring is to you (-1 far, 1 near).
     """
-    pitch = max(3, round(2.75 * k))
-    w, h = round(LEAD_W * k / 2), round(LEAD_H * k / 2)  # half the patch
-    many = math.ceil((LIGHT_R + 3) * k / pitch)
-    ax, ay = np.arange(-w, w + 1), np.arange(-h, h + 1)
-    ix, iy = np.rint(ax / pitch), np.rint(ay / pitch)
-    off = np.hypot((ax - ix * pitch)[None, :], (ay - iy * pitch)[:, None]).astype(np.float32)
-    off[np.abs(iy) > many] = 99  # outside the ball: never lit
-    off[:, np.abs(ix) > many] = 99
-    side = 2 * many + 1
-    nearest = ((np.clip(iy, -many, many) + many)[:, None] * side + np.clip(ix, -many, many) + many).astype(np.intp)
-    at = (np.arange(-many, many + 1) * pitch / k).astype(np.float32)
-    far = (np.hypot(ax[None, :], ay[:, None]) / k).astype(np.float32)
-    return at, pitch, nearest, off, far
-
-
-# The signs drawn in lights, as (column, row) from the middle.
-_EXCLAMATION = ((0, -2), (0, -1), (0, 0), (0, 2))
-_SQUARE = tuple((x, y) for x in (-1, 0, 1) for y in (-1, 0, 1))
-
-
-def _shine(at: np.ndarray, radius: float, meter: Meter, tone: np.ndarray) -> np.ndarray:
-    """How bright each light is (0..1), a square of numbers: every pattern in use, by its weight."""
-    u, v = np.clip(at / radius, -1, 1)[None, :], np.clip(at / radius, -1, 1)[:, None]
-    r = np.minimum(np.hypot(u, v), 1.0)
-    z = np.sqrt(1 - r * r)  # how far this spot of the ball comes towards you: 1 in the middle, 0 at the edge
-    t, total = meter.time, np.zeros((len(at), len(at)), np.float32)
-    listen, work, speak, calm, alert, halt = (float(w) for w in tone[LISTEN:CLOCK])
-    if listen > 0.01:
-        # What the middle shows now, the edge shows a quarter of a second later.
-        heard = np.interp(r, np.linspace(0, 1, _TRAVEL + 1), meter.history)
-        # Rings that run outwards, a little uneven, like a drop falling into water.
-        bent = r + 0.05 * np.sin(2 * np.arctan2(v, u) + 1.9 * t)
-        rings = (0.5 + 0.5 * np.cos(TAU * (1.25 * bent - 1.9 * t))) ** 1.6
-        breath = 0.10 * (0.5 + 0.5 * np.sin(2.6 * t - 3.5 * r))  # so it is clearly awake while you are silent
-        total += listen * (0.10 + 0.14 * z + breath + heard * (0.14 + 1.05 * rings))
-    if work > 0.01:
-        # Two bands that wind round the ball from top to bottom, like a barber's pole.
-        turned = np.arctan2(u, z + 0.05) + 1.3 * np.arcsin(np.broadcast_to(v, r.shape)) - 3.4 * t
-        total += work * (0.10 + 0.08 * z + 0.95 * np.clip(np.sin(turned * 2), 0, 1) ** 1.8 * (0.30 + 0.70 * z))
-    if speak > 0.01:
-        wave = 0.62 * meter.level * np.sin(4.6 * u - 8.0 * t) * (1 - u * u)
-        total += speak * (0.13 + 0.10 * z + 0.92 * np.exp(-np.square((v - wave) / (0.17 + 0.16 * meter.level))))
-    if calm + alert + halt > 0.01:
-        lit = np.clip(0.46 - 0.30 * u - 0.46 * v, 0, 1) * (0.45 + 0.55 * z)  # a lamp above and to the left
-        total += calm * (0.14 + 1.15 * lit) + (alert + halt) * (0.05 + 0.24 * lit)
-        middle = len(at) // 2
-        for sign, amount in ((_EXCLAMATION, alert), (_SQUARE, halt)):
-            for x, y in sign:
-                total[middle + y, middle + x] += amount
-    return np.clip(total, 0, 1)
+    ca, sa = math.cos(axis), math.sin(axis)
+    x, y = xs * ca + ys * sa, ys * ca - xs * sa
+    flat = math.cos(over)
+    flat = math.copysign(max(abs(flat), 0.035), flat)  # seen exactly from the side it would be nothing at all
+    up = y / flat  # undo the turning: on the ring's own plane it is a circle again
+    far = np.hypot(x, up) + 1e-3
+    away = (far - radius) * far / (np.hypot(x, up / flat) + 1e-3)
+    beyond = np.abs(x) - radius
+    away = np.maximum(np.abs(away), beyond)  # from the side, that estimate is wrong beyond the two ends
+    if abs(flat) < 0.2:  # and there the front and the back run into one line
+        away = np.minimum(away, np.maximum(np.abs(y), beyond) + abs(flat) * radius * 0.9)
+    return away, np.arctan2(up, x) + axis, np.clip(up / radius, -1, 1) * math.sin(over)
 
 
 def paint_orb(k: float, meter: Meter, tone: np.ndarray, opened: float = 1.0) -> np.ndarray:
     """
     The orb as a premultiplied H x W x 4 picture (0..1, red first), its middle
-    in the picture's middle pixel. opened: 0..1, how far the notch has opened:
-    the lights come on from the middle outwards.
+    in the picture's middle pixel. opened: 0..1, how far the notch has opened.
+
+    A core of light in one fine ring, and nothing else. Each state moves it
+    its own way:
+      opening          the core lights up and the ring draws itself
+      your voice       the ring is a string: what you say comes in at the
+                       bottom and runs up both sides
+      working          a second ring comes out of the first and both turn over
+                       and over, a gyroscope, with one warm spark on them
+      done             they fall flat into one again and send a ring out
+      Jarvis's voice   rings of light travel from the core to the ring
+      the mouse        it leans towards it
+      wrong            it shakes its head
+
+    How it is drawn: light is only ever added up (`light` may go far above 1),
+    and at the very end squeezed into what a screen can show, as film does.
+    That is why the brightest places turn white and seem to glow.
     """
-    at, pitch, nearest, off, far = _lights(k)
-    voice = float(tone[LISTEN] + tone[SPEAK])
-    radius = max(0.5, (LIGHT_R + 1.8 * meter.level * voice) * opened)
+    xs, ys, dist, way = _patch(k)
+    listen, work, speak, calm, alert, halt = (float(tone[i]) for i in range(LISTEN, CLOCK))
     there = min(1.0, float(tone[LISTEN:CLOCK].sum()))  # 0 while a timer's ring stands here instead
-    power = _shine(at, radius, meter, tone)
-    r = np.hypot(at[None, :], at[:, None])
-    inside = np.clip((radius - r) * k / pitch + 0.5, 0, 1) * there
-    dim, bright = tone[:3], tone[3:6]
-    # Dim lights have the deep colour, stronger ones the bright one, and the strongest turn white.
-    colour = dim + (bright - dim) * np.clip(power * 1.7, 0, 1)[..., None]
-    colour = colour + (1 - colour) * (np.clip((power - 0.55) / 0.45, 0, 1) ** 1.4)[..., None]
-    # A light is smaller towards the edge of the ball, where it faces away from you.
-    size = (0.27 + 0.23 * power ** 0.6) * (1 - 0.22 * np.square(np.minimum(r / radius, 1))) * pitch
-    solid = inside * (0.34 + 0.66 * power ** 0.7)
-    cover = np.clip(0.5 + size.reshape(-1)[nearest] - off, 0, 1) * solid.reshape(-1)[nearest]
-    # The glow on the black round it: faint, and stronger with a voice.
-    work = float(tone[WORK] + tone[ALERT])
-    glow = np.exp(-np.square(np.maximum(far - radius * 0.7, 0) / 5.0)) * there * opened ** 3
-    glow = glow * (0.05 + 0.10 * work + voice * (0.09 + 0.26 * meter.level))
-    out = np.empty((*far.shape, 4), np.float32)
-    haze = dim * 0.5 + bright * 0.5
-    out[..., :3] = haze * (glow * (1 - cover))[..., None] + colour.reshape(-1, 3)[nearest] * cover[..., None]
-    out[..., 3] = glow * (1 - cover) + cover
-    return out
+    if meter.shake < 0.6:
+        xs = xs - 2.4 * math.sin(meter.shake * 33) * math.exp(-meter.shake * 7)
+        dist, way = np.hypot(xs, ys), np.arctan2(ys, xs)
+    voice, sign = listen + speak, min(1.0, alert + halt)
+    level, swell = meter.level * voice, min(1.25, max(-0.4, meter.swell))
+    core_rgb, ring_rgb, spark_rgb = tone[:9].reshape(3, 3)
+    light = np.zeros((*dist.shape, 3), np.float32)
+
+    def add(rgb: np.ndarray, how_much: np.ndarray) -> None:
+        np.add(light, rgb * how_much[..., None], out=light)
+
+    def line(away: np.ndarray, wide: float) -> np.ndarray:
+        """A sharp line, `wide` across, with smooth edges."""
+        return np.clip((wide / 2 - away) * k + 0.5, 0, 1)
+
+    # The core: a small sun behind glass. Its light is never quite still while Jarvis is busy.
+    beat = work * 0.35 * math.sin(meter.flow * 4.4)
+    lit = opened * (1 - sign)
+    size = max(0.3, (CORE_R + 1.9 * swell * (0.35 + 0.65 * voice) - 0.5 * work + beat) * (0.4 + 0.6 * opened))
+    inside = np.clip((size - dist) * k + 0.5, 0, 1) * lit
+    dome = np.sqrt(1 - np.square(np.minimum(dist / size, 1)))  # as on a ball: 1 in the middle, 0 at the edge
+    drift = 0.10 * size  # the hot spot wanders a very little, against the lean, so there is depth in it
+    hot = np.exp(-(np.square(xs - drift * math.cos(meter.turn * 0.8) + 0.9 * meter.lean[0])
+                   + np.square(ys + drift * math.sin(meter.turn * 0.8) + 0.9 * meter.lean[1])) / (0.30 + 0.16 * level) / size ** 2)
+    add(core_rgb, inside * (0.55 + 0.95 * dome))
+    add(ring_rgb, inside * (1.15 * hot + 0.55 * (1 - dome) ** 2.2))
+    light += (inside * hot * (0.95 + 1.1 * level))[..., None]
+    beyond = np.maximum(dist - size, 0)
+    add(core_rgb, (1 - inside) * lit * (np.exp(-beyond / (1.9 + 1.2 * level)) * (0.55 + 0.5 * level + 0.15 * work)
+                                        + np.exp(-beyond / 6.5) * (0.08 + 0.20 * level + 0.06 * work)))
+
+    # The ring. At rest its light fades out behind a bright head, like the ring
+    # of the app's mark; the more there is to hear, the more even it is.
+    leans = math.hypot(*meter.lean)
+    turned = abs(math.sin(meter.spins[0])) > abs(math.sin(leans * 0.85))
+    axis = 0.55 + 0.21 * meter.turn if turned else math.atan2(meter.lean[1], meter.lean[0]) + math.pi / 2
+    over = meter.spins[0] if turned else leans * 0.85
+    radius = RING_R + 0.5 * swell * speak
+    drawn = opened * TAU  # opening: how much of the ring is there, from the top both ways
+    strands = [(1.0, 1.0)]
+    if listen > 0.01:
+        # What was heard a moment ago, for each place on the ring: now at the
+        # bottom, a third of a second ago at the top. It scales waves that
+        # stand on the ring like those on a string, a whole number of them, so
+        # they meet at the top without a corner.
+        ago, (three, four, six, seven) = _string(k)
+        loud = np.interp(ago, np.arange(_HEARD), meter.heard).astype(np.float32)
+        # Two waves that take turns: when one is flat the other is at its highest, so the string never stops.
+        slow, fast = 4.1 * meter.flow, 6.7 * meter.flow
+        swing = 0.62 * (three * math.cos(slow) + four * math.sin(slow)) + 0.24 * (six * math.cos(fast) + seven * math.sin(fast))
+        bow = (0.12 + 2.6 * loud) * swing * listen
+        strands = [(1.0, 1.0), (-0.55, 0.24 * listen)]
+    for much, bright in strands:
+        away, at, near = _hoop(xs, ys, radius + much * bow if listen > 0.01 else radius, axis, over)
+        behind = ((meter.turn - at) % TAU) / TAU  # 0 at the head, up to 1 all the way round behind it
+        start = np.clip(behind * radius * TAU * k * 0.4, 0, 1)  # the head has a clean front
+        even = min(1.0, listen + 0.55 * work + 0.25 * speak)
+        shine = 0.38 + 0.54 * even + (1.0 - 0.60 * even) * (1 - behind) ** 1.6 * start
+        shine = shine * (1 + 0.55 * near) * bright * opened
+        if opened < 0.995:
+            shine = shine * np.clip((drawn / 2 - np.abs((at + math.pi / 2 + math.pi) % TAU - math.pi)) * radius * k + 0.5, 0, 1)
+        hidden = 1 - inside * (near < 0) if turned else 1.0  # its far side passes behind the core
+        sharp = line(away, 1.45 + 0.35 * near)
+        add(ring_rgb, sharp * shine * hidden * (1.0 + 0.7 * level))
+        add(core_rgb, np.exp(-away / (1.5 + 0.8 * level)) * shine * hidden * (0.26 + 0.45 * level))
+        if work > 0.01 and much == 1.0:  # the spark: the ring's own light turns warm where it is brightest
+            comet = (1 - behind) ** 3.6 * start * work * hidden
+            light *= (1 - 0.97 * sharp * np.minimum(1.25 * comet, 1))[..., None]
+            add(spark_rgb, sharp * 1.35 * comet * (1 + 0.35 * near))
+            # Its glow is a small round spot at the head: along the ring as wide as across it.
+            along = np.minimum(behind, 1 - behind) * TAU * radius
+            add(spark_rgb, np.exp(-(np.square(away) + np.square(along)) / 6) * 0.40 * work * hidden * (1 + 0.5 * near))
+    if work > 0.01 or abs(math.sin(meter.spins[1])) > 0.02:
+        # The second ring. Flat and at rest it lies on the first one, so it is not seen to come or go.
+        out_of = min(1.0, abs(math.sin(meter.spins[1])) + work)
+        inner = radius * (1 - 0.32 * work)
+        away, at, near = _hoop(xs, ys, inner, 0.55 + 0.21 * meter.turn + math.pi / 2, meter.spins[1])
+        hidden = 1 - inside * (near < 0)
+        glow = (0.62 + 0.42 * near) * out_of * work * hidden * opened
+        add(ring_rgb, line(away, 1.2 + 0.3 * near) * glow)
+        add(core_rgb, np.exp(-away / 1.4) * glow * 0.3)
+
+    # Jarvis's voice: rings of light on their way from the core to the ring.
+    if speak > 0.01 and level > 0.004:
+        part = (meter.flow * 0.9) % 1
+        at = size + (radius - size) * (1 - (1 - part) ** 1.5)
+        add(ring_rgb, line(np.abs(dist - at), 1.2) * (dist > size) * math.sin(math.pi * part) ** 1.2 * speak * min(1.0, 1.4 * level))
+    # The rings that go out into the dark: a syllable, or "done".
+    for age, how in meter.waves:
+        part = age / WAVE_LIFE
+        at = radius + 7.2 * (1 - (1 - part) ** 2.4)
+        add(core_rgb * 0.5 + ring_rgb * 0.5, np.exp(-np.square((dist - at) / (0.6 + 0.5 * part))) * how * 0.75 * (1 - part) ** 1.6 * opened)
+
+    light = 1 - np.exp(-1.45 * light)
+    if sign > 0.01:
+        bar = np.minimum(_box(xs, ys, -1.3, -5.8, 1.3, 1.5, 1.3), _box(xs, ys, -1.45, 3.2, 1.45, 6.1, 1.45))
+        square = _box(xs, ys, -3.5, -3.5, 3.5, 3.5, 1.2)
+        for shape, amount in ((bar, alert), (square, halt)):
+            light = np.maximum(light, (np.clip(0.5 - shape * k, 0, 1) * amount * opened)[..., None])
+    light *= (np.clip((21.6 - np.hypot(*_patch(k)[:2])) / 3.6, 0, 1) * there)[..., None]  # it all ends before the patch does
+    # The notch behind it is black, so the light's own brightness can be its opacity.
+    return np.concatenate([light, light.max(axis=2, keepdims=True)], axis=2)
 
 
 def paint_sliver(xs: np.ndarray, ys: np.ndarray, k: float, tone: np.ndarray, boot: float | None) -> np.ndarray | None:
@@ -750,12 +906,12 @@ def _rgb(rgb) -> np.ndarray:
     return np.array(rgb, np.float32) / 255
 
 
-_COLOURS = {"jarvis": _rgb(style.TEXT), "you": _rgb(style.YOU), "muted": _rgb(style.MUTED),
+_COLOURS = {"jarvis": _rgb(style.TEXT), "you": _rgb(style.YOU), "muted": _rgb(style.MUTED), "reply": _rgb(style.YOU),
             "accent": _rgb(style.ACCENT), "ink": _rgb(style.INK), "select": _rgb(style.ACCENT_DIM),
             "white": _rgb((255, 255, 255)), "good": _rgb(style.GREEN), "bad": _rgb(style.RED)}
 # A control on the notch is white light laid over it, not a colour of its
 # own: at rest, under the mouse, pressed.
-_RAISED, _HOVER, _DOWN = 0.13, 0.22, 0.32
+_RAISED, _HOVER, _DOWN = 0.13, 0.20, 0.30
 
 def _corner(r: float, hw: float, hh: float) -> tuple[float, float]:
     """
@@ -800,7 +956,8 @@ def _notch(xs, ys, left: float, right: float, bottom: float) -> np.ndarray:
 
 def _lower_corner(width: float, height: float) -> float:
     """The lower corners' radius: they start bending 28% earlier than that (see _corner), below the upper curves."""
-    return min(CORNER, (height - _flare(height)) / 1.28, width / 2)
+    round_ = CORNER + (CORNER_TALL - CORNER) * min(1.0, max(0.0, (height - ROW) / 70))
+    return min(round_, (height - _flare(height)) / 1.28, width / 2)
 
 
 def _flare(height: float) -> float:
@@ -846,6 +1003,9 @@ class _Grid:
         return np.take(np.take(squeezed, self.row[rows], axis=0), self.column[cols], axis=1)
 
 
+_tiles: dict[tuple[str, int], Image.Image] = {}  # see Renderer._tile
+
+
 class Renderer:
     """
     Builds frames as the bytes Windows draws: blue, green, red, alpha (uint8),
@@ -888,7 +1048,8 @@ class Renderer:
         self._out = np.zeros((self.h, self.w, 4), np.uint8)  # one buffer, reused: no new 1 MB array per frame
         self._moving_key: tuple | None = None
         self._moving_area: tuple | None = None
-        self._masks: dict[tuple, np.ndarray] = {}
+        self._masks: dict[tuple, tuple[np.ndarray, int]] = {}
+        self._lift = 0  # words are drawn this many screen pixels lower (see _draw_base)
         self.dirty: tuple[int, int, int, int] | None = None
 
     # -- layers --
@@ -924,9 +1085,10 @@ class Renderer:
         shown = has_lead(look.card) * look.fade + has_lead(look.old_card or look.card) * (1 - look.fade)
         clock = self._ring(look, ring) if opened > 0.95 and look.appear > 0.5 else None
         weights = tuple(np.round(look.tone, 2).tolist())
-        alive = weights[LISTEN] or weights[WORK] or weights[SPEAK]
+        moves = (meter.turn, meter.flow, meter.level, meter.swell, *meter.spins, *meter.lean, min(meter.shake, 0.6),
+                 *(age for age, _ in meter.waves))
         moving_key = (round(lx * self.k), round(ly * self.k), round(opened, 2), weights,
-                      (round(meter.time, 3), round(float(meter.history.sum()), 2)) if alive else None,
+                      tuple(round(v, 3) for v in moves) if opened > 0.02 else None,
                       None if clock is None else (round(clock[0] * self.k), round(clock[1] * self.k), clock[2],
                                                   round(clock[3] * TAU * clock[2] * self.k), clock[4]),
                       None if boot is None else round(boot, 2), round(look.presence, 2), round(shown, 2),
@@ -955,7 +1117,7 @@ class Renderer:
         k, n = self.k, self.step
         left, top, right, bottom = box = plate_box(look)
         flare = _flare(bottom)
-        reach = CORNER * 1.28 + 2  # how far the corners' influence goes
+        reach = CORNER_TALL * 1.28 + 2  # how far the corners' influence goes
 
         # The shadow lifts an open notch off the page. The thin sliver has
         # hardly any, and a bigger surface floats higher: its shadow is softer
@@ -1034,7 +1196,10 @@ class Renderer:
             pairs = ((look.card, 1.0),)
         for card, weight in pairs:
             if card is not None and weight * words > 0.01:
+                # Coming in, words settle the last few pixels down into place.
+                self._lift = round((1 - weight * words) * -4 * self.k) if card is look.card else 0
                 self._words(card, look, weight * words)
+        self._lift = 0
 
     def _lay_over(self, picture: np.ndarray, x0: int, y0: int) -> tuple | None:
         """Lay a premultiplied picture (0..1, red first) on the output at pixel (x0, y0)."""
@@ -1067,7 +1232,7 @@ class Renderer:
             turn = (np.arctan2(xs, -ys) / TAU) % 1.0
             left = np.clip((meter.part - turn) * TAU * 5.2 * self.k + 0.5, 0, 1)
             a = (band * (0.18 + 0.82 * left) * look.tone[CLOCK] * opened * look.presence)[..., None]
-            colour = 1 + (look.tone[3:6] - 1) * left[..., None]
+            colour = 1 + (_COLOURS["accent"] - 1) * left[..., None]
             area = _union(area, self._lay_over(np.concatenate([colour * a, a], axis=2).astype(np.float32), x0, y0))
         return area
 
@@ -1078,9 +1243,9 @@ class Renderer:
             return None
         speaking = bool(look.tone[SPEAK] > 0.5)
         for name, x0, y0, x1, y1 in regions(look, card):
-            if name in ("stop", "copy"):
+            if name == "stop":
                 return (x0 + x1) / 2, (y0 + y1) / 2, ACTION_R - 0.9, ring, speaking
-        return (*lead_point(look), 17.5, ring, speaking)
+        return None
 
     def _lay_ring(self, clock: tuple[float, float, float, float, bool], presence: float):
         cx, cy, radius, part, speaking = clock
@@ -1105,7 +1270,7 @@ class Renderer:
         left, top, right, _ = plate_box(look)
         if card.kind == "live":
             mid = top + LIVE_H / 2
-            self._text(card.title, "live", left + 31, mid, _COLOURS["jarvis"], alpha, right)
+            self._text(card.title, "live", left + 31, mid - 0.5, _COLOURS["jarvis"], alpha, right)
             if card.timer:
                 self._text(card.timer, "key", left + 37 + width_of(card.title, "live"), mid, _COLOURS["muted"], alpha, right)
             return
@@ -1115,17 +1280,17 @@ class Renderer:
             self._hero(card, look, alpha)
             return self._buttons(card, look, alpha)
         x = left + TEXT_X
-        room = right - (RIGHT_ROOM if card.stop or card.copy else PAD_R - 4)
-        # One line of words sits exactly in the middle of the row.
-        alone = content_height(card) <= BODY_H and not card.buttons
+        room = right - (RIGHT_ROOM if card.stop or card.copy else PAD_R - 6)
+        # One line of words sits exactly in the middle of the row, level with the orb.
+        alone = content_height(card) <= BODY_H
         y = top + ((ROW - content_height(card)) / 2 if alone else PAD_Y)
         if card.title:
             self._text(card.title, "title", x, y + TITLE_H / 2, _COLOURS["jarvis"], alpha, room)
             y += TITLE_H + (2 if card.steps or card.lines else 0)
         for what in card.steps:
             mid = y + STEP_H / 2
-            self._icon("done", x + 5, mid, _COLOURS["muted"], alpha * 0.9, scale=0.66)
-            self._text(what, "small", x + 16, mid, _COLOURS["muted"], alpha, room)
+            self._icon("done", x + 5.5, mid, _COLOURS["accent"], alpha, scale=0.70)
+            self._text(what, "small", x + 18, mid, _COLOURS["muted"], alpha, room)
             y += STEP_H
         if card.lines:
             self._lines(card, look, x, y, room, alpha)
@@ -1135,43 +1300,48 @@ class Renderer:
         self._buttons(card, look, alpha)
 
     def _hero(self, card: Card, look: Look, alpha: float) -> None:
-        """An answer you can read without reading: what it is, the value, one quiet line, and the trend."""
+        """An answer you can read without reading: what it is, the value, one quiet line, and a picture or the trend."""
         g = card.glance
         left, top, right, _ = plate_box(look)
         x, y, room = left + HERO_X, top + PAD_Y + 4, right - HERO_X
+        start = y
         if g.label:
-            self._text(g.label, "small", x, y + HERO_LABEL / 2, _COLOURS["muted"], alpha, right - RIGHT_ROOM)
+            self._text(g.label, "label", x, y + HERO_LABEL / 2, _COLOURS["muted"], alpha, right - RIGHT_ROOM)
             y += HERO_LABEL
         mid = y + HERO_VALUE / 2
         end = x + width_of(g.value, "hero")
-        self._text(g.value, "hero", x - 1.5, mid - 1, _COLOURS["jarvis"], alpha, room)  # large letters start a little inside their box
-        if g.icon in pictures.WEATHER:
-            self._picture(pictures.weather(g.icon, self._px(36)), end + 12, mid - 17, alpha)
-        elif g.delta:
+        self._text(g.value, "hero", x - 2, mid, _COLOURS["jarvis"], alpha, room)  # large letters start a little inside their box
+        if g.delta:
             colour = _COLOURS["jarvis"] if g.good is None else _COLOURS["good" if g.good else "bad"]
-            self._text(g.delta, "delta", end + 12, mid + 7, colour, alpha, room)  # stands on the value's baseline
-        if len(g.trend) > 1:
-            w, h = self._px(TREND_W), self._px(TREND_H)
-            line = pictures.trend(tuple(g.trend), w, h, 1.8 * self.k, pictures.trend_colour(g.good))
-            self._picture(line, right - HERO_X - TREND_W + 4, mid - TREND_H / 2 + 5, alpha)
+            # It stands on the value's own line: the bottoms of the figures are level.
+            self._text(g.delta, "delta", end + 12, mid + (_TYPE["hero"][0] - _TYPE["delta"][0]) * _CAPITAL / 2, colour, alpha, room)
         y += HERO_VALUE
         if g.detail:
             self._text(g.detail, "small", x, y + HERO_DETAIL / 2, _COLOURS["muted"], alpha, room)
             y += HERO_DETAIL
+        middle = (start + y) / 2
+        if g.icon in pictures.WEATHER:
+            self._picture(pictures.weather(g.icon, self._px(HERO_PICTURE)), right - HERO_X - HERO_PICTURE, middle - HERO_PICTURE / 2 + 3, alpha)
+        elif len(g.trend) > 1:
+            w, h = self._px(TREND_W), self._px(TREND_H)
+            line = pictures.trend(tuple(g.trend), w, h, 1.8 * self.k, pictures.trend_colour(g.good))
+            self._picture(line, right - HERO_X - TREND_W + 4, middle - TREND_H / 2 + 8, alpha)
         if card.lines:
-            self._lines(card, look, x, y + 10, room, alpha)
+            # A hairline parts the picture from the words under it.
+            self._shape(x, y + 7, room, y + 7 + 1 / self.k, 0.2, _COLOURS["white"], alpha * 0.12)
+            self._lines(card, look, x, y + 14, room, alpha)
 
     def _level(self, g: Glance, look: Look, alpha: float) -> None:
         """Volume or brightness: its picture, a bar and the number."""
         left, top, right, _ = plate_box(look)
         mid = top + ROW / 2
-        self._icon(g.icon or "volume", left + LEAD_X, mid, _COLOURS["jarvis"], alpha, scale=1.05)
-        x0, x1 = left + TEXT_X, right - 62
+        self._icon(g.icon or "volume", left + LEAD_X, mid, _COLOURS["jarvis"], alpha, scale=1.08)
+        x0, x1 = left + TEXT_X - 2, right - 64
         level = min(max(g.level if look.level is None else look.level, 0.0), 1.0)
-        self._shape(x0, mid - 3, x1, mid + 3, 3, _COLOURS["white"], alpha * 0.20)
+        self._shape(x0, mid - 3.5, x1, mid + 3.5, 3.5, _COLOURS["white"], alpha * 0.20)
         if level > 0.004:
-            self._shape(x0, mid - 3, x0 + max(6.0, (x1 - x0) * level), mid + 3, 3, _COLOURS["jarvis"], alpha)
-        self._text(g.value, "title", right - 18 - width_of(g.value, "title"), mid, _COLOURS["jarvis"], alpha, right)
+            self._shape(x0, mid - 3.5, x0 + max(7.0, (x1 - x0) * level), mid + 3.5, 3.5, _COLOURS["jarvis"], alpha)
+        self._text(g.value, "title", right - 20 - width_of(g.value, "title"), mid, _COLOURS["jarvis"], alpha, right)
 
     def _buttons(self, card: Card, look: Look, alpha: float) -> None:
         for name, bx0, by0, bx1, by1 in regions(look, card):
@@ -1179,8 +1349,11 @@ class Renderer:
             cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
             if name == "stop":  # a quiet disc with a square in it
                 self._light(bx0, by0, bx1, by1, ACTION_R, hot, down, alpha)
-                self._shape(cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, 2.2, _COLOURS["jarvis"], alpha)
+                self._shape(cx - 4, cy - 4, cx + 4, cy + 4, 2.0, _COLOURS["jarvis"], alpha)
             elif name == "copy":
+                # You read an answer far more often than you copy it, so the button waits for the mouse.
+                if look.hover is None and not card.copied:
+                    continue
                 if hot or down:
                     self._light(bx0, by0, bx1, by1, ACTION_R, False, down, alpha)
                 self._icon("done" if card.copied else "copy", cx, cy,
@@ -1200,6 +1373,12 @@ class Renderer:
                 ink = _COLOURS["ink" if safe else "accent" if name == "yes" else "jarvis"]
                 self._text(BUTTON_WORDS[name], "button", cx - width_of(BUTTON_WORDS[name], "button") / 2, cy,
                            ink, alpha, bx1)
+
+    def _keycap(self, key: str, x: float, middle: float, alpha: float) -> None:
+        """The name of a key, drawn as a key."""
+        w = _keycap_width(key)
+        self._shape(x, middle - KEYCAP_H / 2, x + w, middle + KEYCAP_H / 2, 5.5, _COLOURS["white"], alpha * 0.16)
+        self._text(key, "key", x + 6, middle, _COLOURS["you"], alpha * 0.85, x + w)
 
     def _light(self, x0, y0, x1, y1, r, hot: bool, down: bool, alpha: float) -> None:
         """The body of a control: at rest, under the mouse, and pressed (which answers at once, on the way down)."""
@@ -1234,24 +1413,23 @@ class Renderer:
             self._shape(right - 9, by, right - 6, by + bar, 1.5, _COLOURS["muted"], alpha * 0.45)
 
     def _controls(self, card: Card, look: Look, alpha: float) -> None:
-        """The resting notch's buttons, each with the key that does the same thing."""
+        """The resting notch's buttons, each with the key that does the same thing. The orb is Talk's picture."""
         for (name, x0, y0, x1, y1), word, key in zip(regions(look, card), ("Talk", "Type", ""), (*card.keys, "")):
             hot, down = look.hover == name, look.pressed == name
             mid = (y0 + y1) / 2
             if hot or down:
                 self._light(x0, y0, x1, y1, (y1 - y0) / 2, False, down, alpha)
-            if not word:
-                self._icon(name, (x0 + x1) / 2, mid, _COLOURS["jarvis"], alpha)
-                continue
-            self._icon(name, x0 + 18, mid, _COLOURS["jarvis"], alpha)
-            self._text(word, "title", x0 + 30, mid, _COLOURS["jarvis"], alpha, x1)
+            if name != "mic":
+                self._icon(name, (x0 + x1) / 2 if name == "gear" else x0 + 21, mid, _COLOURS["jarvis"], alpha, scale=1.05)
+            if word:
+                self._text(word, "title", x0 + SEGMENT_X, mid, _COLOURS["jarvis"], alpha, x1)
             if key:
-                self._text(key, "key", x0 + 38 + width_of(word, "title"), mid + 0.5, _COLOURS["muted"], alpha, x1 + 4)
+                self._keycap(key, x0 + SEGMENT_X + 9 + width_of(word, "title"), mid, alpha)
 
     def _input(self, card: Card, look: Look, alpha: float) -> None:
         """The command bar: what you type, and under it what that already finds."""
         left, top, right, bottom = plate_box(look)
-        x, y = left + TEXT_X + 2, top + (FIELD_H - FIELD_LINE) / 2
+        x, y = left + TEXT_X + 6, top + (FIELD_H - FIELD_LINE) / 2
         spans = input_spans(card)
         # Which line the caret is on: the last one that starts at or before it.
         at = max(i for i, (a, _) in enumerate(spans) if a <= card.caret or i == 0)
@@ -1285,8 +1463,8 @@ class Renderer:
             cx, cy = x + width_of(card.text[a:card.caret], "field") + 0.5, y + (at - first) * FIELD_LINE
             self._shape(cx, cy + 1.5, cx + 2, cy + FIELD_LINE - 1.5, 1, _COLOURS["accent"], alpha)
         if card.results:
-            line = top + field_height(card) - 0.5
-            self._shape(left + 16, line - 4, right - 16, line - 3.4, 0.3, _COLOURS["white"], alpha * 0.11)
+            line = top + field_height(card) - 4
+            self._shape(left + 20, line, right - 20, line + 1 / self.k, 0.2, _COLOURS["white"], alpha * 0.12)
         for name, x0, y0, x1, y1 in regions(look, card):
             if name == "send":
                 # Lit only while Enter sends the text itself; with a row chosen, that row is the lit one.
@@ -1310,34 +1488,55 @@ class Renderer:
         x0, y0, x1, y1 = box
         mid = (y0 + y1) / 2
         if chosen or down:
-            self._shape(x0, y0 + 1, x1, y1 - 1, 14, _COLOURS["white"], alpha * (0.24 if down else 0.13))
-        x, room = x0 - INSET + TEXT_X + 2, x1 - 14
+            self._shape(x0, y0 + 1, x1, y1 - 1, 12, _COLOURS["white"], alpha * (0.24 if down else 0.14))
+        middle = x0 - INSET + LEAD_X + 3  # under the orb
+        x, room = x0 - INSET + TEXT_X + 6, x1 - 14
         if chosen:
-            self._icon("enter", x1 - 18, mid, _COLOURS["muted"], alpha, scale=0.85)
-            room -= 24
+            self._shape(x1 - 34, mid - KEYCAP_H / 2 - 1, x1 - 10, mid + KEYCAP_H / 2 + 1, 6, _COLOURS["white"], alpha * 0.14)
+            self._icon("enter", x1 - 22, mid, _COLOURS["you"], alpha, scale=0.74)
+            room -= 32
         if r.glance is not None:
             g = r.glance
-            self._text(g.label, "small", x, y0 + 17, _COLOURS["muted"], alpha, room)
-            self._text(g.value, "big", x - 1, y0 + 42, _COLOURS["jarvis"], alpha, room)
+            self._text(g.label, "small", x, y0 + 19, _COLOURS["muted"], alpha, room)
+            self._text(g.value, "big", x - 1, y0 + 45, _COLOURS["jarvis"], alpha, room)
             if g.detail:
-                self._text(g.detail, "small", x + width_of(g.value, "big") + 12, y0 + 44, _COLOURS["muted"], alpha, room)
+                self._text(g.detail, "small", x + width_of(g.value, "big") + 12, y0 + 49, _COLOURS["muted"], alpha, room)
             if g.icon in pictures.WEATHER:
-                self._picture(pictures.weather(g.icon, self._px(24)), x0 + 5, mid - 12, alpha)
+                self._picture(pictures.weather(g.icon, self._px(APP_ICON)), middle - APP_ICON / 2, mid - APP_ICON / 2, alpha)
+            else:
+                self._icon("done", middle, mid, _COLOURS["accent"], alpha)
             return
         icon = app_icons.get(r.title, self._px(APP_ICON)) if r.kind == "app" else None
-        if icon is not None:
-            self._picture(icon, x0 - INSET + LEAD_X + 1 - APP_ICON / 2, mid - APP_ICON / 2, alpha)
-        else:
-            self._icon(r.kind, x0 - INSET + LEAD_X + 1, mid, _COLOURS["jarvis"] if chosen else _COLOURS["muted"], alpha)
+        self._picture(icon if icon is not None else self._tile(r.kind), middle - APP_ICON / 2, mid - APP_ICON / 2, alpha)
         detail = width_of(r.detail, "small") if r.detail else 0
         if r.detail:
             self._text(r.detail, "small", room - detail, mid, _COLOURS["muted"], alpha, room + 2)
         self._text(cut_short(r.title, "body", room - detail - 16 - x), "body", x, mid, _COLOURS["jarvis"], alpha, room)
 
+    def _tile(self, kind: str) -> Image.Image:
+        """The picture of a row that is not an app: a white sign on a small coloured tile, the way apps look."""
+        size = self._px(APP_ICON)
+        if (kind, size) not in _tiles:
+            n = size * 4
+            shape = Image.new("L", (n, n), 0)
+            edge = round(n * 0.05)  # app icons leave a little room round them too
+            ImageDraw.Draw(shape).rounded_rectangle((edge, edge, n - edge - 1, n - edge - 1), radius=n * 0.23, fill=255)
+            above, below = TILES[kind]
+            tile = Image.composite(Image.new("RGB", (n, n), below), Image.new("RGB", (n, n), above), Image.linear_gradient("L").resize((n, n)))
+            tile.putalpha(shape)
+            tile = tile.resize((size, size), Image.Resampling.LANCZOS)
+            sign = self._glyph(kind, 0.86)
+            white = Image.new("RGBA", tile.size, (255, 255, 255, 0))
+            white.paste((255, 255, 255, 255), ((size - sign.shape[1]) // 2, (size - sign.shape[0]) // 2),
+                        Image.fromarray((np.clip(sign, 0, 1) * 255).astype(np.uint8)))
+            _tiles[kind, size] = Image.alpha_composite(tile, white)
+        return _tiles[kind, size]
+
     # -- drawing tools --
     def _over(self, colour, cover, px: int, py: int) -> None:
         """Lay a colour, at the opacity in `cover`, on the base at window pixel (px, py), inside the notch only."""
         ax0, ay0, ax1, ay1 = self._plate
+        py += self._lift
         h, w = cover.shape
         x0, y0, x1, y1 = max(px, ax0), max(py, ay0), min(px + w, ax1), min(py + h, ay1)
         if x1 <= x0 or y1 <= y0:
@@ -1360,48 +1559,54 @@ class Renderer:
         d = _box(self._xs[:, px0:px1], self._ys[py0:py1], x0, y0, x1, y1, r)
         self._over(colour, np.clip(0.5 - d * self.k, 0, 1) * alpha, px0, py0)
 
-    def _mask(self, text: str, kind: str, scale: float = 1.0) -> np.ndarray:
-        """The text as a coverage picture (0..1), drawn once and kept: the same words show for many frames."""
+    def _mask(self, text: str, kind: str, scale: float = 1.0) -> tuple[np.ndarray, int]:
+        """
+        The text as a coverage picture (0..1), and the row its letters stand on.
+        Drawn once and kept: the same words show for many frames.
+        """
         key = (text, kind, scale)
         mask = self._masks.get(key)
         if mask is None:
             if len(self._masks) > 400:
                 self._masks.clear()
-            f = font(kind, self.k)
+            n, f = _LARGER, font(kind, self.k)
             if kind == "icon" and scale != 1.0:
-                f = f.font_variant(size=15 * self.k * scale)
+                f = f.font_variant(size=15 * self.k * scale * n)
             up, down = f.getmetrics()
+            row = math.ceil(up / n) + 1  # the letters stand on a whole pixel, so their feet are sharp
             cell = _digit_cell(f) if kind in _TABULAR else 0
+            pull = _TIGHTER.get(kind, 0.0) * _TYPE[kind][0] * self.k * n if kind in _TIGHTER else 0
             wide = sum(_advance(f, c, cell) for c in text) if kind in _TABULAR else f.getlength(text)
-            img = Image.new("L", (int(math.ceil(wide)) + 4, up + down + 2), 0)
+            img = Image.new("L", ((math.ceil(wide / n) + 4) * n, (row + math.ceil(down / n) + 1) * n), 0)
             draw = ImageDraw.Draw(img)
-            if kind in _TIGHTER:  # letter by letter, each a little closer to the last
-                pull = _TIGHTER[kind] * _TYPE[kind][0] * self.k
+            if pull:  # letter by letter, each a little closer to the last
                 for i, c in enumerate(text):
                     one = Image.new("L", img.size, 0)
-                    ImageDraw.Draw(one).text((1 + f.getlength(text[:i]) + i * pull, 0), c, font=f, fill=255)
+                    ImageDraw.Draw(one).text((n + f.getlength(text[:i]) + i * pull, row * n), c, font=f, fill=255, anchor="ls")
                     img = ImageChops.lighter(img, one)  # neighbours may touch: keep the stronger ink, don't add it up
             elif kind in _TABULAR:  # each digit in the middle of its own equal cell
-                x = 1.0
+                x = float(n)
                 for c in text:
                     step = _advance(f, c, cell)
-                    draw.text((x + (step - f.getlength(c)) / 2, 0), c, font=f, fill=255)
+                    draw.text((x + (step - f.getlength(c)) / 2, row * n), c, font=f, fill=255, anchor="ls")
                     x += step
             else:
-                draw.text((1, 0), text, font=f, fill=255)
-            mask = self._masks[key] = np.asarray(img, np.float32) / 255
+                draw.text((n, row * n), text, font=f, fill=255, anchor="ls")
+            small = np.asarray(img.reduce(n), np.float32) / 255
+            mask = self._masks[key] = (small ** _THICKEN, row)
         return mask
 
     def _text(self, text, kind, x, middle, colour, alpha, clip_right, edge: float | None = None) -> None:
         """
-        One line of text whose row is centred on `middle`, cut off at
+        One line of text, its capitals centred on `middle` (so words of
+        different sizes and the pictures beside them line up), cut off at
         clip_right. edge: only the words left of here have come in; the last
         ones before it are still fading in.
         """
         if not text or alpha < 0.01:
             return
-        mask = self._mask(text, kind)
-        px, py = self._px(x) - 1, self._px(middle) - mask.shape[0] // 2
+        mask, row = self._mask(text, kind)
+        px, py = self._px(x) - 1, self._px(middle + _TYPE[kind][0] * _CAPITAL / 2) - row
         room = self._px(clip_right) - px
         if room > 0:
             mask = mask[:, :room]
@@ -1413,7 +1618,7 @@ class Renderer:
     def _picture(self, picture: Image.Image, x: float, y: float, alpha: float) -> None:
         """A small see-through picture in its own colours, its top-left corner at (x, y)."""
         rgba = np.asarray(picture, np.float32) / 255
-        px, py = self._px(x), self._px(y)
+        px, py = self._px(x), self._px(y) + self._lift
         ax0, ay0, ax1, ay1 = self._plate
         x0, y0, x1, y1 = max(px, ax0), max(py, ay0), min(px + rgba.shape[1], ax1), min(py + rgba.shape[0], ay1)
         if x1 <= x0 or y1 <= y0:
@@ -1424,11 +1629,15 @@ class Renderer:
         paint = np.concatenate([rgba[..., 2::-1], np.ones_like(a)], axis=2) * 255
         view[...] = paint * a + view * (1 - a) + 0.5
 
-    def _icon(self, name, cx, cy, colour, alpha, scale: float = 1.0) -> None:
-        mask = self._mask(ICONS[name], "icon", scale)
+    def _glyph(self, name: str, scale: float = 1.0) -> np.ndarray:
+        """One of ICONS as a coverage picture: the drawn part only, so it centres truly."""
+        mask, _ = self._mask(ICONS[name], "icon", scale)
         rows, cols = np.nonzero(mask.max(axis=1) > 0.1)[0], np.nonzero(mask.max(axis=0) > 0.1)[0]
-        glyph = mask[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]  # the drawn part only, so it centres truly
-        self._over(colour, glyph * alpha, self._px(cx) - glyph.shape[1] // 2, self._px(cy) - glyph.shape[0] // 2)
+        return mask[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+
+    def _icon(self, name, cx, cy, colour, alpha, scale: float = 1.0) -> None:
+        glyph = self._glyph(name, scale)
+        self._over(colour, glyph * alpha, round(cx * self.k - glyph.shape[1] / 2), round(cy * self.k - glyph.shape[0] / 2))
 
 
 # --- pictures for tests and the README ------------------------------------------------------
@@ -1453,6 +1662,7 @@ def render_preview(mode: str, card: Card | None, *, k: float = 1.0, level: float
     """One still picture of the overlay, with no window: for tests, the README and trying out changes."""
     meter = Meter()
     for i in range(75):  # let the orb reach a typical moment
-        meter.advance(1 / 60, level * (0.45 + 0.55 * abs(math.sin(i * 0.45) * math.sin(i * 0.115 + 1))))
+        heard = level * (0.45 + 0.55 * abs(math.sin(i * 0.45) * math.sin(i * 0.115 + 1)))
+        meter.advance(1 / 60, heard if mode in ("listening", "speaking") else 0.0, True, TONES[mode])
     meter.part = card.part if card else 0.0
     return straight_rgba(Renderer(k).frame(meter, look_for(card, mode, **extra), ring, boot))

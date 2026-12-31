@@ -309,14 +309,14 @@ def test_m5_reset_devices_restarts_portaudio(monkeypatch):
 
 
 # --- L2: a damaged notch.json does not kill the overlay ------------------------
-@pytest.mark.parametrize("content", ["{not json", '{"x": 5}', '["a list"]'])
+@pytest.mark.parametrize("content", ["{not json", '{"display": "follow"}', '{"display": "follow", "side": "up"}', '["a list"]'])
 def test_l2_damaged_position_file_is_ignored(monkeypatch, tmp_path, content):
-    from jarvis.voice import indicator
+    from jarvis.voice import displays
 
     bad = tmp_path / "notch.json"
     bad.write_text(content, encoding="utf-8")
-    monkeypatch.setattr(indicator, "_PLACE", bad)
-    assert indicator._load_place() is None
+    monkeypatch.setattr(displays, "FILE", bad)
+    assert displays.load() == displays.Place()
 
 
 # --- M1: one speaker stream per reply; Stop aborts it ------------------------

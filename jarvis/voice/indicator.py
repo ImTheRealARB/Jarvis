@@ -15,11 +15,11 @@ What you can do with it:
   (jarvis/tags.py): "@spo", or "spo" and Tab, becomes Spotify with its icon,
   and what you type after it is about that app.
 - While a timer runs, the sliver shows the time left.
-- Drag or throw it sideways, also onto another screen: it slides along the top
-  edge and never leaves it. The place is saved in data/notch.json (Settings >
-  "Position on screen" resets it).
-- A reply stays long enough to read, and longer while the mouse is on it. The
-  ring round its button shows the time left. Scroll a long one with the wheel,
+- It sits on the screen you are working on, exactly in the middle of its top
+  edge. Drag or throw it to the left or right quarter instead, or onto another
+  screen, where it then stays; Settings > Display offers the same choices
+  (displays.py keeps the choice and knows the screens).
+- A reply stays long enough to read, and longer while the mouse is on it. Scroll a long one with the wheel,
   copy it with the button, or click it away.
 - When Jarvis asks "Shall I...?", answer with the Yes and No buttons.
 - An error says what went wrong and offers to try again.
@@ -35,18 +35,17 @@ change half-way bends the motion instead of making it jump.
 
 import ctypes
 from ctypes import wintypes
-import json
 import math
 import os
 import threading
 import time
-from pathlib import Path
 
 import numpy as np
 
 from jarvis import glance, stop
 from jarvis.glance import Glance
-from jarvis.voice import hud
+from jarvis.voice import displays, hud
+from jarvis.voice.displays import Place
 from jarvis.voice.glitches import GlitchLog
 from jarvis.voice.hud import Card, Look, Notice, Snapshot, layout_card  # noqa: F401 (used by others through here)
 
@@ -381,10 +380,6 @@ class _RECT(ctypes.Structure):
     _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
 
-class _MONITORINFO(ctypes.Structure):
-    _fields_ = [("cbSize", ctypes.c_uint32), ("rcMonitor", _RECT), ("rcWork", _RECT), ("dwFlags", ctypes.c_uint32)]
-
-
 class _BLENDFUNCTION(ctypes.Structure):
     _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
                 ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
@@ -433,11 +428,6 @@ _u32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ct
                                 ctypes.c_int, ctypes.c_int, ctypes.c_uint]
 _u32.keybd_event.argtypes = [ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint32, ctypes.c_size_t]
 _u32.keybd_event.restype = None
-_u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
-_u32.MonitorFromWindow.restype = wintypes.HANDLE
-_u32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
-_u32.MonitorFromPoint.restype = wintypes.HANDLE
-_u32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
 _u32.GetDpiForSystem.argtypes = []
 _u32.GetDpiForSystem.restype = wintypes.UINT
 _g32.CreateCompatibleDC.argtypes = [wintypes.HDC]
@@ -447,25 +437,6 @@ _g32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT, 
 _g32.CreateDIBSection.restype = wintypes.HBITMAP
 _g32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
 _g32.SelectObject.restype = wintypes.HGDIOBJ
-
-
-def _work_area(monitor) -> tuple[int, int, int, int]:
-    """(left, top, right, bottom) of a monitor without its taskbar."""
-    info = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
-    if not _u32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    r = info.rcWork
-    return r.left, r.top, r.right, r.bottom
-
-
-def _active_work_area() -> tuple[int, int, int, int]:
-    """The work area of the monitor you're working on."""
-    return _work_area(_u32.MonitorFromWindow(_u32.GetForegroundWindow(), 2))  # 2 = the nearest one
-
-
-def _work_area_at(x: int, y: int) -> tuple[int, int, int, int]:
-    """The work area of the monitor this point is on, or of the nearest one if it is on none."""
-    return _work_area(_u32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2))
 
 
 class _LayeredSurface:
@@ -514,29 +485,6 @@ class _LayeredSurface:
 
 
 # --- where the notch sits -------------------------------------------------------------------
-_PLACE = Path(__file__).resolve().parents[2] / "data" / "notch.json"
-
-
-def _load_place() -> tuple[int, int] | None:
-    """The notch's saved place (the middle of its top edge, in screen pixels), or None if it was never moved."""
-    try:
-        data = json.loads(_PLACE.read_text(encoding="utf-8"))
-        return int(data["x"]), int(data["y"])
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        # A damaged or locked file must not kill the overlay thread: the position is only a convenience.
-        print(f"[hud] ignoring damaged {_PLACE.name} ({e}); using the default position")
-        return None
-
-
-def _save_place(x: int, y: int) -> None:
-    try:
-        _PLACE.write_text(json.dumps({"x": x, "y": y}), encoding="utf-8")
-    except OSError as e:  # e.g. a sync program holds the file: it still moves, it just isn't remembered
-        print(f"[hud] couldn't save the overlay's position: {e}")
-
-
 def on_top_edge(x: float, area: tuple[int, int, int, int], k: float) -> tuple[int, int]:
     """The point on this work area's top edge nearest to x where the whole sliver fits."""
     across = (hud.REST_W / 2 + hud.FLARE) * k
@@ -584,29 +532,56 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
     root.overrideredirect(True)
     root.attributes("-topmost", True)
     root.attributes("-alpha", 0.0)  # invisible until the first frame is drawn
+    moving = _animations_on()
+    fly: list[Spring] = []  # its x while the notch glides along the edge
 
     # --- where the notch is -----------------------------------------------------------
-    def default_place() -> tuple[int, int]:
-        """Top centre of the screen you're working on: where the eye goes for status."""
-        left, top, right, _ = _active_work_area()
-        return left + (right - left) // 2, top
+    # "at": the point on the top edge its middle is at now. "area": the part of
+    # that screen without the taskbar. "home": the id of the screen it is on.
+    place: dict = {"at": (0, 0), "area": (0, 0, 0, 0), "home": "", "choice": displays.load(), "saved": None}
 
-    saved = _load_place()
-    place: dict = {"at": saved or default_place(), "custom": saved is not None, "area": None}
-
-    def settle() -> None:
+    def go_home(glide: bool = False) -> None:
         """
-        Find the monitor the notch is on and keep it on that one's top edge. A
-        place saved on a screen that is unplugged now lands on the nearest one.
-        The saved file is left alone, so it goes back when that screen does.
+        Go where it belongs: the screen you chose, or the one you are working
+        on. A chosen screen that is unplugged counts as "the one you are
+        working on" until it is back; the choice itself stays saved.
         """
-        place["area"] = area = _work_area_at(*place["at"])
-        place["at"] = on_top_edge(place["at"][0], area, k)
+        screens = {s.id: s for s in displays.connected()}
+        if not screens:
+            return  # Windows reports none for a moment while a screen is plugged in or wakes up
+        choice = place["choice"]
+        screen = (screens.get(choice.display) or displays.working_on()
+                  or screens.get(place["home"])  # our own typing box is in front: stay
+                  or next((s for s in screens.values() if s.main), next(iter(screens.values()))))
+        to = displays.spot(screen.work, choice.side)
+        if glide and screen.id == place["home"] and to != place["at"]:
+            glide_to(to[0])  # on the same screen it slides over; between screens there is no way to slide along
+        else:
+            place["at"] = to
+        place["area"], place["home"] = screen.work, screen.id
 
-    settle()
+    def glide_to(x: float, speed: float = 0.0) -> None:
+        s = Spring(place["at"][0], 0.38 if moving else 0, 0.8 if speed else 1.0)  # a throw had momentum: a little overshoot
+        s.target, s.velocity = x, speed
+        fly[:] = [s]
+
+    def choice_changed() -> bool:
+        """The settings window (another program) saved a new choice."""
+        try:
+            saved = displays.FILE.stat().st_mtime_ns
+        except FileNotFoundError:
+            saved = 0
+        before, place["saved"] = place["saved"], saved
+        if before is None or saved == before:
+            return False
+        place["choice"] = displays.load()
+        return True
+
+    choice_changed()
+    go_home()
 
     def window_xy(slide: float = 0.0) -> tuple[int, int]:
-        return int(place["at"][0] - hud.CX * k + slide), place["at"][1]
+        return round(place["at"][0] - hud.CX * k + slide), place["at"][1]
 
     wx, wy = window_xy()
     root.geometry(f"{renderer.w}x{renderer.h}+{wx}+{wy}")
@@ -647,6 +622,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
     def open_typing() -> None:
         # The overlay never takes focus, so the window in front is still yours; remember it.
         typing["previous"] = _u32.GetForegroundWindow()
+        go_home()  # the box opens on the screen you are looking at
         keys_win.geometry(f"1x1+{place['at'][0]}+{place['at'][1]}")
         keys_win.deiconify()
         # Windows lets a program take the keyboard only if it got the last
@@ -770,10 +746,8 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
     # follows from its height). Opening and closing overshoot a hair, which
     # makes it feel like a thing with weight; from one card to the next it does
     # not, because words that bounce are hard to read. With Windows' animation effects
-    # off, shapes change at once and the working arc stands still; only the
+    # off, shapes change at once and the orb stands still; only the
     # short fade of the words remains.
-    moving = _animations_on()
-
     def spring(value: float, response: float) -> Spring:
         return Spring(value, response if moving else 0)
 
@@ -787,17 +761,16 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
     reveal = spring(0.0, 0.55)   # how many letters of the reply are in: new words fade in, line by line
     shape_springs = (lead, left, right, height)
     springs = (*shape_springs, appear, presence, slide, scroll, bar, reveal)
-    fly: list[Spring] = []       # its x while the notch glides on after you threw it
     meter, auto = hud.Meter(), _AutoLevel()
     tone = hud.TONES["idle"].copy()
     card_now: Card | None = None
     card_old: Card | None = None
     fade = 1.0
     hover: str | None = None
-    press: dict = {"element": None, "x": 0, "y": 0, "dragging": False, "grab": 0, "trail": []}
+    press: dict = {"element": None, "x": 0, "y": 0, "dragging": False, "grab": 0, "trail": [], "home": ""}
     look_state: dict = {"look": None, "left_at": 0.0, "copied_at": 0.0, "widest": 0.0,
-                        "checked": 0.0, "cursor": "", "stale": True, "at": None,
-                        "said": ""}
+                        "checked": 0.0, "shown_off": 0.0, "cursor": "", "stale": True, "at": None,
+                        "said": "", "mouse": None}
     last = time.monotonic()
     fast = False              # 1 ms timer resolution on (only while animating)
     winmm = ctypes.windll.winmm
@@ -827,44 +800,51 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
             if press["element"] in ("orb", "pill") and (press["dragging"] or moved > 4):
                 press["dragging"] = True
                 # It follows the mouse sideways, on the top edge of the screen the mouse is on.
-                place["area"] = _work_area_at(event.x_root, event.y_root)
-                place["at"] = on_top_edge(event.x_root - press["grab"], place["area"], k)
-                place["custom"] = True
+                screen = displays.at(event.x_root, event.y_root)
+                if screen is None:
+                    return
+                place["area"], place["home"] = screen.work, screen.id
+                place["at"] = on_top_edge(event.x_root - press["grab"], screen.work, k)
                 # Where the mouse was in the last tenth of a second: its speed when you let go.
                 now = time.monotonic()
                 press["trail"] = [p for p in press["trail"] if now - p[0] < 0.1] + [(now, place["at"][0])]
             return
-        hover = element(event)
+        hover, look_state["mouse"] = element(event), (event.x / k, event.y / k)
         if hover and hover.startswith("pick"):
             typing["pick"] = int(hover[4:])  # the row under the mouse is the chosen one: only ever one row is lit
 
     def on_leave(_event) -> None:
         nonlocal hover
         if press["element"] is None:
-            hover, look_state["left_at"] = None, time.monotonic()
+            hover, look_state["left_at"], look_state["mouse"] = None, time.monotonic(), None
 
     def on_press(event) -> None:
         nonlocal hover
         hover = element(event)  # the highlight answers on the way down, not on release
         fly.clear()  # caught in flight: it stops in your hand
-        press.update(element=hover, x=event.x_root, y=event.y_root, dragging=False,
+        press.update(element=hover, x=event.x_root, y=event.y_root, dragging=False, home=place["home"],
                      trail=[], grab=event.x_root - place["at"][0])
 
     def throw() -> None:
         """
-        You let go: it glides on along the edge at the speed your hand had.
-        Near the middle of the screen it lands exactly on it.
+        You let go: it glides on at the speed your hand had, to the resting
+        place nearest to where that throw would end. It rests only on those
+        (displays.SIDES), so it can never end up a little beside the middle.
         """
         x = place["at"][0]
         trail, speed = press["trail"], 0.0
         if len(trail) > 1 and time.monotonic() - trail[-1][0] < 0.05 and (took := trail[-1][0] - trail[0][0]) > 0.005:
             speed = (trail[-1][1] - trail[0][1]) / took
-        area = place["area"]
-        to, _ = on_top_edge(thrown_to(x, speed) if moving else x, area, k)
-        middle = (area[0] + area[2]) // 2
-        s = Spring(x, 0.38 if moving else 0, 0.8)  # a little overshoot, because the throw had momentum
-        s.target, s.velocity = middle if abs(to - middle) < 30 * k else to, speed
-        fly.append(s)
+        side = displays.nearest_side(thrown_to(x, speed) if moving else x, place["area"])
+        glide_to(displays.spot(place["area"], side)[0], speed)
+        # Carried to another screen: it stays on that one. Otherwise only its side changes.
+        carried = place["home"] != press["home"]
+        place["choice"] = Place(place["home"] if carried else place["choice"].display, side)
+        try:
+            displays.save(place["choice"])
+        except OSError as e:  # e.g. a sync program holds the file: it still moves, it just isn't remembered
+            print(f"[hud] couldn't save where the notch belongs: {e}")
+        choice_changed()  # this change is our own: don't take it for one from the settings
 
     def on_release(event) -> None:
         pressed, dragged = press["element"], press["dragging"]
@@ -900,7 +880,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
             clear_notice()
             say(_retry_text)
         elif pressed == "log":
-            run_apart(os.startfile, _PLACE.with_name("jarvis.log"))
+            run_apart(os.startfile, displays.FILE.with_name("jarvis.log"))
         elif pressed == "settings":
             clear_notice()
             open_settings()
@@ -941,7 +921,8 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
             if card.copy and now - look_state["copied_at"] < 1.4:
                 card = Card(**{**card.__dict__, "copied": True})
             return card
-        if show_idle_orb and (hover is not None or now - look_state["left_at"] < 0.45) and not press["dragging"]:
+        if now < look_state["shown_off"] or (
+                show_idle_orb and (hover is not None or now - look_state["left_at"] < 0.45) and not press["dragging"]):
             return Card(kind="controls", keys=keys)
         if show_idle_orb and _live is not None and (timer := _live()) is not None:
             remaining, total, more = timer
@@ -954,9 +935,6 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
             return _speech_progress() or 0.0
         if snap.state == "listening" and (deadline := _deadline):
             return min(1.0, max(0.0, (deadline[1] - now) / (deadline[1] - deadline[0])))
-        if not busy and card is not None and card.kind == "status":
-            until = snap.notice_until if (snap.notice and now < snap.notice_until) else snap.reply_until
-            return min(1.0, (until - now) / 8)  # full until the last 8 seconds, then it runs down
         return 0.0
 
     def draw() -> int:
@@ -972,13 +950,18 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
                 open_typing()
         if busy and not was_busy:
             close_typing()  # a voice request started: typing gives way
-            if not place["custom"]:
-                place["at"] = default_place()  # follow you to the monitor you're on
-            settle()
+            fly.clear()
+            go_home()
             _u32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010)  # back on top
-        elif now - look_state["checked"] > 3 and not press["dragging"] and not fly:
+        elif now - look_state["checked"] > 0.4 and not press["dragging"] and not fly:
             look_state["checked"] = now
-            settle()  # a monitor may have been unplugged, or its scale or taskbar changed
+            if choice_changed():
+                go_home(glide=True)
+                look_state["shown_off"] = now + 1.6  # open for a moment: this is where I am now
+            elif appear.target == 0 or (card_now is not None and card_now.kind == "live"):
+                # At rest it goes along to the screen you work on. An open card
+                # stays where it is: you may be reading it.
+                go_home()
         was_busy = busy
         if not busy and hover not in (None, "orb"):
             _hold(dt)  # you are reading: time stands still
@@ -986,9 +969,8 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
         if fly:  # thrown: gliding to where it will rest
             place["at"] = (round(fly[0].step(dt)), place["at"][1])
             if fly[0].settled(0.5):
+                place["at"] = (round(fly[0].target), place["at"][1])
                 fly.clear()
-                settle()
-                _save_place(*place["at"])
 
         # What to show.
         card = choose_card(snap, now, busy)
@@ -1052,9 +1034,16 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
             level = _speech_level()
         else:
             level = 0.0
-        target = hud.TONES.get(mode, hud.TONES["idle"])
+        # While the user is at the notch (the mouse over it, or typing), the still orb drifts a little.
+        awake = mode == "idle" and card is not None and card.kind in ("controls", "input") and moving
+        target = hud.TONES["awake" if awake else mode if mode in hud.TONES else "idle"]
         tone = tone + (target - tone) * min(1.0, dt / 0.12)
-        meter.advance(dt, level, moving)
+        gaze = (0.0, 0.0)
+        if awake and look_state["mouse"] and look_state["look"] is not None:  # the orb leans towards the mouse
+            (mx, my), (ox, oy) = look_state["mouse"], hud.lead_point(look_state["look"])
+            away = max(math.hypot(mx - ox, my - oy), 1.0)
+            gaze = tuple(d / away * min(1.0, away / 60) for d in (mx - ox, my - oy))
+        meter.advance(dt, level, moving, tone, gaze)
         for spring_ in springs:
             spring_.step(dt)
 
@@ -1075,7 +1064,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
 
         # 60 frames a second while anything moves. One with only the orb in it costs half a millisecond.
         morphing = bool(fly) or not all(s.settled() for s in springs) or fade < 1.0 or np.abs(target - tone).max() > 0.004
-        animating = busy or morphing
+        animating = busy or morphing or (meter.restless and card is not None and card.kind != "live")
         set_fast(animating)
         ring = ring_level(snap, now, busy, card)
         if look.presence < 0.01 and look.card is None:  # nothing to show at all
@@ -1100,6 +1089,8 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
         # At rest nothing moves, so nothing is drawn: just look for news. A
         # little more often while a card is out, so it answers the mouse and
         # the keyboard quickly.
+        if awake:
+            return 33  # so slow a drift looks smooth at 30 frames a second, for half the work
         return 25 if card is not None and card.kind != "live" else 50
 
     def tick() -> None:

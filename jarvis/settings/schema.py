@@ -37,16 +37,18 @@ class Setting:
     required: bool = False   # config.py refuses to start without it
     needs: str = ""          # only shown while this on/off setting is on: it does nothing otherwise
     advanced: bool = False   # rarely changed: folded away under "Advanced"
+    slider: bool = False     # for kind="number": drag between minimum and maximum instead of typing
+    unit: str = ""           # what the slider's number is followed by
 
 
-SECTIONS = ["You", "Activation", "Voice", "Hearing", "Brain", "Cursor", "Permissions", "Keys and integrations", "App"]
+SECTIONS = ["You", "Activation", "Voice", "Hearing", "Brain", "Display", "Cursor", "Permissions", "Keys and integrations", "App"]
 # The group each section belongs to in the settings window's left menu
-# (a gap in the menu between groups). Groups make nine sections scannable: how
-# you talk to Jarvis, what it may do on your screen, and the plumbing.
+# (a gap in the menu between groups). Groups make ten sections scannable: how
+# you talk to Jarvis, what it shows and does on your screen, and the plumbing.
 SECTION_GROUPS = {
     "You": "",
     "Activation": "Talking", "Voice": "Talking", "Hearing": "Talking", "Brain": "Talking",
-    "Cursor": "Acting", "Permissions": "Acting",
+    "Display": "Acting", "Cursor": "Acting", "Permissions": "Acting",
     "Keys and integrations": "System", "App": "System",
 }
 
@@ -66,22 +68,22 @@ SETTINGS: list[Setting] = [
     Setting("JARVIS_WAKE_WORD", "Wake word \"Jarvis\"", "Activation", "bool", "false",
             "Keeps the microphone open all the time."),
     Setting("JARVIS_WAKE_THRESHOLD", "Wake word sensitivity", "Activation", "number", "0.5",
-            "Higher wakes less often by mistake.", minimum=0.1, maximum=0.95, needs="JARVIS_WAKE_WORD"),
+            "Higher wakes less often by mistake.", minimum=0.1, maximum=0.95, slider=True, needs="JARVIS_WAKE_WORD"),
     Setting("JARVIS_FOLLOW_UP", "Listen for a follow-up", "Activation", "bool", "true",
             "Reply after an answer without pressing the key."),
-    Setting("JARVIS_FOLLOW_UP_SECONDS", "Follow-up window (seconds)", "Activation", "number", "4",
-            minimum=1, maximum=30, needs="JARVIS_FOLLOW_UP"),
+    Setting("JARVIS_FOLLOW_UP_SECONDS", "How long it listens", "Activation", "number", "4",
+            minimum=1, maximum=30, slider=True, unit=" s", needs="JARVIS_FOLLOW_UP"),
     Setting("JARVIS_DECIDER", "Ignore follow-up talk not meant for Jarvis", "Activation", "bool", "true",
             "A quick model check: was it said to Jarvis? Runs alongside the answer, so it adds no wait.", needs="JARVIS_FOLLOW_UP"),
     Setting("JARVIS_DECIDER_MODEL", "Follow-up check model", "Activation", default="muse-ember-1.1", advanced=True),
-    Setting("JARVIS_END_SILENCE", "Pause that ends a sentence (seconds)", "Activation", "number", "0.65",
-            "Only without the talk key: after a click, the wake word or an answer.", minimum=0.3, maximum=3, advanced=True),
+    Setting("JARVIS_END_SILENCE", "Pause that ends a sentence", "Activation", "number", "0.65",
+            "Only without the talk key: after a click, the wake word or an answer.", minimum=0.3, maximum=3, slider=True, unit=" s", advanced=True),
     Setting("JARVIS_WAKE_WEBHOOK", "Wake webhook URL", "Activation", hint="Called each time Jarvis starts listening.", advanced=True),
     # --- Voice
     Setting("JARVIS_VOICE_REPLIES", "Speak replies out loud", "Voice", "bool", "false",
             "Off: you read the answers and Jarvis makes no sound."),
     Setting("JARVIS_TTS_VOICE", "Voice", "Voice", "choice", "bm_george", choices=VOICE_CHOICES, needs="JARVIS_VOICE_REPLIES"),
-    Setting("JARVIS_TTS_SPEED", "Speed", "Voice", "number", "0.95", "1.0 is normal pace.", minimum=0.5, maximum=1.6, needs="JARVIS_VOICE_REPLIES"),
+    Setting("JARVIS_TTS_SPEED", "Speed", "Voice", "number", "0.95", minimum=0.5, maximum=1.6, slider=True, unit="x", needs="JARVIS_VOICE_REPLIES"),
     Setting("JARVIS_TTS_DEVICE", "Voice runs on", "Voice", "choice", "cuda", "The graphics card is about 4 times faster.",
             ["cuda", "cpu"], needs="JARVIS_VOICE_REPLIES"),
     Setting("JARVIS_QUIET_WHEN_TYPED", "Answer typed requests silently", "Voice", "bool", "false",
@@ -102,6 +104,10 @@ SETTINGS: list[Setting] = [
             hint="Finds where things are on screen for the pointer and guide mode.", advanced=True),
     Setting("OPENCODE_GO_BASE_URL", "Model endpoint", "Brain", default="https://opencode.ai/inference/go/v1",
             hint="Any OpenAI-compatible endpoint.", advanced=True),
+    # --- Display (which screen, and where on it, is not here: see voice/displays.py)
+    Setting("JARVIS_PILL", "Keep the notch on screen while Jarvis waits", "Display", "bool", "true",
+            "Hover it to talk, type or open Settings."),
+    Setting("JARVIS_INDICATOR", "Show what Jarvis hears, does and answers", "Display", "bool", "true"),
     # --- Cursor
     Setting("JARVIS_POINTER", "Point at things on screen", "Cursor", "bool", "true",
             "\"Where's the save button?\" A ring flies there and shows you."),
@@ -140,9 +146,6 @@ SETTINGS: list[Setting] = [
             r"C:\Program Files\GridCraft\gridcraft-cli.exe", advanced=True),
     Setting("JARVIS_SECRET", "Alexa bridge secret", "Keys and integrations", "secret", hint="Unused unless you run server.py.", advanced=True),
     # --- App
-    Setting("JARVIS_INDICATOR", "Show what Jarvis hears, does and answers", "App", "bool", "true"),
-    Setting("JARVIS_PILL", "Keep the notch on screen while Jarvis waits", "App", "bool", "true",
-            "Hover it to talk, type or open Settings."),
     Setting("JARVIS_HISTORY", "Keep a history of requests", "App", "bool", "true",
             "Stays on this laptop."),
 ]

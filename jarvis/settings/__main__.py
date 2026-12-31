@@ -33,13 +33,14 @@ import sounddevice as sd
 import webview
 
 from jarvis import running, words
-from jarvis.settings import pages, store
+from jarvis.settings import frame, pages, store
 from jarvis.stop import KEEP_OPEN
 from jarvis.settings.schema import SECTION_GROUPS, SECTIONS, SETTINGS
+from jarvis.voice import displays
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data"
-TITLE = "Jarvis"  # the title bar; _focus_existing finds the window by it
+TITLE = "Jarvis"  # shown in Alt+Tab; _focus_existing finds the window by it
 ICON = ROOT / "jarvis" / "assets" / "jarvis.ico"  # made by python -m jarvis.assets.make_icon
 APP_ID = "Jarvis.Settings"  # Windows "app ID": its own taskbar group, not python.exe's
 TASK = "Jarvis"  # the Windows login task that runs main.py
@@ -88,6 +89,7 @@ class Api:
         # Names starting with _ are not offered to the page by pywebview.
         self._page = page
         self._window = None
+        self._glass = False  # is the sidebar see-through? (frame.py says)
 
     # --- Home, History, Routines, Shortcuts (the work is in pages.py) --------
     def home(self) -> dict:
@@ -151,9 +153,12 @@ class Api:
         return pages.take_page_request()
 
     def theme(self, dark: bool) -> None:
-        """Make the title bar the page's colour (the page calls this when light/dark changes)."""
-        if self._window is not None:
-            _paint_title_bar(self._window, dark)
+        """Dark or light window material (the page calls this when Windows changes over)."""
+        frame.set_dark(self._window.native.Handle.ToInt64(), dark)
+
+    def window_button(self, button: str) -> None:
+        """The page's own minimise, maximise and close buttons, and its upper edge."""
+        frame.press(self._window.native.Handle.ToInt64(), button)
 
     # --- settings -------------------------------------------------------------
     def state(self) -> dict:
@@ -168,7 +173,7 @@ class Api:
                     "env": s.env, "label": s.label, "kind": s.kind, "hint": s.hint,
                     "default": s.default, "choices": s.choices, "required": s.required,
                     "min": s.minimum, "max": s.maximum, "set": s.env in values,
-                    "needs": s.needs, "advanced": s.advanced,
+                    "needs": s.needs, "advanced": s.advanced, "slider": s.slider, "unit": s.unit,
                 }
                 # Secrets never go to the page unless you press Reveal.
                 row["value"] = None if s.kind == "secret" else values.get(s.env)
@@ -179,6 +184,8 @@ class Api:
         voices = {p.stem.removeprefix("kokoro_") for p in (DATA / "voice_samples").glob("kokoro_*.wav")}
         return {
             "page": self._page,
+            "glass": self._glass,
+            "screens": self.displays(),
             "sections": sections,
             "task": _task_state(),
             "status": running.status(),
@@ -235,9 +242,16 @@ class Api:
         subprocess.run(["schtasks", "/Change", "/TN", TASK, flag], check=True, capture_output=True, creationflags=_NO_WINDOW)
         return _task_state()
 
-    def reset_pill(self) -> None:
-        """Forget where the overlay was dragged to (data/notch.json)."""
-        (DATA / "notch.json").unlink(missing_ok=True)
+    def displays(self) -> dict:
+        """The connected screens, and where the notch belongs."""
+        place = displays.load()
+        return {"list": [{"id": d.id, "name": d.name, "area": d.area} for d in displays.connected()],
+                "display": place.display, "side": place.side}
+
+    def place_notch(self, display: str, side: str) -> dict:
+        """Put the notch there. The running Jarvis sees the file change and moves at once."""
+        displays.save(displays.Place(display, side))
+        return self.displays()
 
     def open_log(self) -> None:
         os.startfile(DATA / "jarvis.log")
@@ -249,7 +263,7 @@ class Api:
 def _brand_taskbar_button(window) -> None:
     """Make the taskbar treat this window as "Jarvis", not Python.
 
-    The window's own icon only covers the title bar and Alt+Tab. The taskbar
+    The window's own icon only covers Alt+Tab. The taskbar
     button, its hover name, a pinned button and the right-click (jump list)
     entry come from the window's "property store": a small key/value list
     Windows keeps per window. Without these keys the taskbar falls back to
@@ -276,23 +290,6 @@ def _brand_taskbar_button(window) -> None:
     ):
         props.SetValue(key, propsys.PROPVARIANTType(value))
     props.Commit()
-
-
-def _paint_title_bar(window, dark: bool) -> None:
-    """
-    Colour the native title bar like the page under it. DWM is the part of
-    Windows that draws window frames; DwmSetWindowAttribute changes one look
-    setting of one window.
-    """
-    hwnd = ctypes.c_void_p(window.native.Handle.ToInt64())
-    # A colour here is written backwards, 0x00BBGGRR: these are #161617 and #F5F5F7.
-    colour = 0x00171616 if dark else 0x00F7F5F5
-    for attribute, value in ((20, int(dark)),  # 20: dark mode (white title text and buttons)
-                             (35, colour)):    # 35: the title bar's background colour
-        number = ctypes.c_int(value)
-        result = ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(number), ctypes.sizeof(number))
-        if result:  # cosmetic only, so say it and carry on (Windows 10 has no attribute 35)
-            print(f"[window] could not colour the title bar (attribute {attribute}, error {result & 0xFFFFFFFF:#x})")
 
 
 def _dark_apps() -> bool:
@@ -331,18 +328,20 @@ def main() -> None:
     # window would join python.exe's group and show Python's icon there.
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     api = Api(wanted)
-    dark = _dark_apps()
-    window = webview.create_window(TITLE, html=page, js_api=api, width=1040, height=740,
-                                   min_size=(780, 540),
-                                   # What shows for the moment before the page is drawn: the
-                                   # page's own background, so nothing flashes.
-                                   background_color="#161617" if dark else "#F5F5F7")
+    # transparent: where the page paints nothing (the sidebar) you see the
+    # window's own material, which frame.py asks Windows for.
+    window = webview.create_window(TITLE, html=page, js_api=api, width=1040, height=760,
+                                   min_size=(780, 540), transparent=True)
     api._window = window
+
+    def dress() -> None:
+        api._glass = frame.apply(window.native, _dark_apps())
+
     # before_show runs once the native window exists but before Windows
     # makes its taskbar button, which is when the taskbar reads these.
     window.events.before_show += _brand_taskbar_button
-    window.events.before_show += lambda: _paint_title_bar(window, dark)
-    webview.start(icon=str(ICON))  # the Jarvis mark in the title bar
+    window.events.before_show += dress
+    webview.start(icon=str(ICON))  # the Jarvis mark in Alt+Tab
     del mutex
 
 

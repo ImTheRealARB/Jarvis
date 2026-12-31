@@ -9,8 +9,8 @@ The rules behind every colour here:
   at different strengths.
 - ONE accent (ACCENT), and only for state that matters: something is ready to
   send, selected, pointed at, or the safe next step. Never decoration.
-- The colour lives in the orb (the ORB pairs: its dim and its bright lights),
-  and it means something: your voice is cyan, work is violet, Jarvis's own
+- The colour lives in the orb (the ORB rows: its core, its ring, its spark),
+  and it means something: your voice is cyan, work has a gold spark, Jarvis's own
   voice and a still orb are the accent.
 - RED is for errors (and falling prices). GREY for stopped or off.
 - Your voice is soft white (YOU); Jarvis's own voice is the accent.
@@ -42,12 +42,12 @@ ACCENT_DIM = (62, 82, 136)  # #3E5288: the accent behind selected text
 RED = (255, 105, 97)        # #FF6961: errors, and a price that fell
 GREEN = (88, 214, 141)      # #58D68D: a price that rose
 GREY = (118, 118, 126)      # #76767E: stopped / off
-# The orb: (its dim lights, its bright lights). The brightest always turn white.
-ORB = ((58, 86, 224), ACCENT)
-ORB_VOICE = ((38, 92, 232), (112, 214, 255))
-ORB_WORK = ((94, 66, 232), (150, 150, 255))
-ORB_WRONG = ((178, 34, 46), RED)
-ORB_OFF = ((84, 84, 92), (150, 150, 158))
+# The orb: (its core, its ring, the spark that runs round the ring).
+ORB = ((40, 112, 255), (172, 214, 255), (236, 246, 255))
+ORB_VOICE = ((0, 136, 255), (110, 226, 255), (228, 252, 255))
+ORB_WORK = ((44, 108, 255), (166, 208, 255), (255, 152, 44))
+ORB_WRONG = ((255, 40, 44), (255, 112, 104), (255, 180, 170))
+ORB_OFF = ((84, 84, 92), (142, 142, 150), (170, 170, 178))
 # The colours round the ring of the app mark: the accent and its neighbours.
 RIM_LIGHT = ((112, 160, 255), (140, 220, 255), (112, 160, 255), (164, 140, 255), (255, 158, 196), (164, 140, 255))
 
@@ -57,9 +57,10 @@ _FONTS = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
 
 
 @functools.lru_cache(maxsize=64)
-def font(size: float, weight: int = 400) -> ImageFont.FreeTypeFont:
+def font(size: float, weight: int = 400, optical: float | None = None) -> ImageFont.FreeTypeFont:
     """
-    Segoe UI Variable, the Windows 11 text face, at `size` pixels.
+    Segoe UI Variable, the Windows 11 text face, at `size` pixels. optical: the
+    size it will be READ at, when it is drawn larger first (hud.py does that).
 
     It is a "variable font": one file holds every weight AND an "optical
     size" axis, which changes the letter shapes to suit the size they are
@@ -72,7 +73,7 @@ def font(size: float, weight: int = 400) -> ImageFont.FreeTypeFont:
     variable = os.path.join(_FONTS, "SegUIVar.ttf")
     if os.path.exists(variable):
         face = ImageFont.truetype(variable, size)
-        face.set_variation_by_axes([weight, min(36.0, max(5.0, size * 0.75))])
+        face.set_variation_by_axes([weight, min(36.0, max(5.0, (optical or size) * 0.75))])
         return face
     return ImageFont.truetype(os.path.join(_FONTS, "seguisb.ttf" if weight >= 600 else "segoeui.ttf"), size)
 

@@ -363,9 +363,9 @@ class _FakeSurface:
 
 
 @pytest.fixture
-def fake_overlay(monkeypatch):
+def fake_overlay(monkeypatch, tmp_path):
     """indicator._run with fake tkinter, fake user32 and a fake layered surface."""
-    from jarvis.voice import indicator
+    from jarvis.voice import displays, indicator
 
     settings = types.SimpleNamespace(fail_shows=set())
 
@@ -380,8 +380,10 @@ def fake_overlay(monkeypatch):
     monkeypatch.setattr(ctypes.windll, "shcore", _FakeDll(), raising=False)
     monkeypatch.setattr(ctypes.windll, "winmm", _FakeDll(), raising=False)
     monkeypatch.setattr(indicator, "_LayeredSurface", surface)
-    monkeypatch.setattr(indicator, "_active_work_area", lambda: (0, 0, 1920, 1040))
-    monkeypatch.setattr(indicator, "_load_place", lambda: None)
+    screen = displays.Display("one", "Screen", (0, 0, 1920, 1080), (0, 0, 1920, 1040), True)
+    monkeypatch.setattr(displays, "connected", lambda: (screen,))
+    monkeypatch.setattr(displays, "working_on", lambda: screen)
+    monkeypatch.setattr(displays, "FILE", tmp_path / "notch.json")
     if hasattr(indicator, "_glitches"):  # a fresh once-a-minute log per test
         monkeypatch.setattr(indicator, "_glitches", type(indicator._glitches)("hud"))
     indicator._typing_requested.clear()
