@@ -42,12 +42,17 @@ ACCENT_DIM = (62, 82, 136)  # #3E5288: the accent behind selected text
 RED = (255, 105, 97)        # #FF6961: errors, and a price that fell
 GREEN = (88, 214, 141)      # #58D68D: a price that rose
 GREY = (118, 118, 126)      # #76767E: stopped / off
-# The orb: (its core, its ring, the spark that runs round the ring).
+# The pointing cursor (cursor_art.py): deep at the tail, light at the tip.
 ORB = ((40, 112, 255), (172, 214, 255), (236, 246, 255))
-ORB_VOICE = ((0, 136, 255), (110, 226, 255), (228, 252, 255))
-ORB_WORK = ((44, 108, 255), (166, 208, 255), (255, 152, 44))
-ORB_WRONG = ((255, 40, 44), (255, 112, 104), (255, 180, 170))
-ORB_OFF = ((84, 84, 92), (142, 142, 150), (170, 170, 178))
+# The orb (orb.py): the body of the ball, its veins, their brightest part, the ring and sparks.
+REACTOR = ((28, 58, 235), (84, 158, 255), (232, 243, 255), (255, 160, 52))
+REACTOR_VOICE = ((0, 84, 240), (36, 192, 255), (226, 251, 255), (255, 160, 52))
+REACTOR_WORK = ((40, 52, 220), (84, 146, 255), (236, 242, 255), (255, 150, 40))
+REACTOR_LOW = ((92, 30, 240), (138, 96, 255), (240, 226, 255), (255, 160, 52))    # a low voice pulls it to violet...
+REACTOR_HIGH = ((0, 130, 190), (70, 255, 214), (232, 255, 248), (255, 160, 52))   # ...and a high one to mint
+REACTOR_WRONG = ((186, 0, 24), (255, 62, 58), (255, 214, 206), (255, 120, 60))
+REACTOR_OFF = ((52, 52, 60), (124, 124, 134), (186, 186, 194), (140, 140, 150))
+REACTOR_ARMOUR = ((190, 6, 14), (255, 138, 34), (255, 236, 180), (255, 196, 60))   # the "I am Iron Man" trick
 # The colours round the ring of the app mark: the accent and its neighbours.
 RIM_LIGHT = ((112, 160, 255), (140, 220, 255), (112, 160, 255), (164, 140, 255), (255, 158, 196), (164, 140, 255))
 

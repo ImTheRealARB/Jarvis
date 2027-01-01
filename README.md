@@ -15,8 +15,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/jarvis-listening.png" alt="A black notch in the top edge of the screen: a glowing core in a ring that moves with your voice, and the words you are saying" width="640"><br>
-  <img src="docs/screenshots/jarvis-thinking.png" alt="The notch while Jarvis works: two rings turning round the core, the step it is on and your request" width="640"><br>
+  <img src="docs/screenshots/jarvis-listening.png" alt="A black notch in the top edge of the screen: a glass ball of plasma that flares with your voice, and the words you are saying" width="640"><br>
+  <img src="docs/screenshots/jarvis-thinking.png" alt="The notch while Jarvis works: a gold ring round the ball, the step it is on and your request" width="640"><br>
   <img src="docs/screenshots/jarvis-reply.png" alt="A weather card: the temperature large, the forecast and a picture of the weather" width="640"><br>
   <img src="docs/screenshots/jarvis-type.png" alt="The command bar: typing sp offers Spotify, a routine and an earlier request" width="640">
 </p>

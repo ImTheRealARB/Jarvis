@@ -213,6 +213,7 @@ _QUICK_TOOLS = {
     "autoscroll": (("Scrolling ",), lambda r: "Scrolling."),
     "stop_autoscroll": (("Stopped scrolling", "Autoscroll wasn't running"), None),
     "media": (("Pressed ",), lambda r: "Done."),
+    "orb_trick": (("Wheee", "Mind the", "Party mode", "And I am Jarvis", "Self destruct in", "The orb holds still"), None),
     # "Volume is 30% on Speakers (Realtek)." -> "Volume is 30%."
     "set_volume": (("Volume is ",), lambda r: r.split(" on ")[0].rstrip(".") + "."),
     "set_brightness": (("Laptop screen brightness is",), lambda r: r.replace("Laptop screen brightness", "Brightness")),

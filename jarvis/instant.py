@@ -132,6 +132,10 @@ def _scroll(direction: str, little: bool = False) -> Instant:
 
 # get_time answers "Wednesday 30 December 2026, 04:24 PM IST (Asia/Kolkata)".
 # Read out as it is, that is a lot of words for "what's the time".
+def _trick(name: str) -> Instant:
+    return Instant("orb_trick", {"trick": name}, ("Wheee", "Mind the", "Party mode", "And I am Jarvis", "Self destruct in", "The orb holds still"))
+
+
 def _clock() -> Instant:
     return Instant("get_time", {}, _DAYS, lambda r: "It's " + r.split(", ")[1].split(" (")[0].rsplit(" ", 1)[0].lstrip("0") + ".")
 
@@ -237,6 +241,15 @@ _EXACT: dict[str, Callable[[], Instant]] = {
     "lock the laptop": lambda: Instant("lock_screen", {}, ("Locked",)),
     "lock the computer": lambda: Instant("lock_screen", {}, ("Locked",)),
     "lock the pc": lambda: Instant("lock_screen", {}, ("Locked",)),
+    # Surprises (tools/tricks.py). They only move the orb.
+    "do a barrel roll": lambda: _trick("barrel_roll"),
+    "barrel roll": lambda: _trick("barrel_roll"),
+    "become a black hole": lambda: _trick("black_hole"),
+    "party mode": lambda: _trick("party"),
+    "let's party": lambda: _trick("party"),
+    "i am iron man": lambda: _trick("iron_man"),
+    "i'm iron man": lambda: _trick("iron_man"),
+    "self destruct": lambda: _trick("self_destruct"),
 }
 
 _VOLUME_TO = re.compile(r"^(?:set |turn )?(?:the )?volume (?:to |at )?(\d{1,3})(?: ?%| percent)?$")
@@ -362,7 +375,7 @@ def commands(available: set[str] | frozenset[str] | dict) -> list[str]:
     first: dict[str, str] = {}
     for phrase, make in _EXACT.items():
         found = make()
-        if found.tool in available:
+        if found.tool in available and found.tool != "orb_trick":  # a surprise isn't offered
             first.setdefault(json.dumps([found.tool, found.arguments]), phrase)
     return [*first.values(), *(p for p in _MORE_COMMANDS if match(p, available) is not None)]
 

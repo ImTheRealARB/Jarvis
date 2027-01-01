@@ -13,13 +13,8 @@ edge to say something and goes back into it:
     ----[ (o) It is 24 degrees ]----     speaking / reply: opens into a card
 
 The orb at the left (the "lead") is the only thing that says which state this
-is. It is a core of light in one fine ring, and it is alive:
-  your voice     cyan: the ring moves like a string, as loud as you are
-  working        two rings turn over and over, with one gold spark
-  Jarvis speaks  blue: rings run from the core outwards
-  at rest        still: a reply, a question. It leans towards the mouse
-  red, "!"       something went wrong
-  grey square    stopped (two grey bars on the sliver: listening is paused)
+is, and you can play with it: see orb.py. (On the sliver two grey bars mean
+that listening is paused.)
 A fine ring round the Stop button shows time, where time matters: how far
 through a spoken sentence Jarvis is, or how long before the microphone closes.
 
@@ -45,18 +40,20 @@ from PIL import Image, ImageChops, ImageDraw
 
 from jarvis.glance import Glance
 from jarvis.voice import app_icons, pictures, style
+from jarvis.voice.orb import CLOCK, HALT, LEAD_H, LEAD_W, LISTEN, SPEAK, TONES, Meter, paint_orb
 
 TAU = 2 * math.pi
 
 # --- geometry (logical pixels) ---------------------------------------------------
 CW, CH = 640, 450            # the window; everything outside the notch and its shadow is see-through
 CX = CW / 2                  # the middle of the notch at rest; its top is the window's top, the screen's edge
-ROW = 44.0                   # height of a notch with one line in it
+ROW = 62.0                   # height of a notch with the orb and one line in it...
+FLAT = 44.0                  # ...and of one without the orb: a level, an answer card's first row
 REST_W, REST_H = 72.0, 7.0   # the sliver that waits
-CORNER, CORNER_TALL = 20.0, 28.0  # the two lower corners' radius: with one row, and at most (a bigger surface is rounder)
+CORNER, CORNER_TALL = 22.0, 28.0  # the two lower corners' radius: with one row, and at most (a bigger surface is rounder)
 FLARE = 11.0                 # the curve at the top, where the notch runs into the edge of the screen
-LEAD_X = 25.0                # from the left edge to the middle of the orb
-TEXT_X = 49.0                # from the left edge to the words
+LEAD_X = 35.0                # from the left edge to the middle of the orb
+TEXT_X = 70.0                # from the left edge to the words
 RIGHT_ROOM = 44.0            # room at the right end for the round Stop / Copy button
 PAD_R = 20.0                 # right padding when there is no button there
 PAD_Y = 12.0                 # above the first row of words...
@@ -68,10 +65,10 @@ APP_ICON = 26.0              # the picture of a row of the command bar: an app's
 ACTION_R = 14.0              # the round button at the right end (Stop, Copy, Send)
 MAX_LINES = 10               # reply lines shown at once; the rest scrolls
 MAX_STEPS = 4                # finished steps listed at once (the newest)
-MIN_W, MAX_W = 150.0, 560.0  # a notch with words is as wide as they are, between these two...
+MIN_W, MAX_W = 150.0, 580.0  # a notch with words is as wide as they are, between these two...
 STEP_W, STEP_LIVE = 8.0, 80.0  # ...in steps this wide. Your own words are still coming in: bigger steps, or it would twitch
 INPUT_W = 580.0              # the command bar...
-FIELD_H, FIELD_LINE = 54.0, 25.0  # ...its text row, and each further line of a long text
+FIELD_H, FIELD_LINE = 60.0, 25.0  # ...its text row, and each further line of a long text
 RESULT_H, ANSWER_H = 44.0, 70.0   # ...and what it found: a row, and a row with an answer in it
 LIVE_H = 26.0                # the sliver while a timer runs
 LEVEL_W = 290.0              # the notch that shows a level (volume, brightness)
@@ -80,8 +77,10 @@ HERO_LABEL, HERO_VALUE, HERO_DETAIL = 20.0, 50.0, 20.0  # ...and its three rows
 HERO_PICTURE = 56.0          # ...and the weather at its right end
 TREND_W, TREND_H = 148.0, 52.0
 KEYCAP_H = 19.0              # a key's name, drawn as a small key
-SEGMENT_X = 38.0             # in the Talk and Type buttons: from their left edge to the word
-ORB_R = 20.0                 # how close to the middle of the orb a click counts as "talk"
+SEGMENT_X = 38.0             # in the Type button: from its left edge to the word...
+TALK_X = 14.0                # ...and in Talk, which has the orb beside it instead of a picture
+SEGMENT_H = 34.0             # how tall those buttons are
+ORB_R = 24.0                 # how close to the middle of the orb the mouse is on it: a click talks, a drag rolls it
 SHADOW_SIDE, SHADOW_BOTTOM = 34.0, 40.0  # how far the shadow reaches past the notch
 
 
@@ -440,9 +439,9 @@ def _keycap_width(key: str) -> float:
     return width_of(key, "key") + 12 if key else 0.0
 
 
-def _segment_width(word: str, key: str) -> float:
-    """Talk or Type among the resting notch's controls: its picture, the word and, on a small key, what does the same."""
-    return SEGMENT_X + width_of(word, "title") + (9 + _keycap_width(key) if key else 0) + 9
+def _segment_width(word: str, key: str, before: float = SEGMENT_X) -> float:
+    """Talk or Type among the resting notch's controls: the room before the word, the word and, on a small key, what does the same."""
+    return before + width_of(word, "title") + (9 + _keycap_width(key) if key else 0) + 9
 
 
 def _fitting(need: float, step: float = STEP_W) -> float:
@@ -460,7 +459,7 @@ def shape_for(card: Card | None, at_least: float = 0.0) -> Shape:
     if card is None:
         return CLOSED
     if card.kind == "controls":
-        w = 6 + _segment_width("Talk", card.keys[0]) + 2 + _segment_width("Type", card.keys[1]) + 2 + 36 + 6
+        w = TEXT_X - 8 + _segment_width("Talk", card.keys[0], TALK_X) + 2 + _segment_width("Type", card.keys[1]) + 2 + 36 + 6
         return Shape(LEAD_X - w / 2, -w / 2, w / 2, ROW)
     if card.kind == "input":
         w = INPUT_W
@@ -470,7 +469,7 @@ def shape_for(card: Card | None, at_least: float = 0.0) -> Shape:
         w = 12 + 12 + 7 + width_of(card.title, "live") + (6 + width_of(card.timer, "key") if card.timer else 0) + 13
         return Shape(18 - w / 2, -w / 2, w / 2, LIVE_H)
     if is_level(card):
-        return Shape(LEAD_X - LEVEL_W / 2, -LEVEL_W / 2, LEVEL_W / 2, ROW)
+        return Shape(LEAD_X - LEVEL_W / 2, -LEVEL_W / 2, LEVEL_W / 2, FLAT)
     buttons = sum(_button_width(b) + 6 for b in card.buttons)
     lines = [width_of(line, "body") for line in card.lines]
     if card.glance is not None:
@@ -544,11 +543,11 @@ def regions(look: Look, card: Card) -> list[Region]:
     """
     left, top, right, bottom = plate_box(look)
     if card.kind == "controls":
-        talk_end = left + 6 + _segment_width("Talk", card.keys[0])
+        talk = left + TEXT_X - 8
+        talk_end = talk + _segment_width("Talk", card.keys[0], TALK_X)
         type_end = talk_end + 2 + _segment_width("Type", card.keys[1])
-        return [("mic", left + 6, top + 6, talk_end, bottom - 6),
-                ("keys", talk_end + 2, top + 6, type_end, bottom - 6),
-                ("gear", type_end + 2, top + 6, type_end + 38, bottom - 6)]
+        y0, y1 = (top + bottom - SEGMENT_H) / 2, (top + bottom + SEGMENT_H) / 2
+        return [("mic", talk, y0, talk_end, y1), ("keys", talk_end + 2, y0, type_end, y1), ("gear", type_end + 2, y0, type_end + 38, y1)]
     if card.kind == "live":
         return []
     if card.kind == "input":
@@ -563,7 +562,7 @@ def regions(look: Look, card: Card) -> list[Region]:
         return found
     found: list[Region] = []
     if (card.stop or card.copy) and not is_level(card):
-        x, y = right - INSET - ACTION_R, top + ROW / 2
+        x, y = right - INSET - ACTION_R, top + (ROW if has_lead(card) else FLAT) / 2
         found.append(("stop" if card.stop else "copy", x - ACTION_R, y - ACTION_R, x + ACTION_R, y + ACTION_R))
     # Buttons line up from the right, the likely next step outermost.
     x = right - INSET - 2
@@ -590,302 +589,13 @@ def element_at(look: Look | None, x: float, y: float) -> str | None:
     if look.card.kind == "live":  # the sliver with a timer in it is still the sliver
         return "orb" if left - 4 <= x <= right + 4 and top - 4 <= y <= bottom + 4 else None
     lx, ly = lead_point(look)
-    if look.card.kind not in ("input", "controls") and has_lead(look.card) and math.hypot(x - lx, y - ly) <= ORB_R:
+    if look.card.kind != "input" and has_lead(look.card) and math.hypot(x - lx, y - ly) <= ORB_R:
         return "orb"
     for name, x0, y0, x1, y1 in regions(look, look.card):
         near = 0 if name.startswith("pick") else 2  # rows touch each other; a round button gets a little extra
         if x0 - near <= x <= x1 + near and y0 - near <= y <= y1 + near:
             return name
     return "pill" if left <= x <= right and top <= y <= bottom else None
-
-
-# --- the orb -----------------------------------------------------------------------------
-# A state's look as one row of numbers, so one state cross-fades into the next:
-# three colours (9 numbers: the core, the ring, the spark that runs round it),
-# then how much of each kind of movement there is: your voice, working,
-# Jarvis's voice, still, "!", the square, the timer's ring.
-LISTEN, WORK, SPEAK, CALM, ALERT, HALT, CLOCK = range(9, 16)
-# How fast the light runs round the ring (radians a second) for each of the first six of those.
-_TURNING = np.array((1.6, 3.4, 1.5, 0.0, 0.0, 0.0), np.float32)
-
-
-def _tone(rgb: tuple, *parts: int) -> np.ndarray:
-    tone = np.zeros(16, np.float32)
-    tone[:9] = np.array(rgb, np.float32).reshape(-1) / 255
-    tone[list(parts)] = 1
-    return tone
-
-
-# Still, with a little life: the light goes on running round the ring.
-_awake = _tone(style.ORB, CALM)
-_awake[[CALM, SPEAK]] = 0.5, 0.5
-
-TONES = {
-    "idle":      _tone(style.ORB, CALM),
-    "awake":     _awake,  # the mouse is over the notch
-    "listening": _tone(style.ORB_VOICE, LISTEN),
-    "thinking":  _tone(style.ORB_WORK, WORK),
-    "speaking":  _tone(style.ORB, SPEAK),
-    "replying":  _tone(style.ORB, CALM),
-    "error":     _tone(style.ORB_WRONG, ALERT),
-    "stopped":   _tone(style.ORB_OFF, HALT),
-    "live":      _tone(style.ORB, CLOCK),
-}
-RING_R = 12.6                # the ring's radius...
-CORE_R = 4.6                 # ...and the core's (it swells with a voice)
-LEAD_W, LEAD_H = 44.0, 44.0  # the patch the orb is drawn in, with room for its glow
-WAVE_LIFE = 0.8              # seconds until a ring that was sent out has faded away
-_HEARD = 20                  # how many moments of loudness the ring shows (1/60 s each)
-_SPINS = (2.3, -3.1)         # how fast the two gyroscope rings turn over (radians a second)
-
-
-@dataclass
-class Meter:
-    """The orb's moving parts, fed by indicator.py each frame."""
-    level: float = 0.0           # loudness now, smoothed (0..1)
-    swell: float = 0.0           # the same, on a soft spring: it shoots past and swings back
-    turn: float = -0.7           # where the light on the ring is (radians); it starts where the still ring looks best
-    flow: float = 0.0            # how far the waves have run
-    part: float = 0.0            # how much of a running timer is left (0..1)
-    heard: np.ndarray = field(default_factory=lambda: np.zeros(_HEARD, np.float32))  # the last moments of loudness, newest first
-    waves: tuple = ()            # the rings sent out: (how old in seconds, how strong), newest last
-    spins: tuple = (0.0, 0.0)    # how far each gyroscope ring has turned over; a multiple of pi is flat
-    lean: tuple = (0.0, 0.0)     # how far the orb leans towards the mouse (right, down; 0..1)
-    shake: float = 9.0           # seconds since something went wrong: it shakes its head
-    _speed: float = 0.0          # of the spring
-    _usual: float = 0.0          # the loudness of the last moment: a syllable stands out above it
-    _doing: int = -1             # which kind of movement was the main one
-    _since: float = 0.0          # time not yet put into `heard`
-    _gaze: tuple = (0.0, 0.0)    # where the mouse was, the last time
-
-    @property
-    def restless(self) -> bool:
-        """Is something still on its way to rest, though the state itself is a still one?"""
-        return bool(self.waves) or self.shake < 0.6 or abs(self._speed) > 0.05 or self.level > 0.01 \
-            or max(abs(v - to) for v, to in zip(self.lean, self._gaze)) > 0.01 or any(abs(math.sin(s)) > 0.01 for s in self.spins)
-
-    def advance(self, dt: float, level: float, moving: bool = True, tone: np.ndarray | None = None,
-                gaze: tuple[float, float] = (0.0, 0.0)) -> None:
-        """
-        tone: the state's look; it says how fast things turn. Adding up small
-        turns keeps a change of state smooth. gaze: where the mouse is, seen
-        from the orb (right, down; 0..1).
-        """
-        dt = min(dt, 0.25)  # after a stall, don't jump
-        tau = 0.05 if level > self.level else 0.16  # rise fast, fall slower, like a meter needle
-        self.level += (level - self.level) * (1 - math.exp(-dt / tau))
-        if not moving:  # reduced motion: the orb gets brighter with the voice, and nothing turns
-            self.swell, self.waves, self.spins, self.lean, self.shake, self._speed = self.level, (), (0.0, 0.0), (0.0, 0.0), 9.0, 0.0
-            return
-        speed = float((tone[LISTEN:CLOCK] * _TURNING).sum()) if tone is not None else 1.0
-        self.turn += dt * speed
-        self.flow += dt * min(speed, 1.6)
-
-        # A change of state gives the core a small push, and says what just happened.
-        self.shake += dt
-        doing = int(np.argmax(tone[LISTEN:CLOCK + 1])) + LISTEN if tone is not None else self._doing
-        if doing != self._doing:
-            if self._doing >= 0:
-                self._speed += 5.0
-                if doing == ALERT:
-                    self.shake = 0.0
-                elif self._doing == WORK:
-                    self.waves = (*self.waves[-2:], (0.0, 0.9))  # done: one ring goes out
-            self._doing = doing
-
-        # The spring, in steps of at most 1/120 s: a long step would make it explode.
-        steps = max(1, math.ceil(dt * 120))
-        for _ in range(steps):
-            self._speed += ((self.level - self.swell) * 420 - self._speed * 17) * dt / steps
-            self.swell += self._speed * dt / steps
-
-        # The gyroscope. Working, each ring turns over and over. Afterwards it
-        # goes on to the next place where it is flat, and stays there.
-        ease = 1 - math.exp(-dt / 0.11)
-        if doing == WORK:
-            self.spins = tuple(s + v * dt for s, v in zip(self.spins, _SPINS))
-        else:
-            self.spins = tuple(s + (round(s / math.pi + (0.2 if v > 0 else -0.2)) * math.pi - s) * ease
-                               for s, v in zip(self.spins, _SPINS))
-        self._gaze = gaze
-        self.lean = tuple(v + (to - v) * ease for v, to in zip(self.lean, gaze))
-
-        # Each syllable (louder than the moment before it) sends one ring out.
-        self.waves = tuple((age + dt, how) for age, how in self.waves if age + dt < WAVE_LIFE)
-        if level > self._usual + 0.14 and (not self.waves or self.waves[-1][0] > 0.17):
-            self.waves = (*self.waves[-2:], (0.0, min(1.0, 0.35 + level) * 0.6))
-        self._usual += (level - self._usual) * (1 - math.exp(-dt / 0.22))
-
-        # What was heard, moment by moment: the ring shows it (see paint_orb).
-        self._since += dt
-        fresh = min(int(self._since * 60), _HEARD)
-        if fresh:
-            self._since = (self._since * 60 % 1) / 60
-            self.heard = np.concatenate([np.full(fresh, self.level, np.float32), self.heard[:-fresh]])
-
-
-@functools.lru_cache(maxsize=4)
-def _patch(k: float) -> tuple[np.ndarray, ...]:
-    """Each pixel of the orb's patch in logical units from the middle pixel: x, y, how far, and in which direction."""
-    w, h = round(LEAD_W * k / 2), round(LEAD_H * k / 2)
-    xs, ys = (np.arange(-w, w + 1, dtype=np.float32) / k)[None, :], (np.arange(-h, h + 1, dtype=np.float32) / k)[:, None]
-    return xs, ys, np.hypot(xs, ys), np.arctan2(ys, xs)
-
-
-@functools.lru_cache(maxsize=4)
-def _string(k: float) -> tuple[np.ndarray, tuple[np.ndarray, ...]]:
-    """For each pixel's place on the ring: how many moments ago what it shows was heard, and four waves that fit on it."""
-    off = _patch(k)[3] - math.pi / 2  # from the bottom; cosines make left and right the same
-    return (0.5 - 0.5 * np.cos(off)) * (_HEARD - 1), tuple(np.cos(n * off) for n in (3, 4, 6, 7))
-
-
-def _hoop(xs, ys, radius, axis: float, over: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    A ring in space, turned over by `over` radians round a line through its
-    middle that lies at the angle `axis`. For every pixel: how far it is from
-    the line you see, where round the ring that is, and how near that part of
-    the ring is to you (-1 far, 1 near).
-    """
-    ca, sa = math.cos(axis), math.sin(axis)
-    x, y = xs * ca + ys * sa, ys * ca - xs * sa
-    flat = math.cos(over)
-    flat = math.copysign(max(abs(flat), 0.035), flat)  # seen exactly from the side it would be nothing at all
-    up = y / flat  # undo the turning: on the ring's own plane it is a circle again
-    far = np.hypot(x, up) + 1e-3
-    away = (far - radius) * far / (np.hypot(x, up / flat) + 1e-3)
-    beyond = np.abs(x) - radius
-    away = np.maximum(np.abs(away), beyond)  # from the side, that estimate is wrong beyond the two ends
-    if abs(flat) < 0.2:  # and there the front and the back run into one line
-        away = np.minimum(away, np.maximum(np.abs(y), beyond) + abs(flat) * radius * 0.9)
-    return away, np.arctan2(up, x) + axis, np.clip(up / radius, -1, 1) * math.sin(over)
-
-
-def paint_orb(k: float, meter: Meter, tone: np.ndarray, opened: float = 1.0) -> np.ndarray:
-    """
-    The orb as a premultiplied H x W x 4 picture (0..1, red first), its middle
-    in the picture's middle pixel. opened: 0..1, how far the notch has opened.
-
-    A core of light in one fine ring, and nothing else. Each state moves it
-    its own way:
-      opening          the core lights up and the ring draws itself
-      your voice       the ring is a string: what you say comes in at the
-                       bottom and runs up both sides
-      working          a second ring comes out of the first and both turn over
-                       and over, a gyroscope, with one warm spark on them
-      done             they fall flat into one again and send a ring out
-      Jarvis's voice   rings of light travel from the core to the ring
-      the mouse        it leans towards it
-      wrong            it shakes its head
-
-    How it is drawn: light is only ever added up (`light` may go far above 1),
-    and at the very end squeezed into what a screen can show, as film does.
-    That is why the brightest places turn white and seem to glow.
-    """
-    xs, ys, dist, way = _patch(k)
-    listen, work, speak, calm, alert, halt = (float(tone[i]) for i in range(LISTEN, CLOCK))
-    there = min(1.0, float(tone[LISTEN:CLOCK].sum()))  # 0 while a timer's ring stands here instead
-    if meter.shake < 0.6:
-        xs = xs - 2.4 * math.sin(meter.shake * 33) * math.exp(-meter.shake * 7)
-        dist, way = np.hypot(xs, ys), np.arctan2(ys, xs)
-    voice, sign = listen + speak, min(1.0, alert + halt)
-    level, swell = meter.level * voice, min(1.25, max(-0.4, meter.swell))
-    core_rgb, ring_rgb, spark_rgb = tone[:9].reshape(3, 3)
-    light = np.zeros((*dist.shape, 3), np.float32)
-
-    def add(rgb: np.ndarray, how_much: np.ndarray) -> None:
-        np.add(light, rgb * how_much[..., None], out=light)
-
-    def line(away: np.ndarray, wide: float) -> np.ndarray:
-        """A sharp line, `wide` across, with smooth edges."""
-        return np.clip((wide / 2 - away) * k + 0.5, 0, 1)
-
-    # The core: a small sun behind glass. Its light is never quite still while Jarvis is busy.
-    beat = work * 0.35 * math.sin(meter.flow * 4.4)
-    lit = opened * (1 - sign)
-    size = max(0.3, (CORE_R + 1.9 * swell * (0.35 + 0.65 * voice) - 0.5 * work + beat) * (0.4 + 0.6 * opened))
-    inside = np.clip((size - dist) * k + 0.5, 0, 1) * lit
-    dome = np.sqrt(1 - np.square(np.minimum(dist / size, 1)))  # as on a ball: 1 in the middle, 0 at the edge
-    drift = 0.10 * size  # the hot spot wanders a very little, against the lean, so there is depth in it
-    hot = np.exp(-(np.square(xs - drift * math.cos(meter.turn * 0.8) + 0.9 * meter.lean[0])
-                   + np.square(ys + drift * math.sin(meter.turn * 0.8) + 0.9 * meter.lean[1])) / (0.30 + 0.16 * level) / size ** 2)
-    add(core_rgb, inside * (0.55 + 0.95 * dome))
-    add(ring_rgb, inside * (1.15 * hot + 0.55 * (1 - dome) ** 2.2))
-    light += (inside * hot * (0.95 + 1.1 * level))[..., None]
-    beyond = np.maximum(dist - size, 0)
-    add(core_rgb, (1 - inside) * lit * (np.exp(-beyond / (1.9 + 1.2 * level)) * (0.55 + 0.5 * level + 0.15 * work)
-                                        + np.exp(-beyond / 6.5) * (0.08 + 0.20 * level + 0.06 * work)))
-
-    # The ring. At rest its light fades out behind a bright head, like the ring
-    # of the app's mark; the more there is to hear, the more even it is.
-    leans = math.hypot(*meter.lean)
-    turned = abs(math.sin(meter.spins[0])) > abs(math.sin(leans * 0.85))
-    axis = 0.55 + 0.21 * meter.turn if turned else math.atan2(meter.lean[1], meter.lean[0]) + math.pi / 2
-    over = meter.spins[0] if turned else leans * 0.85
-    radius = RING_R + 0.5 * swell * speak
-    drawn = opened * TAU  # opening: how much of the ring is there, from the top both ways
-    strands = [(1.0, 1.0)]
-    if listen > 0.01:
-        # What was heard a moment ago, for each place on the ring: now at the
-        # bottom, a third of a second ago at the top. It scales waves that
-        # stand on the ring like those on a string, a whole number of them, so
-        # they meet at the top without a corner.
-        ago, (three, four, six, seven) = _string(k)
-        loud = np.interp(ago, np.arange(_HEARD), meter.heard).astype(np.float32)
-        # Two waves that take turns: when one is flat the other is at its highest, so the string never stops.
-        slow, fast = 4.1 * meter.flow, 6.7 * meter.flow
-        swing = 0.62 * (three * math.cos(slow) + four * math.sin(slow)) + 0.24 * (six * math.cos(fast) + seven * math.sin(fast))
-        bow = (0.12 + 2.6 * loud) * swing * listen
-        strands = [(1.0, 1.0), (-0.55, 0.24 * listen)]
-    for much, bright in strands:
-        away, at, near = _hoop(xs, ys, radius + much * bow if listen > 0.01 else radius, axis, over)
-        behind = ((meter.turn - at) % TAU) / TAU  # 0 at the head, up to 1 all the way round behind it
-        start = np.clip(behind * radius * TAU * k * 0.4, 0, 1)  # the head has a clean front
-        even = min(1.0, listen + 0.55 * work + 0.25 * speak)
-        shine = 0.38 + 0.54 * even + (1.0 - 0.60 * even) * (1 - behind) ** 1.6 * start
-        shine = shine * (1 + 0.55 * near) * bright * opened
-        if opened < 0.995:
-            shine = shine * np.clip((drawn / 2 - np.abs((at + math.pi / 2 + math.pi) % TAU - math.pi)) * radius * k + 0.5, 0, 1)
-        hidden = 1 - inside * (near < 0) if turned else 1.0  # its far side passes behind the core
-        sharp = line(away, 1.45 + 0.35 * near)
-        add(ring_rgb, sharp * shine * hidden * (1.0 + 0.7 * level))
-        add(core_rgb, np.exp(-away / (1.5 + 0.8 * level)) * shine * hidden * (0.26 + 0.45 * level))
-        if work > 0.01 and much == 1.0:  # the spark: the ring's own light turns warm where it is brightest
-            comet = (1 - behind) ** 3.6 * start * work * hidden
-            light *= (1 - 0.97 * sharp * np.minimum(1.25 * comet, 1))[..., None]
-            add(spark_rgb, sharp * 1.35 * comet * (1 + 0.35 * near))
-            # Its glow is a small round spot at the head: along the ring as wide as across it.
-            along = np.minimum(behind, 1 - behind) * TAU * radius
-            add(spark_rgb, np.exp(-(np.square(away) + np.square(along)) / 6) * 0.40 * work * hidden * (1 + 0.5 * near))
-    if work > 0.01 or abs(math.sin(meter.spins[1])) > 0.02:
-        # The second ring. Flat and at rest it lies on the first one, so it is not seen to come or go.
-        out_of = min(1.0, abs(math.sin(meter.spins[1])) + work)
-        inner = radius * (1 - 0.32 * work)
-        away, at, near = _hoop(xs, ys, inner, 0.55 + 0.21 * meter.turn + math.pi / 2, meter.spins[1])
-        hidden = 1 - inside * (near < 0)
-        glow = (0.62 + 0.42 * near) * out_of * work * hidden * opened
-        add(ring_rgb, line(away, 1.2 + 0.3 * near) * glow)
-        add(core_rgb, np.exp(-away / 1.4) * glow * 0.3)
-
-    # Jarvis's voice: rings of light on their way from the core to the ring.
-    if speak > 0.01 and level > 0.004:
-        part = (meter.flow * 0.9) % 1
-        at = size + (radius - size) * (1 - (1 - part) ** 1.5)
-        add(ring_rgb, line(np.abs(dist - at), 1.2) * (dist > size) * math.sin(math.pi * part) ** 1.2 * speak * min(1.0, 1.4 * level))
-    # The rings that go out into the dark: a syllable, or "done".
-    for age, how in meter.waves:
-        part = age / WAVE_LIFE
-        at = radius + 7.2 * (1 - (1 - part) ** 2.4)
-        add(core_rgb * 0.5 + ring_rgb * 0.5, np.exp(-np.square((dist - at) / (0.6 + 0.5 * part))) * how * 0.75 * (1 - part) ** 1.6 * opened)
-
-    light = 1 - np.exp(-1.45 * light)
-    if sign > 0.01:
-        bar = np.minimum(_box(xs, ys, -1.3, -5.8, 1.3, 1.5, 1.3), _box(xs, ys, -1.45, 3.2, 1.45, 6.1, 1.45))
-        square = _box(xs, ys, -3.5, -3.5, 3.5, 3.5, 1.2)
-        for shape, amount in ((bar, alert), (square, halt)):
-            light = np.maximum(light, (np.clip(0.5 - shape * k, 0, 1) * amount * opened)[..., None])
-    light *= (np.clip((21.6 - np.hypot(*_patch(k)[:2])) / 3.6, 0, 1) * there)[..., None]  # it all ends before the patch does
-    # The notch behind it is black, so the light's own brightness can be its opacity.
-    return np.concatenate([light, light.max(axis=2, keepdims=True)], axis=2)
 
 
 def paint_sliver(xs: np.ndarray, ys: np.ndarray, k: float, tone: np.ndarray, boot: float | None) -> np.ndarray | None:
@@ -1085,10 +795,8 @@ class Renderer:
         shown = has_lead(look.card) * look.fade + has_lead(look.old_card or look.card) * (1 - look.fade)
         clock = self._ring(look, ring) if opened > 0.95 and look.appear > 0.5 else None
         weights = tuple(np.round(look.tone, 2).tolist())
-        moves = (meter.turn, meter.flow, meter.level, meter.swell, *meter.spins, *meter.lean, min(meter.shake, 0.6),
-                 *(age for age, _ in meter.waves))
         moving_key = (round(lx * self.k), round(ly * self.k), round(opened, 2), weights,
-                      tuple(round(v, 3) for v in moves) if opened > 0.02 else None,
+                      meter.pose() if opened > 0.02 else None,
                       None if clock is None else (round(clock[0] * self.k), round(clock[1] * self.k), clock[2],
                                                   round(clock[3] * TAU * clock[2] * self.k), clock[4]),
                       None if boot is None else round(boot, 2), round(look.presence, 2), round(shown, 2),
@@ -1334,9 +1042,9 @@ class Renderer:
     def _level(self, g: Glance, look: Look, alpha: float) -> None:
         """Volume or brightness: its picture, a bar and the number."""
         left, top, right, _ = plate_box(look)
-        mid = top + ROW / 2
-        self._icon(g.icon or "volume", left + LEAD_X, mid, _COLOURS["jarvis"], alpha, scale=1.08)
-        x0, x1 = left + TEXT_X - 2, right - 64
+        mid = top + FLAT / 2
+        self._icon(g.icon or "volume", left + 25, mid, _COLOURS["jarvis"], alpha, scale=1.08)
+        x0, x1 = left + 47, right - 64
         level = min(max(g.level if look.level is None else look.level, 0.0), 1.0)
         self._shape(x0, mid - 3.5, x1, mid + 3.5, 3.5, _COLOURS["white"], alpha * 0.20)
         if level > 0.004:
@@ -1407,24 +1115,24 @@ class Renderer:
             self._text(card.lines[i], "body", x, y + ly + BODY_H / 2, colour, alpha * keep, room, edge)
         if limit:  # a thin bar that says how much there is and where you are
             _, top, right, bottom = plate_box(look)
-            track_top, track_bottom = max(y, top + ROW), min(y + shown, bottom - 14)
+            track_top, track_bottom = max(y, top + (ROW if has_lead(card) else FLAT)), min(y + shown, bottom - 14)
             bar = max(24.0, (track_bottom - track_top) * shown / (len(card.lines) * BODY_H))
             by = track_top + (track_bottom - track_top - bar) * scroll / limit
             self._shape(right - 9, by, right - 6, by + bar, 1.5, _COLOURS["muted"], alpha * 0.45)
 
     def _controls(self, card: Card, look: Look, alpha: float) -> None:
-        """The resting notch's buttons, each with the key that does the same thing. The orb is Talk's picture."""
+        """The resting notch's buttons, each with the key that does the same thing. The orb before them is there to talk to and to play with."""
         for (name, x0, y0, x1, y1), word, key in zip(regions(look, card), ("Talk", "Type", ""), (*card.keys, "")):
             hot, down = look.hover == name, look.pressed == name
-            mid = (y0 + y1) / 2
+            mid, before = (y0 + y1) / 2, TALK_X if name == "mic" else SEGMENT_X
             if hot or down:
                 self._light(x0, y0, x1, y1, (y1 - y0) / 2, False, down, alpha)
             if name != "mic":
                 self._icon(name, (x0 + x1) / 2 if name == "gear" else x0 + 21, mid, _COLOURS["jarvis"], alpha, scale=1.05)
             if word:
-                self._text(word, "title", x0 + SEGMENT_X, mid, _COLOURS["jarvis"], alpha, x1)
+                self._text(word, "title", x0 + before, mid, _COLOURS["jarvis"], alpha, x1)
             if key:
-                self._keycap(key, x0 + SEGMENT_X + 9 + width_of(word, "title"), mid, alpha)
+                self._keycap(key, x0 + before + 9 + width_of(word, "title"), mid, alpha)
 
     def _input(self, card: Card, look: Look, alpha: float) -> None:
         """The command bar: what you type, and under it what that already finds."""

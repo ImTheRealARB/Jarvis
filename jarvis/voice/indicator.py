@@ -44,7 +44,7 @@ import numpy as np
 
 from jarvis import glance, stop
 from jarvis.glance import Glance
-from jarvis.voice import displays, hud
+from jarvis.voice import displays, hud, orb
 from jarvis.voice.displays import Place
 from jarvis.voice.glitches import GlitchLog
 from jarvis.voice.hud import Card, Look, Notice, Snapshot, layout_card  # noqa: F401 (used by others through here)
@@ -69,6 +69,10 @@ _deadline: tuple[float, float] | None = None  # the microphone closes at [1], co
 _boot: float | None = None  # how far the start-up is (0..1), None once Jarvis is ready
 _thinking_started: float | None = None
 mic_rms = 0.0  # loudness of the latest microphone chunk, 0..1 of full scale
+_mic: tuple[float, np.ndarray, float] | None = None  # that chunk in moments: (when it came, each one's loudness, its pitch)
+MOMENT = 0.016  # seconds: the microphone delivers 80 ms at a time, the orb shows five moments of it one after the other
+_trick = ""  # what the orb should do next (see play)
+_moving = True  # Windows' "Animation effects" switch, as the overlay found it
 _speech: tuple[float, np.ndarray, float] | None = None
 _talk_handler = None  # what clicking the glyph or Talk does (set by main.py)
 _type_handler = None  # what pressing Enter in the typing box does with the text (set by main.py)
@@ -246,6 +250,60 @@ def _hold(seconds: float) -> None:
             _reply_until += seconds
         if _notice:
             _notice_until += seconds
+
+
+def pitch_of(samples: np.ndarray, rate: int) -> float:
+    """
+    How high a sound is: 0 = a hum, about 0.3 = talking, 1 = a whistle or a hiss.
+
+    A Fourier transform splits it into its frequencies. The answer is their
+    average, each counted by its strength, on a musical scale (an octave is the
+    same step everywhere), because that is how we hear.
+    """
+    power = np.square(np.abs(np.fft.rfft(samples * np.hanning(len(samples)))))
+    pitches = np.fft.rfftfreq(len(samples), 1 / rate)
+    audible = (pitches > 90) & (pitches < 7000)  # below that is the hum of the laptop itself
+    power, pitches = power[audible], pitches[audible]
+    if not power.sum() > 0:
+        return 0.4
+    octaves = float((np.log2(pitches / 130) * power).sum() / power.sum())
+    return min(1.0, max(0.0, octaves / 4.4))
+
+
+def hear(chunk: np.ndarray, rate: int) -> None:
+    """A piece of microphone sound (16-bit numbers), for the orb. Called from the audio thread, so it is quick (0.1 ms)."""
+    global mic_rms, _mic
+    samples = chunk.astype(np.float32) / 32768
+    size = max(1, int(rate * MOMENT))
+    moments = samples[:len(samples) // size * size].reshape(-1, size)
+    if not len(moments):
+        return
+    _mic = (time.monotonic(), np.sqrt(np.square(moments).mean(axis=1)), pitch_of(samples, rate))
+    mic_rms = float(np.sqrt(np.square(samples).mean()))
+
+
+def _heard_now() -> tuple[float, float]:
+    """The moment of the microphone's sound that is due now: (loudness, pitch)."""
+    snap = _mic
+    if snap is None or mic_rms <= 0:  # silence, or the microphone was closed
+        return 0.0, 0.4
+    start, loud, pitch = snap
+    return float(loud[min(len(loud) - 1, max(0, int((time.monotonic() - start) / MOMENT)))]), pitch
+
+
+def _say_if_moving(on: bool) -> None:
+    """The overlay found out whether Windows' animations are on."""
+    global _moving
+    _moving = on
+
+
+def play(trick: str) -> bool:
+    """Let the orb do one of orb.TRICKS. False = Windows' animations are off, so it holds still."""
+    global _trick
+    if trick not in orb.TRICKS:
+        raise ValueError(f"the orb has no trick called {trick!r}")
+    _trick = trick
+    return _moving
 
 
 def set_speech(samples: np.ndarray, rate: int) -> None:
@@ -533,6 +591,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
     root.attributes("-topmost", True)
     root.attributes("-alpha", 0.0)  # invisible until the first frame is drawn
     moving = _animations_on()
+    _say_if_moving(moving)
     fly: list[Spring] = []  # its x while the notch glides along the edge
 
     # --- where the notch is -----------------------------------------------------------
@@ -767,7 +826,8 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
     card_old: Card | None = None
     fade = 1.0
     hover: str | None = None
-    press: dict = {"element": None, "x": 0, "y": 0, "dragging": False, "grab": 0, "trail": [], "home": ""}
+    press: dict = {"element": None, "x": 0, "y": 0, "dragging": False, "grab": 0, "trail": [], "home": "",
+                   "play": False, "since": 0.0, "moved": 0.0}
     look_state: dict = {"look": None, "left_at": 0.0, "copied_at": 0.0, "widest": 0.0,
                         "checked": 0.0, "shown_off": 0.0, "cursor": "", "stale": True, "at": None,
                         "said": "", "mouse": None}
@@ -797,7 +857,15 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
         if press["element"] is not None:
             hover = element(event)  # sliding off a held button takes its highlight away
             moved = math.hypot(event.x_root - press["x"], event.y_root - press["y"])
-            if press["element"] in ("orb", "pill") and (press["dragging"] or moved > 4):
+            if press["play"]:  # the orb rolls under your hand, like a ball in a socket
+                now, size = time.monotonic(), orb.BALL_R * k
+                look_state["mouse"] = (event.x / k, event.y / k)
+                press["dragging"] = press["dragging"] or moved > 4
+                if press["dragging"]:
+                    meter.roll((event.x_root - press["at"][0]) / size, (event.y_root - press["at"][1]) / size, now - press["moved"])
+                press["at"], press["moved"] = (event.x_root, event.y_root), now
+                return
+            if press["element"] in ("orb", "pill", "mic") and (press["dragging"] or moved > 4):
                 press["dragging"] = True
                 # It follows the mouse sideways, on the top edge of the screen the mouse is on.
                 screen = displays.at(event.x_root, event.y_root)
@@ -824,6 +892,12 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
         fly.clear()  # caught in flight: it stops in your hand
         press.update(element=hover, x=event.x_root, y=event.y_root, dragging=False, home=place["home"],
                      trail=[], grab=event.x_root - place["at"][0])
+        # On the orb itself you play; the sliver and the rest of the notch move the notch.
+        look = look_state["look"]
+        press.update(play=hover == "orb" and moving and look.card is not None and look.card.kind != "live" and look.appear > 0.5,
+                     since=time.monotonic(), moved=time.monotonic(), at=(event.x_root, event.y_root))
+        if press["play"]:
+            meter.grab()
 
     def throw() -> None:
         """
@@ -848,8 +922,13 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
 
     def on_release(event) -> None:
         pressed, dragged = press["element"], press["dragging"]
+        played, press["play"] = press["play"], False
         press.update(element=None, dragging=False)
-        if dragged:
+        if played:
+            meter.let_go(thrown=dragged)
+            if dragged or time.monotonic() - press["since"] > orb.HOLD:
+                return  # that was play, not a click
+        elif dragged:
             throw()
             return
         # Act on release, and only if the mouse is still on what was pressed
@@ -922,7 +1001,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
                 card = Card(**{**card.__dict__, "copied": True})
             return card
         if now < look_state["shown_off"] or (
-                show_idle_orb and (hover is not None or now - look_state["left_at"] < 0.45) and not press["dragging"]):
+                show_idle_orb and (meter.playing or (hover is not None or now - look_state["left_at"] < 0.45) and not press["dragging"])):
             return Card(kind="controls", keys=keys)
         if show_idle_orb and _live is not None and (timer := _live()) is not None:
             remaining, total, more = timer
@@ -940,6 +1019,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
     def draw() -> int:
         """Work out and draw one frame; returns how many ms to wait before the next."""
         nonlocal last, card_now, card_old, fade, tone, was_busy, was_mode, next_at
+        global _trick
         now = time.monotonic()
         dt, last = min(now - last, 0.1), now
         snap = _snapshot()
@@ -1027,9 +1107,11 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
                 bar.jump(level_card.glance.level)
             bar.target = level_card.glance.level
 
-        # Loudness moves the orb: your voice while listening, Jarvis's while speaking.
+        # Sound moves the orb: your voice while listening, Jarvis's while speaking.
+        pitch = 0.4
         if snap.state == "listening":
-            level = auto.step(20 * math.log10(max(mic_rms, 1e-6)), dt)
+            loud, pitch = _heard_now()
+            level = auto.step(20 * math.log10(max(loud, 1e-6)), dt)
         elif snap.state == "speaking":
             level = _speech_level()
         else:
@@ -1038,12 +1120,15 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
         awake = mode == "idle" and card is not None and card.kind in ("controls", "input") and moving
         target = hud.TONES["awake" if awake else mode if mode in hud.TONES else "idle"]
         tone = tone + (target - tone) * min(1.0, dt / 0.12)
-        gaze = (0.0, 0.0)
-        if awake and look_state["mouse"] and look_state["look"] is not None:  # the orb leans towards the mouse
+        touch = None
+        if look_state["mouse"] and card is not None and hud.has_lead(card) and card.kind != "live" and look_state["look"] is not None:
             (mx, my), (ox, oy) = look_state["mouse"], hud.lead_point(look_state["look"])
-            away = max(math.hypot(mx - ox, my - oy), 1.0)
-            gaze = tuple(d / away * min(1.0, away / 60) for d in (mx - ox, my - oy))
-        meter.advance(dt, level, moving, tone, gaze)
+            touch = ((mx - ox) / orb.BALL_R, (my - oy) / orb.BALL_R)  # lightning goes to the mouse
+        if _trick and moving:
+            meter.perform(_trick)
+            look_state["shown_off"] = now + orb.TRICKS[_trick]  # the notch stays open to show it
+        _trick = ""
+        meter.advance(dt, level, moving, tone, touch, pitch)
         for spring_ in springs:
             spring_.step(dt)
 
@@ -1062,7 +1147,7 @@ def _run(show_hud: bool, show_idle_orb: bool, keys: tuple[str, str] = ("", "")) 
             look_state["cursor"] = cursor
             root.configure(cursor=cursor)
 
-        # 60 frames a second while anything moves. One with only the orb in it costs half a millisecond.
+        # 60 frames a second while anything moves. One costs about 3 ms of the 16.7 there are.
         morphing = bool(fly) or not all(s.settled() for s in springs) or fade < 1.0 or np.abs(target - tone).max() > 0.004
         animating = busy or morphing or (meter.restless and card is not None and card.kind != "live")
         set_fast(animating)

@@ -14,7 +14,7 @@ To add a new integration, write a new module and add it to load_tools().
 """
 
 from jarvis import config
-from jarvis.tools import basic, info, laptop, notes, reminders, routine_tools, screen, settings_tool, web
+from jarvis.tools import basic, info, laptop, notes, reminders, routine_tools, screen, settings_tool, tricks, web
 
 
 def load_tools():
@@ -25,7 +25,7 @@ def load_tools():
       functions -> dict: tool name -> the Python function to run
     """
     # Always on: need no accounts (look_at_screen uses the same OpenCode key as the brain).
-    modules = [basic, laptop, reminders, notes, info, screen, web, settings_tool, routine_tools]
+    modules = [basic, laptop, reminders, notes, info, screen, web, settings_tool, routine_tools, tricks]
     enabled = ["time", "laptop basics", "reminders", "notes", "weather/news/markets", "screen reading", "web pages", "settings", "routines"]
 
     if config.HISTORY:

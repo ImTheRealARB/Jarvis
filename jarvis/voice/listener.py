@@ -421,8 +421,8 @@ class Listener:
             self.frames.put_nowait(chunk)
         except queue.Full:
             pass
-        # Loudness for the on-screen waveform (it adapts to your mic itself).
-        indicator.mic_rms = float(np.sqrt(np.mean((chunk / 32768.0) ** 2)))
+        # Loudness and pitch for the orb (it adapts to your mic itself).
+        indicator.hear(chunk, RATE)
 
     def _drain(self) -> None:
         """Throw away queued audio safely without racy .empty() checks."""
