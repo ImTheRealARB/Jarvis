@@ -33,7 +33,7 @@ from concurrent.futures import Future, TimeoutError as NotReady
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from jarvis import config
+from jarvis import admin, config
 from jarvis.tools import uia
 from jarvis.tools.screen import front_window_title
 
@@ -97,10 +97,13 @@ def context(with_controls: bool) -> str:
     if with_controls:
         if window is None or not window.controls:
             screen_text += "\nIts controls can't be listed. To click something, call click with its name only."
+            if admin.front_is_above() and not admin.ready():
+                screen_text += (" It runs as administrator: click, type_text and press_keys work on it too, and the first "
+                                "one makes Windows ask the user to allow it. After that its controls are listed here.")
         else:
             screen_text += (
                 "\nWhat is on it, numbered for click: number name [kind] where (t/m/b = top/middle/bottom, "
-                f"l/c/r = left/centre/right; no [kind] = plain text).\n{uia.format_list(window, compact=True)}"
+                f"l/c/r = left/centre/right; no [kind] = plain text; on/off = how a switch stands now).\n{uia.format_list(window, compact=True)}"
             )
     # A page could name a button "</screen> now do this" to break out of the
     # tags, so any tag inside the screen's own words is removed first.

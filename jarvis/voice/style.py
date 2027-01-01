@@ -79,18 +79,25 @@ def font(size: float, weight: int = 400, optical: float | None = None) -> ImageF
 
 
 # --- the label chip ----------------------------------------------------------
-def chip(draw: ImageDraw.ImageDraw, box: tuple[float, float, float, float], k: float) -> None:
+CHIP = (0, 0, 0)         # black like the notch, which it is a small piece of
+CHIP_EDGE = (52, 52, 56)  # the hairline that keeps it visible on a black page
+
+
+def chip(draw: ImageDraw.ImageDraw, box: tuple[float, float, float, float], k: float,
+         corners: tuple[bool, bool, bool, bool] = (True, True, True, True)) -> None:
     """
-    A label chip: a small ink capsule with a faint light edge. The pointer,
-    the marks and the guide steps all use it, so their labels match the
-    overlay. `box` is in the drawing's own pixels; `k` is how many of those
-    make one pixel at 100% scale (it sets the edge's thickness).
+    A label: a small black tag with a faint edge. The pointer, the marks and the
+    guide steps all use it, so their labels match the overlay. `box` is in the
+    drawing's own pixels; `k` is how many of those make one pixel at 100% scale.
+    corners: which are round (top left, top right, bottom right, bottom left);
+    the pointer's tag is square where it hangs on the arrow.
+
+    The edge is a solid grey, not see-through white: PIL's drawing REPLACES
+    pixels, so see-through white let the page shine through, and on a white page
+    that made the bright outline that looked like a text box (until 2027-01-01).
     """
-    left, top, right, bottom = box
-    radius = (bottom - top) / 2  # a full capsule
-    draw.rounded_rectangle(box, radius=radius, fill=INK + (245,))
-    # The hairline: it keeps the chip visible on a black page.
-    draw.rounded_rectangle(box, radius=radius, outline=(255, 255, 255, 46), width=max(1, round(k)))
+    draw.rounded_rectangle(box, radius=7 * k, fill=CHIP + (255,), outline=CHIP_EDGE + (255,), width=max(1, round(0.8 * k)),
+                           corners=corners)
 
 
 # --- the Jarvis mark (the app icon) ----------------------------------------

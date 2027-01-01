@@ -39,7 +39,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from jarvis import privacy
+from jarvis import admin, privacy
 
 # The list sent to the model is capped so the prompt stays small and fast.
 MAX_CONTROLS = 150
@@ -85,11 +85,19 @@ class Control:
     tier: int = 1
     # The live UIA element, for act(). Only ever touched on the UIA thread.
     element: object = field(default=None, compare=False, repr=False)
+    state: str = ""  # "on", "off" or "partly on" for a switch or check box; "" for anything else
 
     @property
     def centre(self) -> tuple[int, int]:
         left, top, right, bottom = self.box
         return (left + right) // 2, (top + bottom) // 2
+
+
+@dataclass(frozen=True)
+class Far:
+    """In place of a live element when the administrator helper read the window (admin.py): where it keeps the real one."""
+    read: int
+    place: int
 
 
 @dataclass(frozen=True)
@@ -117,13 +125,13 @@ def _clip(box, window_box) -> tuple[int, int, int, int] | None:
 
 def trim(raw: list[tuple], window_box, limit: int = MAX_CONTROLS) -> list[Control]:
     """
-    From UIA's raw (name, kind number, box[, element]) tuples to the list the model
+    From UIA's raw (name, kind number, box[, element[, state]]) tuples to the list the model
     sees: named, a kind worth pointing at, visible inside the window, no
     duplicates, clickable things first when there are too many, then in
     reading order (top to bottom, left to right).
     """
     seen, kept = set(), []
-    for name, kind_id, box, *element in raw:
+    for name, kind_id, box, *more in raw:
         name = clean_name(name)
         if not name or kind_id not in KINDS:
             continue
@@ -135,7 +143,7 @@ def trim(raw: list[tuple], window_box, limit: int = MAX_CONTROLS) -> list[Contro
         if key in seen:
             continue
         seen.add(key)
-        kept.append(Control(name, kind, box, tier, element[0] if element else None))
+        kept.append(Control(name, kind, box, tier, more[0] if more else None, more[1] if len(more) > 1 else ""))
     # Windows often reports the words on a button or link a second time, as a
     # "text" element inside it. Clicking either does the same thing, so the
     # inner one only costs tokens. Text elsewhere with the same name stays.
@@ -178,14 +186,21 @@ def format_list(window: Window, compact: bool = False) -> str:
     compact=True ('12 Save [button] tl') is for the list sent with every round
     (eyes.py), where each character is paid for again and again. There, plain
     text carries no [kind] at all (the message says so).
+
+    A switch says how it stands: '3 CCleaner [button, off] mr'. Without that the
+    model had to guess, and spent a whole request switching off things that were
+    off already (Startup apps, 2027-01-01).
     """
+    def kind(c: Control) -> str:
+        return f" [{c.kind}{', ' + c.state if c.state else ''}]"
+
     if compact:
         return "\n".join(
-            f"{i} {c.name}{'' if c.kind == 'text' else f' [{c.kind}]'} {_SHORT_PLACES[where(c.centre, window.box)]}"
+            f"{i} {c.name}{'' if c.kind == 'text' else kind(c)} {_SHORT_PLACES[where(c.centre, window.box)]}"
             for i, c in enumerate(window.controls, 1)
         )
     return "\n".join(
-        f"{i}. {c.name} [{c.kind}] {where(c.centre, window.box)}" for i, c in enumerate(window.controls, 1)
+        f"{i}. {c.name}{kind(c)} {where(c.centre, window.box)}" for i, c in enumerate(window.controls, 1)
     )
 
 
@@ -255,8 +270,20 @@ _user32.IsIconic.argtypes = [ctypes.c_void_p]
 _user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
 
 
+def _far_window() -> Window:
+    """Runs on the UIA thread. The window in front, read by the administrator helper."""
+    found = admin.ask("read")
+    controls = [Control(name, kind, tuple(box), tier, Far(found["read"], place), state)
+                for place, (name, kind, box, tier, state) in enumerate(found["controls"])]
+    return Window(found["title"], tuple(found["box"]), controls, found["hwnd"])
+
+
 def _read_front_window() -> Window:
     """Runs on the UIA thread. The front window's title, box and trimmed controls."""
+    # An administrator's window tells us next to nothing about itself. The helper
+    # reads it, if it is there already: only looking never makes Windows ask you.
+    if admin.ready() and admin.front_is_above():
+        return _far_window()
     uia = _uia
     hwnd = _user32.GetForegroundWindow()
     if not hwnd:
@@ -277,9 +304,12 @@ def _read_front_window() -> Window:
     return Window(buffer.value, window_box, trim(raw, window_box), hwnd)
 
 
+_STATES = {0: "off", 1: "on", 2: "partly on"}  # UIA's numbers for how a switch or check box stands
+
+
 def _on_screen_elements(root, uia) -> list[tuple]:
     """
-    (name, kind, box, element) for every on-screen element under `root`, in
+    (name, kind, box, element, state) for every on-screen element under `root`, in
     the order they sit in the window's tree (a parent before its children).
 
     BuildUpdatedCache hands back the whole tree with every name, kind and box
@@ -289,7 +319,8 @@ def _on_screen_elements(root, uia) -> list[tuple]:
     afterwards asks the app nothing: it is all here already.
     """
     cache = _automation.CreateCacheRequest()
-    for prop in (uia.UIA_NamePropertyId, uia.UIA_ControlTypePropertyId, uia.UIA_BoundingRectanglePropertyId):
+    for prop in (uia.UIA_NamePropertyId, uia.UIA_ControlTypePropertyId, uia.UIA_BoundingRectanglePropertyId,
+                 uia.UIA_IsTogglePatternAvailablePropertyId, uia.UIA_ToggleToggleStatePropertyId):
         cache.AddProperty(prop)
     # Keep the same elements as before: the ordinary "controls" view of the
     # window, without what is off screen. A skipped element's on-screen
@@ -307,7 +338,10 @@ def _on_screen_elements(root, uia) -> list[tuple]:
         element = waiting.pop()
         if element is not top:  # the window itself is not one of its controls
             b = element.CachedBoundingRectangle
-            raw.append((element.CachedName or "", element.CachedControlType, (b.left, b.top, b.right, b.bottom), element))
+            state = ""
+            if element.GetCachedPropertyValue(uia.UIA_IsTogglePatternAvailablePropertyId):
+                state = _STATES.get(element.GetCachedPropertyValue(uia.UIA_ToggleToggleStatePropertyId), "")
+            raw.append((element.CachedName or "", element.CachedControlType, (b.left, b.top, b.right, b.bottom), element, state))
         children = element.GetCachedChildren()
         if children:  # no children comes back as an empty (false) pointer
             # Pushed last-first, so the first child is popped first.
@@ -463,6 +497,8 @@ def _still_there(control: Control, window: Window) -> bool:
 
     if _user32.GetForegroundWindow() != window.hwnd:
         return False
+    if isinstance(control.element, Far):
+        return admin.ask("still_there", read=control.element.read, place=control.element.place)
     try:
         r = control.element.CurrentBoundingRectangle
         # Compared the way the list was made: shortened name, box clipped to the window.
@@ -545,6 +581,8 @@ def _act(control: Control, want: str | None = None) -> str | None:
 
     uia = _uia
     element = control.element
+    if isinstance(element, Far):
+        return admin.ask("act", read=element.read, place=element.place, want=want)
     try:
         supported = {p for p, prop in _AVAILABLE.items() if element.GetCurrentPropertyValue(prop)}
         if want is not None and TOGGLE in supported:
@@ -583,13 +621,21 @@ def act(control: Control, want: str | None = None) -> str | None:
 
 
 def _focused_box() -> tuple[int, int, int, int]:
+    if admin.ready() and admin.front_is_above():
+        return tuple(admin.ask("focused_box"))
     r = _automation.GetFocusedElement().CurrentBoundingRectangle
     return r.left, r.top, r.right, r.bottom
 
 
+def _focus_is_password() -> bool:
+    if admin.ready() and admin.front_is_above():
+        return admin.ask("focus_is_password")
+    return bool(_automation.GetFocusedElement().CurrentIsPassword)
+
+
 def focus_is_password() -> bool:
     """Is the field you'd type into a password box? (a few ms)"""
-    return _worker.submit(lambda: bool(_automation.GetFocusedElement().CurrentIsPassword)).result(timeout=10)
+    return _worker.submit(_focus_is_password).result(timeout=10)
 
 
 def focused_box() -> tuple[int, int, int, int]:

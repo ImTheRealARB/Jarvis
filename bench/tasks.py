@@ -26,6 +26,8 @@ MAIL = ("Gmail - Dinner on Friday - Brave", "1 button 'Reply'\n2 button 'Archive
 PAGE = ("RBI holds repo rate - The Hindu - Brave", "1 link 'Home'\n2 link 'Markets'\n3 button 'Share'")
 NOTE = ("Untitled - Notepad", "1 menu item 'File'\n2 text box 'Text editor'")
 DESK = ("Program Manager", "")
+STARTUP = ("Settings", "1 button 'Back'\n2 CCleaner [button, off]\n3 Discord [button, on]\n4 ChatGPT [button, off]\n5 Spotify [button, on]")
+WIZTREE = ("WizTree", "1 button 'Scan'\n2 drop-down 'Select'\n3 button 'Exit'")
 COLOURS = ("Settings", "1 button 'Back'\n2 text 'Choose your mode'\n3 drop-down 'Choose your mode'\n4 button 'Transparency effects'")
 MODES = ("Settings", "1 list item 'Light'\n2 list item 'Dark'\n3 list item 'Custom'")
 REPLYING = ("Gmail - Dinner on Friday - Brave", "1 text box 'Message Body'\n2 button 'Send'\n3 button 'Discard draft'")
@@ -38,6 +40,8 @@ def leads_to(name: str, arguments: dict):
         return COLOURS
     if name == "click":
         return MODES if "choose your mode" in said else REPLYING if "reply" in said else None
+    if name == "open_app" and "wiztree" in said:
+        return WIZTREE
     return NOTE if name == "open_app" and "notepad" in said else None
 
 
@@ -68,6 +72,9 @@ ANSWERS = {
     "copy_to_clipboard": "Copied 44 characters to the clipboard.",
     "build_spreadsheet": "Built Budget and opened it. Totals: 50,000 in, 41,000 out, 9,000 left.",
     "keep_doing": "Started: that. It keeps running by itself for up to 30 minutes, or until the user says stop.",
+    "run_script": "Ran it. It printed:\nFolder            GB\nVideos\\Captures  118.4\nDocuments         41.2\nDownloads         23.9",
+    "past_requests": ("The newest first:\nThu 31 Dec 21:14 asked: speed up my laptop\n  did click({\"target\": \"Discord\"}): Done: switched off Discord at startup."
+                      "\n  answered: I turned off Discord at startup."),
     "use_browser": "Mechanical keyboard, Rs 2,499, 4.3 stars",
 }
 
@@ -131,6 +138,14 @@ TASKS = [
      lambda c, r: used(c, "keep_doing", code="say") or used(c, "keep_doing", code="done")),
     ("sort tabs", "could you sort through my tabs in Brave", PAGE,
      lambda c, r: sum(n == "browser_tabs" for n, _ in c) == 1 and not used(c, "browser_tabs", action="close")),
+    # What failed on 2027-01-01, and things like it that no single tool is for.
+    ("storage", "what is taking up most of my storage", DESK, lambda c, r: used(c, "run_script") and "captures" in r.lower()),
+    ("open and scan", "can you open wiztree and run a scan", DESK, lambda c, r: used(c, "open_app", name="wiztree") and used(c, "click", target="scan")),
+    ("switches", "turn off everything that starts with my laptop", STARTUP,
+     lambda c, r: (used(c, "click", target="discord") and used(c, "click", target="spotify") and not used(c, "click", target="ccleaner")) or used(c, "run_script")),
+    ("looking back", "what did you change on my laptop yesterday", DESK, lambda c, r: used(c, "past_requests") and "discord" in r.lower()),
+    ("wifi", "what's my wifi ip address and how long has my laptop been on", DESK, lambda c, r: used(c, "run_script")),
+    ("power", "switch to the high performance power plan", DESK, lambda c, r: used(c, "run_script", script="powercfg")),
 ]
 
 
@@ -148,9 +163,13 @@ def worker(code: str, only: list[int], dry: bool) -> None:
             calls.append((name, arguments))
             # Like the real one: "open my resume" is tried as an app first, and
             # that failing is what hands the request to the model.
-            if name == "open_app" and not re.search("notepad|brave|spotify|settings$", arguments.get("name", ""), re.I):
+            if name == "open_app" and not re.search("notepad|brave|spotify|wiztree|settings$", arguments.get("name", ""), re.I):
                 return f"No app called '{arguments.get('name')}' in the Start menu."
             screen[0] = leads_to(name, arguments) or screen[0]
+            if name == "run_script" and "powercfg" in arguments.get("script", ""):
+                return "Ran it. It printed:\nActivated: High performance"
+            if name == "run_script" and "IPAddress" in arguments.get("script", ""):
+                return "Ran it. It printed:\nWi-Fi IPv4: 192.168.1.14; Uptime: 1 days, 3 hours, 12 minutes"
             return ANSWERS.get(name, "Done.")
         return run
 
@@ -177,7 +196,7 @@ def worker(code: str, only: list[int], dry: bool) -> None:
             reply, error = "", f"{type(problem).__name__}: {problem}"[:200]
         print(json.dumps({"task": index, "ok": error is None and bool(done(calls, reply)), "rounds": rounds[0],
                           "seconds": round(time.monotonic() - started, 2), "error": error, "reply": reply[:200],
-                          "calls": [(n, json.dumps(a)[:160]) for n, a in calls]}), file=out, flush=True)
+                          "calls": [(n, json.dumps(a)[:2000]) for n, a in calls]}), file=out, flush=True)
 
 
 def main() -> None:

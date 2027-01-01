@@ -30,10 +30,10 @@ import ctypes
 import threading
 from ctypes import wintypes
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image
 
 from jarvis import config, stop
-from jarvis.voice import style
+from jarvis.voice import cursor_art
 
 _u32 = ctypes.WinDLL("user32", use_last_error=True)
 _g32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -85,35 +85,26 @@ _OCR_NORMAL, _OCR_IBEAM, _OCR_HAND = 32512, 32513, 32649
 _SPI_SETCURSORS = 0x0057
 _SM_CXCURSOR = 13
 
-# The classic arrow outline, in a 32-unit box with its tip at (0, 0) (the hotspot).
-_ARROW = [(0, 0), (0, 22), (5.6, 17.2), (9.4, 25.6), (12.6, 24.2), (8.9, 16.0), (16.0, 16.0)]
-_FILL = style.ACCENT
-_OUTLINE = (255, 255, 255)  # a white edge, as Windows' own arrow has, so it holds its shape on dark pages
-
 _lock = threading.Lock()
 _claimed = False
 _saved: dict[int, int] = {}  # pointer id -> a copy of your own pointer, to put back
 _master = None  # the cursor handle we copy from (SetSystemCursor consumes the handle it's given)
 
 
+_INSET = 3.0  # room for the glow left of and above the tip, in a 32-pixel cursor
+
+
 def draw_arrow(size: int) -> Image.Image:
-    """The accent arrow as a size x size RGBA image, with a white edge and a soft shadow."""
-    k = 4  # drawn 4x larger and shrunk, for smooth edges
-    scale = size * k / 32
-    pad = 2.0 * scale  # room for the edge and shadow left of and above the tip
-    points = [(pad + x * scale, pad + y * scale) for x, y in _ARROW]
-    big = Image.new("RGBA", (size * k, size * k), (0, 0, 0, 0))
-    shadow = Image.new("RGBA", big.size, (0, 0, 0, 0))  # for white pages, where the white edge vanishes
-    ImageDraw.Draw(shadow).polygon([(x, y + 1.5 * scale) for x, y in points], fill=(0, 0, 0, 130))
-    big.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(1.6 * scale)))
-    d = ImageDraw.Draw(big)
-    d.polygon(points, fill=_FILL + (255,), outline=_OUTLINE + (255,), width=max(1, round(1.6 * scale)))
-    return big.resize((size, size), Image.Resampling.LANCZOS)
+    """Jarvis's arrow (cursor_art.py, the same as the ghost cursor's) as a size x size RGBA image."""
+    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    arrow = cursor_art.arrow(size / 32 * 1.1, pad=_INSET / 1.1)
+    image.alpha_composite(arrow.crop((0, 0, min(size, arrow.width), min(size, arrow.height))))
+    return image
 
 
 def hotspot(size: int) -> int:
     """Where the arrow's tip lands in the image (x and y are the same)."""
-    return round(2.0 * size / 32)
+    return round(_INSET * size / 32)
 
 
 def _make_cursor(size: int):

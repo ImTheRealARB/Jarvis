@@ -34,7 +34,7 @@ import re
 import time
 from ctypes import wintypes
 
-from jarvis import approval, config
+from jarvis import admin, approval, config, hands
 from jarvis.instant import DRY_RUN_PREFIX  # dry-run results start with it (JARVIS_DRY_RUN)
 from jarvis.tools import eyes, pointing, uia
 from jarvis.tools.schema import tool
@@ -67,19 +67,6 @@ def needs_yes(*texts: str) -> str | None:
 _user32 = ctypes.WinDLL("user32", use_last_error=True)  # own copy: see CLAUDE.md, "ctypes rule"
 
 
-class _MOUSEINPUT(ctypes.Structure):
-    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
-                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
-
-
-class _INPUT(ctypes.Structure):
-    _fields_ = [("type", wintypes.DWORD), ("mi", _MOUSEINPUT)]
-
-
-_user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int]
-_user32.SendInput.restype = wintypes.UINT
-_user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-_user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 _user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
 _user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
 _user32.WindowFromPoint.argtypes = [wintypes.POINT]
@@ -88,7 +75,6 @@ _user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
 _user32.GetAncestor.restype = ctypes.c_void_p
 _user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
 _user32.GetWindowTextW.argtypes = [ctypes.c_void_p, wintypes.LPWSTR, ctypes.c_int]
-_LEFTDOWN, _LEFTUP = 0x0002, 0x0004
 _GA_ROOTOWNER = 3  # the main window a menu, dialog or child window belongs to
 
 
@@ -126,22 +112,11 @@ def _covered_by(x: int, y: int, hwnd: int) -> str | None:
 
 def _mouse_click(x: int, y: int) -> None:
     """Left-click real screen pixel (x, y), then put the mouse back where it was."""
-    # Per-monitor DPI aware for this call only, so (x, y) means real pixels here too.
-    previous = _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
-    try:
-        home = wintypes.POINT()
-        _user32.GetCursorPos(ctypes.byref(home))
-        if not _user32.SetCursorPos(x, y):
-            raise ctypes.WinError(ctypes.get_last_error())
-        events = (_INPUT * 2)(_INPUT(0, _MOUSEINPUT(0, 0, 0, _LEFTDOWN, 0, 0)),
-                              _INPUT(0, _MOUSEINPUT(0, 0, 0, _LEFTUP, 0, 0)))  # type 0 = mouse
-        sent = _user32.SendInput(2, events, ctypes.sizeof(_INPUT))
-        time.sleep(0.05)  # let the app see the click before the pointer leaves
-        _user32.SetCursorPos(home.x, home.y)
-        if sent != 2:
-            raise RuntimeError(f"Windows accepted only {sent} of 2 mouse events")
-    finally:
-        _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(previous))
+    if admin.sends_for(x, y):  # an administrator's window drops our clicks: the helper clicks (admin.py)
+        admin.ensure()
+        admin.ask("mouse", x=x, y=y)
+    else:
+        hands.click(x, y)
 
 
 def _settle(title_before: str, limit: float = 0.3) -> None:
@@ -205,6 +180,8 @@ def click(target: str, number: int | None = None, want: str | None = None) -> st
     started = time.monotonic()
     if want not in ("on", "off"):
         want = None  # not a switch (or a value the model made up): an ordinary click
+    if not config.DRY_RUN:
+        admin.allow_front()  # a window of an administrator's program: have the helper there, also to read its buttons
     found = _find(target, number)
     if found is None:
         return f"Couldn't find '{target}' on the screen, so nothing was clicked. Tell the user."

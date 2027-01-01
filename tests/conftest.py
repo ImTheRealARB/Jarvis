@@ -2,7 +2,7 @@
 
 import pytest
 
-from jarvis import history, learn, online, remote, routines, words
+from jarvis import admin, history, learn, online, remote, routines, words
 
 
 @pytest.fixture(autouse=True)
@@ -25,6 +25,21 @@ def own_data(tmp_path, monkeypatch):
     monkeypatch.setattr(words, "_cached", None)
     monkeypatch.setattr(remote, "KEY_FILE", tmp_path / "remote.key")
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def no_administrator(monkeypatch):
+    """Whatever window is in front on this laptop, a test never makes Windows ask for administrator rights."""
+    monkeypatch.setattr(admin, "above_us", lambda hwnd: False)
+
+    def forbidden(arguments, verb):
+        assert verb == "open", "a test tried to start the administrator helper for real"
+        return launch(arguments, verb)
+
+    launch = admin._launch
+    monkeypatch.setattr(admin, "_launch", forbidden)
+    yield
+    admin.close()
 
 
 @pytest.fixture(autouse=True)

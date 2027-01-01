@@ -29,7 +29,7 @@ from urllib.parse import urlencode, urlparse
 
 import psutil
 
-from jarvis import approval, config, instant, stop
+from jarvis import admin, approval, config, instant, stop
 from jarvis.instant import DRY_RUN_PREFIX  # dry-run results start with it (JARVIS_DRY_RUN)
 from jarvis.tools import clicking, standing, uia
 from jarvis.tools.schema import tool
@@ -790,6 +790,19 @@ _VK_RETURN = 0x0D
 _VK_TAB = 0x09
 
 
+def _send(events: list[_INPUT]) -> None:
+    """Press these keys. Raises if Windows took only some of them."""
+    if admin.sends_for():
+        # An administrator's window throws our keys away while Windows says they
+        # arrived (that is how "press F5" in WizTree did nothing, 2027-01-01).
+        admin.ensure()
+        sent = admin.ask("keys", events=[[e.ki.wVk, e.ki.wScan, e.ki.dwFlags] for e in events])
+    else:
+        sent = _user32.SendInput(len(events), (_INPUT * len(events))(*events), ctypes.sizeof(_INPUT))
+    if sent != len(events):
+        raise RuntimeError(f"Windows accepted only {sent} of {len(events)} key events.")
+
+
 def _build_type_events(text: str) -> list[_INPUT]:
     """
     Build Win32 INPUT events for text: real VK_RETURN / VK_TAB for newlines &
@@ -846,6 +859,8 @@ def type_text(text: str) -> str:
     """Type text into whichever window is in front (e.g. right after open_app)."""
     if not text:
         return "Nothing to type."
+    if not config.DRY_RUN:
+        admin.allow_front()  # may ask you, so before the cursor says "Typing"
     clicking.show_at_focus("Typing")
     if config.DRY_RUN:  # the cursor showed where; type nothing (JARVIS_DRY_RUN)
         shown = text if len(text) <= 60 else text[:57] + "..."
@@ -856,10 +871,7 @@ def type_text(text: str) -> str:
     if is_password_box() and not approval.said_yes_to(question):
         return approval.request(question)
     events = _build_type_events(text)
-    array = (_INPUT * len(events))(*events)
-    sent = _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT))
-    if sent != len(events):
-        raise RuntimeError(f"Windows accepted only {sent} of {len(events)} key events.")
+    _send(events)
     return f"Typed {len(text)} characters into '{_front_window_title()}'."
 
 
@@ -924,24 +936,20 @@ def scroll(direction: str, little: bool = False) -> str:
     if config.DRY_RUN:  # JARVIS_DRY_RUN
         return f"{DRY_RUN_PREFIX}would scroll {direction} {amount} in '{_front_window_title()}'. Nothing was pressed."
     events = _build_combo_events(_parse_key_combo(key)) * (_LITTLE_SCROLL if little else 1)
-    array = (_INPUT * len(events))(*events)
-    sent = _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT))
-    if sent != len(events):
-        raise RuntimeError(f"Windows accepted only {sent} of {len(events)} key events.")
+    _send(events)
     return f"Scrolled {direction} {amount} in '{_front_window_title()}'."
 
 
 def press_keys(keys: str) -> str:
     """Press a keyboard shortcut or key (e.g. 'ctrl+s', 'alt+tab', 'enter', 'escape')."""
     vks = _parse_key_combo(keys)  # checked even in a dry run: a bad key name fails the same way
+    if not config.DRY_RUN:
+        admin.allow_front()
     clicking.show_at_focus(keys)
     if config.DRY_RUN:  # the cursor showed where; press nothing (JARVIS_DRY_RUN)
         return f"{DRY_RUN_PREFIX}would press {keys} in '{_front_window_title()}'. Nothing was pressed."
     events = _build_combo_events(vks)
-    array = (_INPUT * len(events))(*events)
-    sent = _user32.SendInput(len(events), array, ctypes.sizeof(_INPUT))
-    if sent != len(events):
-        raise RuntimeError(f"Windows accepted only {sent} of {len(events)} key events.")
+    _send(events)
     return f"Pressed {keys} in '{_front_window_title()}'."
 
 

@@ -844,7 +844,7 @@ class Listener:
         try:
             history.add(done["text"], "" if clock.error else privacy.question_for_log(self.last_reply), path=done["path"],
                         ms=done["ms"]["done"], trigger=done["trigger"], tools=[t["name"] for t in done["tools"]],
-                        error=clock.error)
+                        error=clock.error, steps=clock.steps)
         except OSError as e:  # e.g. the disk is full: say so, keep Jarvis running
             print(f"[history] couldn't write {history.FILE}: {e}")
 

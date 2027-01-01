@@ -20,7 +20,7 @@ import time
 from contextlib import contextmanager
 from ctypes import wintypes
 
-from jarvis import config, stop
+from jarvis import admin, config, stop
 from jarvis.tools import desktop, uia  # its window search and focusing are reused, not copied
 from jarvis.instant import DRY_RUN_PREFIX
 from jarvis.tools.schema import tool
@@ -283,6 +283,14 @@ def _work_area(hwnd: int) -> Rect:
 _ADMIN = "{} won't let me move it. It is probably running as administrator, and Jarvis isn't."
 
 
+def _tell(hwnd: int, call: str, *numbers: int) -> bool:
+    """One Windows call on a window, through the helper if its program runs as administrator (admin.py)."""
+    if admin.above_us(hwnd):
+        admin.ensure()
+        return admin.ask("window", hwnd=hwnd, call=call, numbers=list(numbers))
+    return getattr(_user32, call)(hwnd, *numbers)
+
+
 def _ready(hwnd: int) -> None:
     # ShowWindow waits for the program to answer, so a frozen one would freeze Jarvis too.
     if _user32.IsHungAppWindow(hwnd):
@@ -294,13 +302,13 @@ def _unmaximise(hwnd: int) -> None:
     for _ in range(2):  # a minimised window that was maximised needs two goes
         if not (_user32.IsIconic(hwnd) or _user32.IsZoomed(hwnd)):
             return
-        _user32.ShowWindow(hwnd, _SW_RESTORE)
+        _tell(hwnd, "ShowWindow", _SW_RESTORE)
     if _user32.IsIconic(hwnd) or _user32.IsZoomed(hwnd):
         raise _Refused(_ADMIN.format(_name(hwnd)))
 
 
 def _set_pos(hwnd: int, r: Rect) -> None:
-    ok = _user32.SetWindowPos(hwnd, None, r[0], r[1], r[2] - r[0], r[3] - r[1], _SWP_NOZORDER | _SWP_NOACTIVATE)
+    ok = _tell(hwnd, "SetWindowPos", 0, r[0], r[1], r[2] - r[0], r[3] - r[1], _SWP_NOZORDER | _SWP_NOACTIVATE)
     if not ok:
         if ctypes.get_last_error() == _ACCESS_DENIED:
             raise _Refused(_ADMIN.format(_name(hwnd)))
@@ -320,7 +328,7 @@ def _move(hwnd: int, target: Rect) -> None:
 
 
 def _maximise(hwnd: int) -> None:
-    _user32.ShowWindow(hwnd, _SW_MAXIMIZE)
+    _tell(hwnd, "ShowWindow", _SW_MAXIMIZE)
     if not _user32.IsZoomed(hwnd):
         raise _Refused(f"{_name(hwnd)} wouldn't maximise. It may be fixed in size or running as administrator.")
 
@@ -353,13 +361,13 @@ def _place(hwnd: int, where: str) -> str:
         _maximise(hwnd)
         return f"Maximised {name}."
     if where == "minimise":
-        _user32.ShowWindow(hwnd, _SW_MINIMIZE)
+        _tell(hwnd, "ShowWindow", _SW_MINIMIZE)
         if not _user32.IsIconic(hwnd):
             raise _Refused(_ADMIN.format(name))
         return f"Minimised {name}."
     if where == "restore":
         was = bool(_user32.IsIconic(hwnd) or _user32.IsZoomed(hwnd))
-        _user32.ShowWindow(hwnd, _SW_RESTORE)
+        _tell(hwnd, "ShowWindow", _SW_RESTORE)
         if was and not _user32.IsIconic(hwnd) or not was:
             return f"Restored {name}."
         raise _Refused(_ADMIN.format(name))
@@ -489,7 +497,7 @@ def close_window(app: str = "") -> str:
     name = _name(hwnd)
     if config.DRY_RUN:
         return f"{DRY_RUN_PREFIX}would close {name}. Nothing was closed."
-    if not _user32.PostMessageW(hwnd, _WM_CLOSE, 0, 0):
+    if not _tell(hwnd, "PostMessageW", _WM_CLOSE, 0, 0):
         return _ADMIN.format(name)
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline and not stop.requested():

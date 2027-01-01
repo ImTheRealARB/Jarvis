@@ -38,6 +38,8 @@ How to act: you are {owner}'s hands-on personal assistant, not a search box.
 - Never claim you did something you haven't confirmed. After you act, the last message shows the window as it is NOW: check it there. A step whose result says it worked DID happen, even if the window looks the same: never do it twice. Only call look_at_screen to check something that list can't show.
 - Do EVERY part of a request, also the conditions ("when it ends", "on my main display", "but not the pinned ones"). If your tools can't do one part, do the rest and say plainly which part you couldn't.
 - Anything that must go on by itself on a web page ("whenever", "when it ends", "until", "every minute", "keep", "tell me when", "skip the ads"): call keep_doing and write the rule yourself, on any site. "Faster", "slower", "wait longer" about it: call it again with a changed rule.
+- Anything about the laptop itself that no other tool does (what fills the storage, what slows it down, a Windows setting, files, installing a program): write a PowerShell script and call run_script. It beats opening a program and clicking around. A switch in the control list says on or off: press only the ones that are the wrong way.
+- "What did you do", "what did I ask yesterday", "do that again": past_requests has what was asked and every step taken. Look before you say you don't know or can't remember.
 - If a step fails, read why and try another way (another tool, a shortcut, a search) before giving up; never repeat the same failing call. If it truly can't be done, say what you did and what is left.
 - For fast keyboard shortcuts (save `ctrl+s`, switch window `alt+tab`, `enter`, `escape`, `ctrl+w`), use `press_keys`.
 - The screen: you can already see the window in front as a numbered list of its controls (last message). To press one, call click with its number straight away; don't look first. "This", "here", "what am I looking at" mean the screen: if the list doesn't answer it, call read_window for text (a page, an email, a document) or look_at_screen for how something looks.
@@ -162,7 +164,7 @@ TOOLS = [_with_finishes(schema) for schema in TOOLS]
 
 # Tools that take many seconds. Before running one, Jarvis says a short line
 # (if the model didn't already say something), so you're not left in silence.
-_SLOW_TOOLS = {"ask_my_accounts", "web_search", "use_browser", "build_spreadsheet"}
+_SLOW_TOOLS = {"ask_my_accounts", "web_search", "use_browser", "build_spreadsheet", "run_script"}
 
 # Read-only / independent tools that are safe to execute concurrently when the
 # model requests multiple tools in the same round (e.g. morning briefing:
@@ -180,6 +182,7 @@ _PARALLEL_SAFE_TOOLS = frozenset({
     "read_window",
     "read_clipboard",
     "read_notes",
+    "past_requests",
     "list_reminders",
     "alfred_pending",
     "alfred_calendar",
@@ -237,16 +240,31 @@ _ALREADY = ("You already have this: the same call gave exactly the same result e
 _MAX_REPEATS = 2
 
 
+def _step(name: str, arguments: str, result: str) -> str:
+    """
+    One step for the history: what was done and what came of it, in one short
+    line. What a tool READ (a page, an email, your screen) is never kept, and
+    neither is text it typed: only that it did.
+    """
+    line = f"{name}({privacy.call_for_log(name, arguments)})"
+    if len(line) > 300:
+        line = line[:297] + "..."
+    if name in _READ_ONLY_TOOLS or name in approval.PRIVATE_TEXT or name in approval.OUTSIDE_TEXT:
+        return f"{line}: {'failed' if result.startswith('Error') else 'done'}"
+    return f"{line}: {' '.join(result.split())[:160]}"
+
+
 def _repeated(call: dict, result: str, seen: dict) -> bool:
     """
     Did the same call already give this same result in this request? Only for
     tools that look things up, and for errors: pressing "down" three times also
     gives the same result each time, and is no mistake. Not for a Claude Code
-    job's status, which is worth asking twice.
+    job's status, which is worth asking twice. "Already off" counts too:
+    ChatGPT's switch was pressed three times while it was off (2027-01-01).
     """
     name = call["function"]["name"]
     looks_up = name in _PARALLEL_SAFE_TOOLS or name in approval.OUTSIDE_TEXT  # listing tabs, finding files
-    if not (looks_up and name not in ("claude_code_status", "use_browser") or result.startswith("Error")):
+    if not (looks_up and name not in ("claude_code_status", "use_browser") or result.startswith(("Error", "Already "))):
         return False
     key = (name, call["function"]["arguments"])
     again = seen.get(key) == result
@@ -254,17 +272,79 @@ def _repeated(call: dict, result: str, seen: dict) -> bool:
     return again
 
 
+# Steps that are often only the START of a request. "Open WizTree and run a
+# scan" ended at "It's open.", and "open WordCraft and write a 5-page article"
+# did too: the model had marked the opening as the last step (`finishes`).
+# For these the code checks that claim against your own words.
+_ONLY_THE_START = {"open_app", "switch_to", "open_website", "open_windows_settings", "set_volume", "set_brightness", "media"}
+# A new part of a request: a joining word or a comma, then something to do.
+# "Go" is left out on purpose: "open Brave and go to YouTube" is one step.
+_TO_DO = (r"\b(?:open(?! source)|run|click|press|type|write|search|look|find|figure out|play|pause|scroll|close|tell|show|check|read|"
+          r"send|draft|make|create|switch|turn|set|put|move|download|install|summari[sz]e|explain|select|choose|start|stop|save|add|"
+          r"draw|copy|paste|delete|remove|clean|reply|scan|report|compare|mute|unmute|skip|rename|fill|upload|change|log in|"
+          r"sign in|give|ask)\b")
+_ANY_TO_DO = re.compile(_TO_DO, re.I)
+_NEXT_PART = re.compile(
+    r"(?:[,.;?!]|\b(?:and|then|also|plus|after that)\b)[\s,]*"
+    r"(?:(?:and|then|also|after that|please|now|just|can you|could you|jarvis|finally|help me|i want you to)[\s,]+)*" + _TO_DO, re.I)
+
+
+def _parts(text: str) -> int:
+    """How many things a request asks for, counted from its words: "open X, run a scan and tell me ..." = 3."""
+    found = list(_NEXT_PART.finditer(text))
+    # In "Jarvis, please open Word" the part after the comma is the first one, not a second.
+    first = 1 if not found or _ANY_TO_DO.search(text[:found[0].start()]) else 0
+    return first + len(found)
+
+
+def _left_out(text: str, calls: list[dict]) -> bool:
+    """
+    Is there a part of the request that none of these calls mentions? For
+    commands that carry your own words: "remind me to buy milk and call mum" is
+    one reminder (its message has both), while in "remind me to check the oven
+    and open Swiggy" nothing mentions Swiggy.
+    """
+    sent = " ".join(c["function"]["arguments"] for c in calls).lower()
+    for part in _NEXT_PART.finditer(text):
+        rest = text[part.end():]
+        after = _NEXT_PART.search(rest)
+        words = re.findall(r"\w{4,}", (rest[:after.start()] if after else rest).lower())
+        if words and not any(word in sent for word in words):
+            return True
+    return False
+
+
+def _steps_in(call: dict, result: str) -> int:
+    """How many parts of a request this call did: 0 if it failed or only looked."""
+    name = call["function"]["name"]
+    if name in _READ_ONLY_TOOLS or result.startswith(("Error", "Not done", "Refused")):
+        return 0
+    if name == "open_website":  # "open Instagram and scroll", "open Amazon and search for shoes": one call does both
+        inputs = json.loads(call["function"]["arguments"] or "{}")
+        return 2 if inputs.get("keep_scrolling") or "?" in str(inputs.get("url", "")) else 1
+    return 1
+
+
 def _finished(calls: list[dict], results: list[str]) -> str | None:
     """If the last call says it finishes the request and every step of the round worked, the line to say; else None."""
+    first = []  # what quick commands in the same round have to say: "I'll remind you at 10:03 PM."
     for call, result in zip(calls, results, strict=True):
+        # A quick command counts as a step that worked. Without that, "remind me
+        # to check the oven and open Swiggy" went back to the model, which set
+        # the reminder a second time (bench/tasks.py, 2027-01-01).
+        if (quick := _quick_finish([call], [result])) is not None:
+            first.append(quick)
+            continue
         known = _FINISHING_TOOLS.get(call["function"]["name"])
         if known is None or not result.startswith(known[0]):
             return None  # another kind of step, or it failed: the model takes over
     last = calls[-1]["function"]
     if json.loads(last["arguments"] or "{}").get("finishes") is not True:
         return None
+    if last["name"] not in _FINISHING_TOOLS:
+        return None
     line = _FINISHING_TOOLS[last["name"]][1]
-    return line(results[-1]) if callable(line) else line
+    return " ".join([*first, line(results[-1]) if callable(line) else line])
 
 
 def _quick_finish(calls: list[dict], results: list[str]) -> str | None:
@@ -388,6 +468,8 @@ _TOOL_LABELS = {
     "close_window": "Closing the window",
     "open_windows_settings": "Opening Settings",
     "find_files": "Looking for the file",
+    "run_script": "Running a script",
+    "past_requests": "Looking back",
 }
 
 def task_title(name: str, arguments: str) -> str:
@@ -426,6 +508,9 @@ def task_title(name: str, arguments: str) -> str:
         return f"Going to {short(args['app'])}"
     if name == "switch_to" and args.get("app"):
         return f"Switching to {short(args['app'])}"
+    if name == "run_script" and args.get("what"):
+        what = short(args["what"])
+        return what[:1].upper() + what[1:]
     if name == "web_search" and args.get("query"):
         return f"Searching {short(args['query'], 30)}"
     return _TOOL_LABELS.get(name, f"Running {name}")
@@ -1076,6 +1161,7 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
     try:
         seen: dict[tuple[str, str], str] = {}  # lookups made in this request -> what they gave
         repeats = 0
+        steps_done = 0  # parts of the request done so far (see _ONLY_THE_START)
         for number in range(MAX_TOOL_ROUNDS + 1):  # the last one is for the answer only
             # Out of steps, or going round in circles: say what is known and
             # what was done, instead of "I got stuck".
@@ -1145,6 +1231,8 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                 if clock is not None:  # the batch ran as one step, so it is timed as one
                     clock.tool(f"parallel: {names}", batch_started, time.monotonic())
                 for call, result in zip(calls, results):
+                    if clock is not None:
+                        clock.step(_step(call["function"]["name"], call["function"]["arguments"], result))
                     if _repeated(call, result, seen):
                         result = _ALREADY
                         repeats += 1
@@ -1188,10 +1276,12 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                 elif name == "save_routine" and "routine" not in text.lower():
                     result = _NOT_A_ROUTINE  # its steps would later run as the owner's own words
                 else:
-                    with approval.approving(running_approved.question if running_approved else None):
+                    with approval.approving(running_approved.question if running_approved else None,
+                                            careful=outside is not None and not settled):
                         result = _run_tool(name, arguments)
                 if clock is not None:
                     clock.tool(name, started, time.monotonic())
+                    clock.step(_step(name, arguments, result))
                 if _repeated(call, result, seen):
                     result = _ALREADY
                     repeats += 1
@@ -1231,6 +1321,14 @@ def _ask(text: str, session_id: str | None, on_sentence, spoken: bool, clock, ga
                     line = None  # the app is in front: now the request itself
             else:
                 line = _quick_finish(calls, results) or _finished(calls, results)
+                steps_done += sum(_steps_in(c, r) for c, r in zip(calls, results, strict=True))
+                # After a yes, `text` is that yes and not the request, so there is nothing to count.
+                if (line is not None and not yours and steps_done < _parts(text)
+                        and (calls[-1]["function"]["name"] in _ONLY_THE_START or _left_out(text, calls))):
+                    print(f"[jarvis] {steps_done} of {_parts(text)} parts done: not finished yet")
+                    messages[-1]["content"] += (f' This step is done; don\'t repeat it. The whole request was: "{text}". '
+                                                "Do the part that is still missing now.")
+                    line = None
             if line is not None:
                 # Quick command done: say its confirmation ourselves instead of
                 # a second model round. If the model already said something

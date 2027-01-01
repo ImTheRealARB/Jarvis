@@ -40,7 +40,7 @@ def read_notes(query: str = "", limit: int = 10) -> str:
 
 
 TOOLS = [
-    (tool("add_note", "Save a note for the user.", {"text": {"type": "string"}}, ["text"]), add_note),
+    (tool("add_note", "Save a note for the user. 'Save this' with a document open is not a note: save that file (press_keys ctrl+s).", {"text": {"type": "string"}}, ["text"]), add_note),
     (
         tool(
             "read_notes",

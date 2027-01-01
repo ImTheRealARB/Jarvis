@@ -1,12 +1,12 @@
 """
-pointer.py: Jarvis's ghost cursor. A fine ring round a dot, in the accent
-colour, with a label, flies to a spot on the screen to show you where
+pointer.py: Jarvis's ghost cursor. An arrow of blue light (cursor_art.py)
+with a label flies to a spot on the screen to show you where
 something is ("where's the save button?"). It never moves or clicks your
 real mouse.
 
 What the window is (plain Win32 through ctypes, not tkinter):
   - WS_EX_LAYERED + UpdateLayeredWindow: the window's pixels come straight
-    from an image with an alpha (see-through) channel, so the ring has
+    from an image with an alpha (see-through) channel, so the arrow has
     soft edges and everything around it is invisible.
   - WS_EX_TRANSPARENT: clicks pass through it to the app underneath.
   - WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW: it never takes focus and never
@@ -19,7 +19,7 @@ pixels 120 times a second is not.
 
 Pixels: this window's thread is per-monitor DPI aware (v2), so every
 coordinate here is a real screen pixel, the same units UI Automation
-boxes and screenshots use. On a monitor scaled to 150% the ring is drawn
+boxes and screenshots use. On a monitor scaled to 150% the arrow is drawn
 1.5 times bigger so it looks the same size as on a 100% monitor.
 
 Its own thread: Windows delivers a window's messages to the thread that
@@ -28,8 +28,10 @@ only through a queue (point / release / hide).
 
 How it moves: from where it is (or from your mouse, if it was hidden)
 along a curved path (a quadratic Bezier: a line bent toward a control
-point off to the side), eased so it speeds up and slows down, in 0.25 to
-0.45 s depending on the distance. It fades a second after Jarvis has
+point off to the side), eased into a gentle landing, in 0.12 to
+0.25 s depending on the distance. It flies without its label; on landing a
+ring of light runs out from the tip and the label opens, while the click it was
+showing already happens. It fades a second after Jarvis has
 finished answering, and vanishes at once when you press stop.
 
 Marks (phase 6): the same thread owns a second window of the same kind for
@@ -55,7 +57,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from jarvis import stop
-from jarvis.voice import marks, style
+from jarvis.voice import cursor_art, marks, style
 from jarvis.voice.glitches import GlitchLog
 
 # Everything Jarvis points at is in the accent (style.py).
@@ -122,8 +124,8 @@ def fade_level(now: float, shown_at: float, fade_at: float | None) -> tuple[floa
 
 def label_side(tip: tuple[int, int], size: tuple[int, int], monitor: tuple[int, int, int, int]) -> tuple[bool, bool]:
     """
-    Whether the label must go left of the ring and/or above it, so that a
-    sprite of `size` with its centre (the tip) at `tip` stays on the monitor.
+    Whether the label must go left of the arrow and/or above it, so that a
+    sprite of `size` with its tip at `tip` stays on the monitor.
     """
     x, y = tip
     width, height = size
@@ -131,67 +133,98 @@ def label_side(tip: tuple[int, int], size: tuple[int, int], monitor: tuple[int, 
 
 
 # --- the picture -------------------------------------------------------------
-# The ring, in units of a 100% monitor's pixels, centred on the tip (0, 0).
-# A ring says "this spot" more precisely than an arrow, because the target
-# sits in its middle rather than under a tip.
-_RADIUS = 13.0    # the ring's radius
-_LINE = 2.0       # its line width
-_DOT = 3.0        # the centre dot's radius
-_PAD = 8          # room around the drawing for its shadow
+# In units of a 100% monitor's pixels, from the tip (0, 0).
+_ARROW = 1.1       # how much bigger than cursor_art's outline (your own pointer is about this size)
+_RIPPLE = 20.0     # how far the ring of light runs out from the tip on landing
+_PAD = 9           # room around the tag for its shadow
+SETTLE_SECONDS = 0.26  # after landing: the ripple runs out and the label opens. Nothing waits for it.
+
+
+def _tag(label: str, scale: float, corners: tuple[bool, bool, bool, bool]) -> Image.Image:
+    """The label with its shadow, _PAD of room on every side."""
+    ss = cursor_art.SS
+    k = scale * ss
+    font = style.font(12.5 * k, 560, optical=12.5 * scale)
+    pad = _PAD * k
+    width, height = font.getlength(label) + 18 * k, 23 * k
+    box = (pad, pad, pad + width, pad + height)
+    size = tuple(math.ceil((side + 2 * pad) / ss) * ss for side in (width, height))  # whole pixels after shrinking
+    image = Image.new("RGBA", size, (0, 0, 0, 0))
+    ImageDraw.Draw(image).rounded_rectangle((box[0], box[1] + 2 * k, box[2], box[3] + 2 * k), 7 * k, fill=(0, 0, 0, 110))
+    image = image.filter(ImageFilter.GaussianBlur(3 * k))
+    draw = ImageDraw.Draw(image)
+    style.chip(draw, box, k, corners)
+    # "lm": x is the left edge of the words, y their middle.
+    draw.text((box[0] + 9 * k, (box[1] + box[3]) / 2), label, font=font, fill=style.TEXT + (255,), anchor="lm")
+    return image.resize((size[0] // ss, size[1] // ss), Image.Resampling.LANCZOS)
+
+
+class Picture:
+    """
+    The cursor with its label, ready to be drawn at any moment of its landing.
+    The slow part (lettering, blurs) happens once, in here; a frame only puts
+    the finished pieces together.
+
+    The label hangs below and right of the arrow, or flips left / up near a
+    monitor's edge so it stays on screen.
+    """
+
+    def __init__(self, label: str, scale: float, flip_x: bool = False, flip_y: bool = False) -> None:
+        self._scale = scale
+        self._arrow = cursor_art.arrow(scale * _ARROW)
+        # Square where it meets the arrow: top left, unless it is flipped.
+        corners = ((flip_x or flip_y), not (flip_x and not flip_y), not (flip_x and flip_y), not (flip_y and not flip_x))
+        self._label = _tag(label, scale, corners)
+        pad = _PAD * scale
+        width, height = self._label.width - 2 * pad, self._label.height - 2 * pad
+        # Where that corner is, seen from the tip.
+        hang = {(False, False): (14, 18), (True, False): (1, 21), (False, True): (10, -4), (True, True): (-4, -3)}[flip_x, flip_y]
+        self._hang = (hang[0] * scale, hang[1] * scale)
+        left = self._hang[0] - (width if flip_x else 0) - pad
+        top = self._hang[1] - (height if flip_y else 0) - pad
+        room = (_RIPPLE + 2) * scale
+        self._from = (min(-room, left), min(-room, top))  # the picture's corner, seen from the tip
+        far = (max(room, self._arrow.width, left + self._label.width), max(room, self._arrow.height, top + self._label.height))
+        self.size = (math.ceil(far[0] - self._from[0]), math.ceil(far[1] - self._from[1]))
+        self.tip = (round(-self._from[0]), round(-self._from[1]))
+        self._label_at = (left, top)
+
+    def frame(self, t: float) -> Image.Image:
+        """t: 0 = just landed or still flying (the arrow alone), 1 = at rest (with its label)."""
+        image = Image.new("RGBA", self.size, (0, 0, 0, 0))
+        if 0 < t < 1:
+            image.alpha_composite(*self._ripple(t))
+        opening = ease(max(0.0, t - 0.15) / 0.85)
+        if opening > 0:
+            # It grows out of the corner where it hangs on the arrow.
+            grown = 0.7 + 0.3 * opening
+            label, at = self._label, self._label_at
+            if opening < 1:
+                label = label.resize((max(1, round(label.width * grown)), max(1, round(label.height * grown))), Image.Resampling.BILINEAR)
+                label.putalpha(label.getchannel("A").point(lambda v: round(v * opening)))
+                at = tuple(h + (a - h) * grown for a, h in zip(at, self._hang, strict=True))
+            image.alpha_composite(label, (round(self.tip[0] + at[0]), round(self.tip[1] + at[1])))
+        # The arrow's picture has its tip a little inside (the room for its glow): clip what falls outside ours.
+        inset = round(9 * self._scale * _ARROW)
+        image.alpha_composite(self._arrow, (self.tip[0] - inset, self.tip[1] - inset))
+        return image
+
+    def _ripple(self, t: float) -> tuple[Image.Image, tuple[int, int]]:
+        """One thin ring of light, running out from the tip and fading."""
+        ss = 3
+        half = round((_RIPPLE + 1) * self._scale)
+        ring = Image.new("RGBA", (2 * half * ss, 2 * half * ss), cursor_art.DEEP + (0,))
+        radius = (4 + (_RIPPLE - 4) * ease(t)) * self._scale * ss
+        centre = half * ss
+        ImageDraw.Draw(ring).ellipse((centre - radius, centre - radius, centre + radius, centre + radius),
+                                     outline=ACCENT + (round(240 * (1 - t)),), width=max(1, round(2 * self._scale * ss)))
+        return ring.resize((2 * half, 2 * half), Image.Resampling.BOX), (self.tip[0] - half, self.tip[1] - half)
 
 
 def render(label: str, scale: float, flip_x: bool = False, flip_y: bool = False) -> tuple[Image.Image, tuple[int, int]]:
-    """
-    The cursor picture (RGBA) and where its centre (the tip) is inside it.
-    The label sits right of the ring and just below its centre, or flips
-    left / up near a monitor's edge so it stays on screen.
-    """
-    ss = 4  # draw 4x bigger, then shrink: smooth (anti-aliased) edges
-    k = scale * ss
-    font = style.font(13 * k, 600)
-    pad_x, height = 11 * k, 26 * k
-    bubble_w = font.getlength(label) + 2 * pad_x
-    bubble_h = height
-    reach = (_RADIUS + _LINE) * k  # how far the ring reaches from its centre
-
-    # Lay everything out around the tip at (0, 0), in drawing pixels.
-    bx = -bubble_w - reach - 5 * k if flip_x else reach + 5 * k  # clear of the ring either way
-    by = -bubble_h - 2 * k if flip_y else 2 * k
-    left = min(-reach, bx) - _PAD * k
-    top = min(-reach, by) - _PAD * k
-    right = max(reach, bx + bubble_w) + _PAD * k
-    bottom = max(reach, by + bubble_h) + _PAD * k
-    # Shift so the top-left corner is (0, 0); the tip moves with it.
-    tip = (-left, -top)
-    bubble = (bx - left, by - top, bx - left + bubble_w, by - top + bubble_h)
-    width, height = math.ceil(right - left), math.ceil(bottom - top)
-    width, height = width + (-width) % ss, height + (-height) % ss  # whole pixels after shrinking
-
-    def circle(radius: float, offset: float = 0.0) -> tuple[float, float, float, float]:
-        return (tip[0] - radius, tip[1] - radius + offset, tip[0] + radius, tip[1] + radius + offset)
-
-    image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    # One soft shadow under everything, so it reads on white pages and dark ones.
-    shadow = Image.new("RGBA", image.size, (0, 0, 0, 0))
-    sd = ImageDraw.Draw(shadow)
-    sd.ellipse(circle((_RADIUS + 1) * k, 2 * k), outline=(0, 0, 0, 110), width=round(4 * k))
-    sd.rounded_rectangle((bubble[0], bubble[1] + 3 * k, bubble[2], bubble[3] + 3 * k),
-                         radius=bubble_h / 2, fill=(0, 0, 0, 90))
-    image = Image.alpha_composite(image, shadow.filter(ImageFilter.GaussianBlur(3 * k)))
-
-    draw = ImageDraw.Draw(image)
-    # A fine ink casing on both sides of the accent ring keeps it readable on
-    # white pages and on blue app content alike. (PIL draws an outline inwards.)
-    draw.ellipse(circle((_RADIUS + _LINE / 2 + 1) * k), outline=style.INK + (210,), width=round((_LINE + 2) * k))
-    draw.ellipse(circle((_RADIUS + _LINE / 2) * k), outline=ACCENT + (255,), width=round(_LINE * k))
-    draw.ellipse(circle((_DOT + 1.2) * k), fill=style.INK + (230,))
-    draw.ellipse(circle(_DOT * k), fill=ACCENT + (255,))
-    style.chip(draw, bubble, k)
-    # "lm": x is the left edge of the words, y their middle.
-    draw.text((bubble[0] + pad_x, (bubble[1] + bubble[3]) / 2), label, font=font, fill=style.TEXT + (255,), anchor="lm")
-
-    final = image.resize((width // ss, height // ss), Image.Resampling.LANCZOS)
-    return final, (round(tip[0] / ss), round(tip[1] / ss))
+    """The cursor at rest (RGBA) and where its tip is inside the picture."""
+    picture = Picture(label, scale, flip_x, flip_y)
+    return picture.frame(1.0), picture.tip
 
 
 def _premultiplied_bgra(image: Image.Image) -> bytes:
@@ -363,7 +396,7 @@ class _Window:
         self._screen_dc = _user32.GetDC(None)
         self._dc = _gdi32.CreateCompatibleDC(self._screen_dc)
         self._bitmap = None
-        self.tip = (0, 0)  # where the ring's centre (the tip) is inside the picture
+        self.tip = (0, 0)  # where the arrow's tip is inside the picture
         self.size = (1, 1)
 
     def set_picture(self, image: Image.Image, tip: tuple[int, int], at: tuple[float, float], alpha: float) -> None:
@@ -443,13 +476,15 @@ def _run() -> None:
     position = (0.0, 0.0)  # where the tip is now
     alpha = 0.0
     flight = None  # (start, end, started_at, seconds) while flying
+    picture = None  # the Picture on show
+    landed_at = None  # when it landed, until its label is fully open
     shown_at = 0.0
     fade_at = None  # when to start fading out
     landed = threading.Event()  # set when the current flight arrives (or is cut short)
 
     while True:
         commands = []
-        if flight is not None or fade_at is not None or marks_animating:
+        if flight is not None or landed_at is not None or fade_at is not None or marks_animating:
             # Moving or about to fade: wake every frame. time.sleep is precise
             # to about 1 ms on Windows in Python 3.11+; a queue timeout is not.
             time.sleep(FRAME_SECONDS)
@@ -478,19 +513,20 @@ def _run() -> None:
                     landed.set()  # a flight still in the air is replaced: free whoever waits on it
                     landed = done
                     monitor, scale = _monitor_at(x, y)
-                    probe, _ = render(label, scale)
-                    flip_x, flip_y = label_side((x, y), probe.size, monitor)
-                    image, tip = render(label, scale, flip_x, flip_y)
+                    picture = Picture(label, scale)
+                    flips = label_side((x, y), picture.size, monitor)
+                    if any(flips):
+                        picture = Picture(label, scale, *flips)
                     if not visible:  # appear at your mouse, then fly from there
                         mouse = wintypes.POINT()
                         _user32.GetCursorPos(ctypes.byref(mouse))
                         position, alpha, shown_at = (float(mouse.x), float(mouse.y)), 0.0, now
-                    window.set_picture(image, tip, position, alpha)
+                    window.set_picture(picture.frame(0.0), picture.tip, position, alpha)
                     if not visible:
                         window.show()
                         visible = True
                     flight = (position, (float(x), float(y)), now, flight_seconds(position, (x, y)))
-                    fade_at = None
+                    fade_at, landed_at = None, None
                 elif command[0] == "release":
                     if visible and fade_at is None:
                         # Linger, then fade (unless still flying: then linger after landing).
@@ -517,7 +553,7 @@ def _run() -> None:
                         marks_fade_at = now
                 elif command[0] == "hide":
                     window.hide()
-                    visible, flight, fade_at, alpha = False, None, None, 0.0
+                    visible, flight, landed_at, fade_at, alpha = False, None, None, None, 0.0
                     landed.set()
                     marks_window.hide()
                     marks_visible, marks_fade_at = False, None
@@ -549,14 +585,20 @@ def _run() -> None:
                     position = curve(start, end, ease(t))
                     if t >= 1:
                         position, flight = end, None
-                        landed.set()
+                        landed.set()  # whatever waited for this (a click) goes ahead now
+                        landed_at = now
                 alpha = min(1.0, (now - shown_at) / FADE_IN_SECONDS)
                 if fade_at is not None and now >= fade_at:
                     alpha = min(alpha, 1 - (now - fade_at) / FADE_OUT_SECONDS)
                     if alpha <= 0:
                         window.hide()
-                        visible, fade_at, alpha = False, None, 0.0
-                if visible:
+                        visible, fade_at, landed_at, alpha = False, None, None, 0.0
+                if visible and landed_at is not None:
+                    t = min(1.0, (now - landed_at) / SETTLE_SECONDS)
+                    if t >= 1:
+                        landed_at = None  # before drawing: a refused last frame must not be tried for ever
+                    window.set_picture(picture.frame(t), picture.tip, position, alpha)
+                elif visible:
                     window.move(position, alpha)
         except OSError as e:
             _glitches.report("frame skipped", e)

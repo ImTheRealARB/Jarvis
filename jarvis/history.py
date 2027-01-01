@@ -2,13 +2,14 @@
 history.py: what you asked Jarvis and what it answered, kept on this laptop.
 
 Until now a conversation was gone after a restart, and the only record was the
-log, which is for finding faults and not for people. Three things read this:
+log, which is for finding faults and not for people. Four things read this:
   * the Jarvis window (settings/window.html): the History page
   * the command bar (suggest.py): "what did I ask last week?" while you type
+  * Jarvis itself (tools/past.py): "what did you change in my settings yesterday?"
   * you: data/history.jsonl is plain text, one JSON object per line
 
 Nothing here leaves the laptop. Typed text that a tool wrote into another app
-is not in here, only your request and Jarvis's reply. JARVIS_HISTORY=false
+is not in here, only your request, Jarvis's reply and the steps it took. JARVIS_HISTORY=false
 stops new lines; "Clear history" in the window deletes the file.
 
 Why one line per request (JSONL) and not one big JSON file: adding a line
@@ -54,15 +55,16 @@ def _read(path: Path) -> list[dict]:
 
 
 def add(text: str, reply: str, *, path: str = "model", ms: int = 0, trigger: str = "",
-        tools: list[str] | None = None, error: str | None = None) -> dict:
+        tools: list[str] | None = None, error: str | None = None, steps: list[str] | None = None) -> dict:
     """
     Remember one request.
       path     how it was answered: "instant", "learned", "routine", "approved" or "model"
       ms       from the end of your request to the end of the answer
       trigger  how you asked: "key", "typed", "click", "wake", "follow-up", "remote"
+      steps    what each tool did, one short line each (brain._step)
     """
     entry = {"id": uuid.uuid4().hex[:12], "at": datetime.now().isoformat(timespec="seconds"), "text": text,
-             "reply": reply, "path": path, "ms": int(ms), "trigger": trigger, "tools": tools or [], "error": error}
+             "reply": reply, "path": path, "ms": int(ms), "trigger": trigger, "tools": tools or [], "error": error, "steps": steps or []}
     with _lock:
         FILE.parent.mkdir(parents=True, exist_ok=True)
         with open(FILE, "a", encoding="utf-8") as f:

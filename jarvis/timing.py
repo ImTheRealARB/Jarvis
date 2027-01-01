@@ -78,6 +78,7 @@ class Clock:
         self.end_wait: float | None = None  # seconds of quiet before the origin (None = typed)
         self._marks: dict[str, float] = {}
         self._tools: list[tuple[str, float, float]] = []
+        self.steps: list[str] = []  # what each tool did, in words, for the history (not written to the timing file)
         self._lock = threading.Lock()
 
     def mark(self, stage: str) -> None:
@@ -92,6 +93,10 @@ class Clock:
             self._tools.append((name, started, ended))
             self._marks.setdefault("tool_start", started)
             self._marks.setdefault("tool_end", ended)
+
+    def step(self, line: str) -> None:
+        with self._lock:
+            self.steps.append(line)
 
     def record(self) -> dict:
         """Everything as one JSON-ready dict, times in ms after the origin."""

@@ -140,6 +140,23 @@ def test_render_scales_with_the_monitor_and_keeps_the_tip_inside():
     assert small.getpixel(tip)[3] > 0  # the tip itself is drawn, not see-through
 
 
+def test_the_label_opens_after_landing_and_ends_at_rest():
+    from PIL import ImageStat
+
+    picture = pointer.Picture("Save", 1.0)
+    flying, opening, rest = (ImageStat.Stat(picture.frame(t).getchannel("A")).sum[0] for t in (0.0, 0.5, 1.0))
+    assert flying < opening < rest  # the arrow alone, then the label growing, then all of it
+    assert picture.frame(0.5).size == picture.size
+
+
+def test_both_cursors_are_the_same_arrow():
+    from jarvis.voice import jarvis_cursor
+
+    for size in (32, 48, 64):
+        image, spot = jarvis_cursor.draw_arrow(size), jarvis_cursor.hotspot(size)
+        assert image.size == (size, size) and image.getpixel((spot + 2, spot + 2))[3] == 255  # solid just inside the tip
+
+
 def test_cursor_modules_leave_other_modules_windows_calls_working():
     # Regression: pointer.py once set GetMonitorInfoW's signature on the shared
     # ctypes.windll.user32, which broke screen.py's call to the same function.

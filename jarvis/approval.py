@@ -61,6 +61,8 @@ OUTSIDE_TEXT = {
     "read_clipboard": "what you copied",
     "browser_tabs": "your browser tabs",
     "find_files": "your file names",  # a download is named by whoever made it
+    "past_requests": "your history",  # its replies can quote a web page or an email
+    "run_script": "what a script found",  # file names and file contents, for the same reason
     # Mail, calendar invitations and pasted text are written by other people.
     "alfred_pending": "your mail or calendar",
     "alfred_calendar": "your calendar",
@@ -119,6 +121,7 @@ _waiting: dict[str, tuple[Pending, bool]] = {}
 _waiting_lock = threading.Lock()
 _requested: str | None = None  # a question a tool raised while it ran (see request)
 _approved: str | None = None  # the question you said yes to, while its action runs
+_careful = False  # was text from outside read before the action that runs now? (see careful)
 
 
 def is_yes(text: str) -> bool:
@@ -198,14 +201,23 @@ def take_request() -> str | None:
 
 
 @contextlib.contextmanager
-def approving(question: str | None):
-    """While the approved action runs: the tool may ask covers()."""
-    global _approved
-    _approved = question
+def approving(question: str | None, careful: bool = False):
+    """While an action runs: the tool may ask covers(), said_yes_to() and careful()."""
+    global _approved, _careful
+    _approved, _careful = question, careful
     try:
         yield
     finally:
-        _approved = None
+        _approved, _careful = None, False
+
+
+def careful() -> bool:
+    """
+    Could text from outside (a web page, an email) have steered the action that
+    is running? For a tool that judges by itself what it asks about
+    (commands.run_script): it then asks about small changes too.
+    """
+    return _careful
 
 
 def covers(label: str) -> bool:

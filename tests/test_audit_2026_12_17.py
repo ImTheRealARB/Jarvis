@@ -19,7 +19,6 @@ import types
 from pathlib import Path
 
 import pytest
-from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -224,7 +223,6 @@ def fake_pointer(monkeypatch):
     if hasattr(pointer, "_glitches"):  # a fresh once-a-minute log per test
         monkeypatch.setattr(pointer, "_glitches", type(pointer._glitches)("pointer"))
     monkeypatch.setattr(pointer, "_monitor_at", lambda x, y: ((0, 0, 1920, 1080), 1.0))
-    monkeypatch.setattr(pointer, "render", lambda label, scale, fx=False, fy=False: (Image.new("RGBA", (8, 8)), (4, 4)))
     monkeypatch.setattr(pointer, "_commands", queue.Queue())
 
     def pump() -> None:
@@ -251,7 +249,7 @@ def test_h4_pointer_survives_a_failed_command(fake_pointer):
     assert first.is_set(), "a click waiting on the failed point would hang for its full timeout"
     assert second.is_set(), "the next point after the failure never landed"
     cursor = next(w for w in _FakeWindow.made if w.title == "Jarvis pointer")
-    assert cursor.pictures == 2
+    assert cursor.pictures >= 2  # one per point, and then the frames of the landing
 
 
 def test_h4_pointer_logs_a_repeating_failure_once(fake_pointer, capsys):

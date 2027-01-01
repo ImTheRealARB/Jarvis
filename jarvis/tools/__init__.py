@@ -28,6 +28,12 @@ def load_tools():
     modules = [basic, laptop, reminders, notes, info, screen, web, settings_tool, routine_tools]
     enabled = ["time", "laptop basics", "reminders", "notes", "weather/news/markets", "screen reading", "web pages", "settings", "routines"]
 
+    if config.HISTORY:
+        from jarvis.tools import past
+
+        modules.append(past)
+        enabled.append("your history")
+
     if config.POINTER:
         from jarvis.tools import guiding, marking, pointing
 
@@ -72,10 +78,10 @@ def load_tools():
         enabled.append("claude")
 
     if config.ALLOW_DESKTOP:
-        from jarvis.tools import browse, claude_code, clicking, desktop, files, reading, standing, windows
+        from jarvis.tools import browse, claude_code, clicking, commands, desktop, files, reading, standing, windows
 
-        modules += [desktop, clicking, browse, claude_code, windows, files, reading, standing]
-        enabled.append("laptop control (desktop, files, tabs, Claude Code)")
+        modules += [desktop, clicking, commands, browse, claude_code, windows, files, reading, standing]
+        enabled.append("laptop control (desktop, files, tabs, scripts, Claude Code)")
         enabled.append("web search + browser")
         if config.GRIDCRAFT_CLI.exists():
             from jarvis.tools import spreadsheet
